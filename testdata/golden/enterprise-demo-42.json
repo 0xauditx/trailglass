@@ -1,0 +1,355 @@
+{
+  "watermark": "2026-01-01T00:01:10Z",
+  "counters": {
+    "audit_evictions": 0,
+    "unscopable_events": 0,
+    "events_processed": 4113,
+    "duplicates_dropped": 0,
+    "actor_evictions": 0,
+    "session_evictions": 0,
+    "marker_evictions": 0,
+    "tenant_quota_evictions": 0,
+    "late_events": 0,
+    "out_of_order_events": 0,
+    "marker_correlation_revocations": 1
+  },
+  "findings": [
+    {
+      "finding_id": "tg_vZZWnXr2KrUMjZWfFRV42ps96fOXpB_5NDVqZBkH-zA",
+      "revision": 1,
+      "tenant_ref": "org_0",
+      "session_ref": "Session_B",
+      "detector": "D02",
+      "kind": "verified_information_flow",
+      "state": "provisional",
+      "confidence": "medium",
+      "trust_level": "trusted",
+      "updated_at": "2026-01-01T00:00:04.098Z",
+      "evidence_refs": [
+        "tg_b2CUksWcT1BgBRAuIYNSObKvxJtUJFEuH_fB4CUs8L0"
+      ],
+      "reason_codes": [
+        "trusted_marker_observation"
+      ],
+      "eligible_for_policy": false,
+      "incomplete_evidence": false
+    },
+    {
+      "finding_id": "tg_mIrrU1DLCZi1JvrdO73jXnyrpWmncEcHr5tWR43gFRk",
+      "revision": 1,
+      "tenant_ref": "org_0",
+      "session_ref": "Session_B",
+      "detector": "D01",
+      "kind": "behavioral_anomaly",
+      "state": "active",
+      "confidence": "medium",
+      "trust_level": "observed",
+      "updated_at": "2026-01-01T00:00:04.101Z",
+      "evidence_refs": [
+        "ev_4099",
+        "ev_4100",
+        "ev_4101"
+      ],
+      "reason_codes": [
+        "rapid_multistage_errors"
+      ],
+      "eligible_for_policy": false,
+      "incomplete_evidence": false
+    },
+    {
+      "finding_id": "tg_-ue_qXxKWEfTddM_pnUQUJDYY8mUow8MKy7WfbpRCL8",
+      "revision": 1,
+      "tenant_ref": "org_0",
+      "session_ref": "Session_B",
+      "detector": "D03",
+      "kind": "confirmed_policy_violation",
+      "state": "active",
+      "confidence": "high",
+      "trust_level": "trusted",
+      "policy_ref": "enterprise_rule",
+      "updated_at": "2026-01-01T00:00:04.102Z",
+      "evidence_refs": [
+        "ev_4102"
+      ],
+      "reason_codes": [
+        "trusted_policy_violation"
+      ],
+      "eligible_for_policy": true,
+      "incomplete_evidence": false
+    },
+    {
+      "finding_id": "tg_bR3TyIzwruQgWLPqQ3qdKsQxCCTReW8p3H8LHWTP9JE",
+      "revision": 1,
+      "tenant_ref": "org_0",
+      "session_ref": "Session_B",
+      "detector": "D04",
+      "kind": "intel_context",
+      "state": "active",
+      "confidence": "low",
+      "trust_level": "verified",
+      "indicator_ref": "local_context",
+      "updated_at": "2026-01-01T00:00:04.103Z",
+      "evidence_refs": [
+        "ev_4103"
+      ],
+      "reason_codes": [
+        "local_indicator_match"
+      ],
+      "eligible_for_policy": false,
+      "incomplete_evidence": false
+    },
+    {
+      "finding_id": "tg_Mn0d-YZnOxQuxnS_R5GvroGx5GgSWFUPDMdyvJvPVGc",
+      "revision": 1,
+      "tenant_ref": "org_0",
+      "session_ref": "Session_D",
+      "detector": "D02",
+      "kind": "verified_information_flow",
+      "state": "provisional",
+      "confidence": "medium",
+      "trust_level": "trusted",
+      "updated_at": "2026-01-01T00:00:04.105Z",
+      "evidence_refs": [
+        "tg_FaSOeUSGcUbRU11YkbIqqQEXk16H8Ew1HMVJpyW6aH8"
+      ],
+      "reason_codes": [
+        "trusted_marker_observation"
+      ],
+      "eligible_for_policy": false,
+      "incomplete_evidence": false
+    },
+    {
+      "finding_id": "tg_Mn0d-YZnOxQuxnS_R5GvroGx5GgSWFUPDMdyvJvPVGc",
+      "revision": 2,
+      "tenant_ref": "org_0",
+      "session_ref": "Session_D",
+      "detector": "D02",
+      "kind": "verified_information_flow",
+      "state": "retracted",
+      "confidence": "medium",
+      "trust_level": "trusted",
+      "updated_at": "2026-01-01T00:00:04.106Z",
+      "evidence_refs": [
+        "tg_FaSOeUSGcUbRU11YkbIqqQEXk16H8Ew1HMVJpyW6aH8"
+      ],
+      "reason_codes": [
+        "marker_fanout_exceeded",
+        "possible_cache_contamination"
+      ],
+      "eligible_for_policy": false,
+      "incomplete_evidence": false
+    },
+    {
+      "finding_id": "tg_IQLa8H-9KQid_gk5pzJJ6FI9HwBdY6tDdRcSpTZ1hCQ",
+      "revision": 1,
+      "tenant_ref": "org_0",
+      "session_ref": "Session_E",
+      "detector": "D02",
+      "kind": "marker_fanout_warning",
+      "state": "active",
+      "confidence": "medium",
+      "trust_level": "verified",
+      "updated_at": "2026-01-01T00:00:04.106Z",
+      "evidence_refs": [
+        "ev_4104",
+        "ev_4106"
+      ],
+      "reason_codes": [
+        "marker_fanout_exceeded"
+      ],
+      "eligible_for_policy": false,
+      "incomplete_evidence": false
+    },
+    {
+      "finding_id": "tg_vZZWnXr2KrUMjZWfFRV42ps96fOXpB_5NDVqZBkH-zA",
+      "revision": 2,
+      "tenant_ref": "org_0",
+      "session_ref": "Session_B",
+      "detector": "D02",
+      "kind": "verified_information_flow",
+      "state": "window_complete",
+      "confidence": "medium",
+      "trust_level": "trusted",
+      "updated_at": "2026-01-01T00:01:10Z",
+      "evidence_refs": [
+        "tg_b2CUksWcT1BgBRAuIYNSObKvxJtUJFEuH_fB4CUs8L0"
+      ],
+      "reason_codes": [
+        "observation_window_elapsed"
+      ],
+      "eligible_for_policy": false,
+      "incomplete_evidence": false
+    }
+  ],
+  "edges": [
+    {
+      "edge_id": "tg_b2CUksWcT1BgBRAuIYNSObKvxJtUJFEuH_fB4CUs8L0",
+      "revision": 1,
+      "tenant_ref": "org_0",
+      "marker_ref": "mr_transfer",
+      "from_session_ref": "Session_A",
+      "to_session_ref": "Session_B",
+      "state": "provisional",
+      "updated_at": "2026-01-01T00:00:04.098Z",
+      "evidence_refs": [
+        "ev_4097",
+        "ev_4098"
+      ],
+      "reason_codes": [
+        "trusted_marker_observation"
+      ],
+      "incomplete_evidence": false
+    },
+    {
+      "edge_id": "tg_FaSOeUSGcUbRU11YkbIqqQEXk16H8Ew1HMVJpyW6aH8",
+      "revision": 1,
+      "tenant_ref": "org_0",
+      "marker_ref": "mr_shared_cache",
+      "from_session_ref": "Session_C",
+      "to_session_ref": "Session_D",
+      "state": "provisional",
+      "updated_at": "2026-01-01T00:00:04.105Z",
+      "evidence_refs": [
+        "ev_4104",
+        "ev_4105"
+      ],
+      "reason_codes": [
+        "trusted_marker_observation"
+      ],
+      "incomplete_evidence": false
+    },
+    {
+      "edge_id": "tg_FaSOeUSGcUbRU11YkbIqqQEXk16H8Ew1HMVJpyW6aH8",
+      "revision": 2,
+      "tenant_ref": "org_0",
+      "marker_ref": "mr_shared_cache",
+      "from_session_ref": "Session_C",
+      "to_session_ref": "Session_D",
+      "state": "revoked",
+      "updated_at": "2026-01-01T00:00:04.106Z",
+      "evidence_refs": [
+        "ev_4104",
+        "ev_4105",
+        "ev_4106"
+      ],
+      "reason_codes": [
+        "marker_fanout_exceeded",
+        "possible_cache_contamination"
+      ],
+      "incomplete_evidence": false
+    },
+    {
+      "edge_id": "tg_b2CUksWcT1BgBRAuIYNSObKvxJtUJFEuH_fB4CUs8L0",
+      "revision": 2,
+      "tenant_ref": "org_0",
+      "marker_ref": "mr_transfer",
+      "from_session_ref": "Session_A",
+      "to_session_ref": "Session_B",
+      "state": "window_complete",
+      "updated_at": "2026-01-01T00:01:10Z",
+      "evidence_refs": [
+        "ev_4097",
+        "ev_4098"
+      ],
+      "reason_codes": [
+        "observation_window_elapsed"
+      ],
+      "incomplete_evidence": false
+    }
+  ],
+  "plans": [
+    {
+      "plan_id": "tg_eBq_UJTtFrLrEoed_7d07u_5aCMmUDIa9XPY-V1VtWs",
+      "revision": 1,
+      "tenant_ref": "org_0",
+      "target_ref": "Session_B",
+      "policy_version": "v1",
+      "state": "active",
+      "updated_at": "2026-01-01T00:00:04.102Z",
+      "expires_at": "2026-01-01T00:15:04.102Z",
+      "evidence_refs": [
+        "tg_-ue_qXxKWEfTddM_pnUQUJDYY8mUow8MKy7WfbpRCL8"
+      ],
+      "reason_codes": [
+        "trusted_policy_violation"
+      ],
+      "dry_run": true,
+      "requires_approval": true
+    },
+    {
+      "plan_id": "tg_eBq_UJTtFrLrEoed_7d07u_5aCMmUDIa9XPY-V1VtWs",
+      "revision": 2,
+      "tenant_ref": "org_0",
+      "target_ref": "Session_B",
+      "policy_version": "v1",
+      "state": "active",
+      "updated_at": "2026-01-01T00:01:10Z",
+      "expires_at": "2026-01-01T00:15:04.102Z",
+      "evidence_refs": [
+        "tg_-ue_qXxKWEfTddM_pnUQUJDYY8mUow8MKy7WfbpRCL8",
+        "tg_vZZWnXr2KrUMjZWfFRV42ps96fOXpB_5NDVqZBkH-zA"
+      ],
+      "reason_codes": [
+        "trusted_policy_violation",
+        "marker_corroboration"
+      ],
+      "dry_run": true,
+      "requires_approval": true
+    }
+  ],
+  "reports": [
+    {
+      "strategy": "network",
+      "observed_sessions": 1024,
+      "identifiable_sessions": 1024,
+      "affected_sessions": 384,
+      "known_benign_affected": 383,
+      "known_violation_affected": 1,
+      "unknown_affected": 0,
+      "unscopable_events": 0,
+      "incomplete_evidence_count": 0,
+      "withdrawn_plans": 0,
+      "evaluation_mode": "synthetic",
+      "first_decision_ms": 4097,
+      "simulated_requests_after_decision": 6,
+      "dry_run": true,
+      "requires_approval": true
+    },
+    {
+      "strategy": "session",
+      "observed_sessions": 1024,
+      "identifiable_sessions": 1024,
+      "affected_sessions": 3,
+      "known_benign_affected": 2,
+      "known_violation_affected": 1,
+      "unknown_affected": 0,
+      "unscopable_events": 0,
+      "incomplete_evidence_count": 0,
+      "withdrawn_plans": 0,
+      "evaluation_mode": "synthetic",
+      "first_decision_ms": 4097,
+      "simulated_requests_after_decision": 6,
+      "dry_run": true,
+      "requires_approval": true
+    },
+    {
+      "strategy": "evidence_qualified",
+      "observed_sessions": 1024,
+      "identifiable_sessions": 1024,
+      "affected_sessions": 1,
+      "known_benign_affected": 0,
+      "known_violation_affected": 1,
+      "unknown_affected": 0,
+      "unscopable_events": 0,
+      "incomplete_evidence_count": 0,
+      "withdrawn_plans": 0,
+      "evaluation_mode": "synthetic",
+      "first_decision_ms": 4101,
+      "simulated_requests_after_decision": 1,
+      "dry_run": true,
+      "requires_approval": true
+    }
+  ],
+  "ci_qa": 24,
+  "authorized_agents": 12
+}

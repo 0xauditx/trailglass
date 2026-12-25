@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/0xauditx/trailglass/schemas/containment_plan.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,96}$"
+    },
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-([0-2][1-9]|[12]0|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$"
+    }
+  },
+  "properties": {
+    "plan_id": {
+      "$ref": "#/$defs/id"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "tenant_ref": {
+      "$ref": "#/$defs/id"
+    },
+    "updated_at": {
+      "$ref": "#/$defs/utc"
+    },
+    "evidence_refs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/id"
+      },
+      "minItems": 1,
+      "maxItems": 32
+    },
+    "reason_codes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/id"
+      },
+      "minItems": 1,
+      "maxItems": 256
+    },
+    "target_ref": {
+      "$ref": "#/$defs/id"
+    },
+    "policy_version": {
+      "$ref": "#/$defs/id"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "active",
+        "withdrawn"
+      ]
+    },
+    "expires_at": {
+      "$ref": "#/$defs/utc"
+    },
+    "dry_run": {
+      "const": true
+    },
+    "requires_approval": {
+      "const": true
+    }
+  },
+  "required": [
+    "plan_id",
+    "revision",
+    "tenant_ref",
+    "updated_at",
+    "evidence_refs",
+    "reason_codes",
+    "target_ref",
+    "policy_version",
+    "state",
+    "expires_at",
+    "dry_run",
+    "requires_approval"
+  ]
+}

@@ -1,0 +1,319 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/0xauditx/trailglass/schemas/finding.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,96}$"
+    },
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-([0-2][1-9]|[12]0|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$"
+    }
+  },
+  "properties": {
+    "finding_id": {
+      "$ref": "#/$defs/id"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "tenant_ref": {
+      "$ref": "#/$defs/id"
+    },
+    "updated_at": {
+      "$ref": "#/$defs/utc"
+    },
+    "evidence_refs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/id"
+      },
+      "minItems": 1,
+      "maxItems": 256
+    },
+    "reason_codes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/id"
+      },
+      "minItems": 1,
+      "maxItems": 256
+    },
+    "session_ref": {
+      "$ref": "#/$defs/id"
+    },
+    "detector": {
+      "type": "string",
+      "enum": [
+        "D01",
+        "D02",
+        "D03",
+        "D04"
+      ]
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "behavioral_anomaly",
+        "verified_information_flow",
+        "marker_fanout_warning",
+        "tripwire_observation",
+        "confirmed_policy_violation",
+        "intel_context"
+      ]
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "active",
+        "provisional",
+        "window_complete",
+        "retracted"
+      ]
+    },
+    "confidence": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "trust_level": {
+      "type": "string",
+      "enum": [
+        "untrusted",
+        "observed",
+        "trusted",
+        "verified"
+      ]
+    },
+    "policy_ref": {
+      "$ref": "#/$defs/id"
+    },
+    "indicator_ref": {
+      "$ref": "#/$defs/id"
+    },
+    "eligible_for_policy": {
+      "type": "boolean"
+    },
+    "incomplete_evidence": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "finding_id",
+    "revision",
+    "tenant_ref",
+    "updated_at",
+    "evidence_refs",
+    "reason_codes",
+    "detector",
+    "kind",
+    "state",
+    "confidence",
+    "trust_level",
+    "eligible_for_policy",
+    "incomplete_evidence"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "behavioral_anomaly"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "detector": {
+            "const": "D01"
+          },
+          "confidence": {
+            "const": "medium"
+          },
+          "eligible_for_policy": {
+            "const": false
+          },
+          "state": {
+            "const": "active"
+          }
+        },
+        "required": [
+          "session_ref"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "verified_information_flow"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "detector": {
+            "const": "D02"
+          },
+          "confidence": {
+            "const": "medium"
+          },
+          "eligible_for_policy": {
+            "const": false
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "provisional",
+              "window_complete",
+              "retracted"
+            ]
+          }
+        },
+        "required": [
+          "session_ref"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "marker_fanout_warning"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "detector": {
+            "const": "D02"
+          },
+          "confidence": {
+            "const": "medium"
+          },
+          "eligible_for_policy": {
+            "const": false
+          },
+          "state": {
+            "const": "active"
+          }
+        },
+        "required": [
+          "session_ref"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "tripwire_observation"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "detector": {
+            "const": "D03"
+          },
+          "confidence": {
+            "const": "medium"
+          },
+          "eligible_for_policy": {
+            "const": false
+          },
+          "state": {
+            "const": "active"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "confirmed_policy_violation"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "detector": {
+            "const": "D03"
+          },
+          "confidence": {
+            "const": "high"
+          },
+          "state": {
+            "const": "active"
+          },
+          "trust_level": {
+            "type": "string",
+            "enum": [
+              "trusted",
+              "verified"
+            ]
+          }
+        },
+        "required": [
+          "policy_ref"
+        ],
+        "if": {
+          "required": [
+            "session_ref"
+          ]
+        },
+        "then": {
+          "properties": {
+            "eligible_for_policy": {
+              "const": true
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "eligible_for_policy": {
+              "const": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "intel_context"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "detector": {
+            "const": "D04"
+          },
+          "confidence": {
+            "const": "low"
+          },
+          "eligible_for_policy": {
+            "const": false
+          },
+          "state": {
+            "const": "active"
+          }
+        },
+        "required": [
+          "indicator_ref"
+        ]
+      }
+    }
+  ]
+}

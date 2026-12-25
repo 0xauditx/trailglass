@@ -1,0 +1,40 @@
+name: CI
+"on": [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Check zero module requirements
+        run: go mod edit -json | jq -e '(.Require | length) == 0'
+      - name: Check formatting
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then
+            echo "$files"
+            exit 1
+          fi
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: go test -cover ./...
+      - name: Fuzz canonical and gateway parsers
+        run: |
+          go test -fuzz=FuzzParseEvent -fuzztime=3s ./internal/event
+          go test -fuzz=FuzzParseNginxLog -fuzztime=3s ./internal/ingest
+          go test -fuzz=FuzzParseEnvoyLog -fuzztime=3s ./internal/ingest
+      - run: CGO_ENABLED=0 go build -trimpath ./cmd/trailglass
+      - name: Seeded smoke tests
+        run: |
+          ./trailglass demo --seed 42 --no-serve
+          ./trailglass bench --profile core --sessions 30000 --seed 42

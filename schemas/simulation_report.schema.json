@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/0xauditx/trailglass/schemas/simulation_report.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "strategy": {
+      "type": "string",
+      "enum": [
+        "network",
+        "session",
+        "evidence_qualified"
+      ]
+    },
+    "observed_sessions": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "identifiable_sessions": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "affected_sessions": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "known_benign_affected": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "known_violation_affected": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "unknown_affected": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "unscopable_events": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "incomplete_evidence_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "withdrawn_plans": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "simulated_requests_after_decision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "evaluation_mode": {
+      "type": "string",
+      "enum": [
+        "synthetic",
+        "historical",
+        "live_shadow"
+      ]
+    },
+    "dry_run": {
+      "const": true
+    },
+    "requires_approval": {
+      "const": true
+    },
+    "first_decision_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854775807
+    }
+  },
+  "required": [
+    "strategy",
+    "observed_sessions",
+    "identifiable_sessions",
+    "affected_sessions",
+    "known_benign_affected",
+    "known_violation_affected",
+    "unknown_affected",
+    "unscopable_events",
+    "incomplete_evidence_count",
+    "withdrawn_plans",
+    "simulated_requests_after_decision",
+    "evaluation_mode",
+    "dry_run",
+    "requires_approval"
+  ]
+}

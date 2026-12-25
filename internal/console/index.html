@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trailglass · Evidence console</title>
+<style>
+:root{color-scheme:dark;--bg:#090e15;--panel:#101924;--line:#263443;--muted:#a1b2c5;--ink:#edf4fc;--mint:#62e5bc;--amber:#ffc46e;--red:#ff8b90;--blue:#8ebaff;--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 15% 0,#122131,transparent 52%),var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif;min-height:100vh}
+header,main{max-width:1540px;margin:auto;padding:0 3.2vw}header,.row,.brand,.safe,.legend{display:flex;align-items:center;gap:12px}header{height:74px;border-bottom:1px solid var(--line)}.brand{font-weight:760;letter-spacing:.17em;font-size:18px}.safe{margin-left:auto;color:var(--mint)}.mono,.safe,.badge,.legend,.tag,small,button,select{font:11px/1.5 var(--mono);letter-spacing:.04em}
+.badge,.tag,.safe,button,select{border:1px solid var(--line);border-radius:6px;padding:6px 10px}.safe{border-color:#24584d;background:#0e2727}.badge{color:var(--blue);background:#182839}
+main{padding-bottom:32px}.stats{display:grid;grid-template-columns:repeat(5,1fr);margin:21px 0 18px;gap:12px}
+section,.stat,dialog{background:linear-gradient(125deg,#131e2b,#0e1620);border:1px solid var(--line);border-radius:13px;box-shadow:0 6px 26px #01081130;min-width:0}
+.stat{padding:15px 18px;display:flex;flex-direction:column;justify-content:space-between;color:#b7c7d8;font-size:13px}.stat strong{font:600 29px/1.2 var(--mono);letter-spacing:-.055em;color:var(--ink);margin-top:9px}.stat:last-child{border-color:#255248;background:linear-gradient(110deg,#112b2c,#0d1d24)}.stat:last-child strong,.green{color:var(--mint)}.stat:nth-child(4) strong,.red{color:var(--red)}
+.split{display:grid;grid-template-columns:minmax(0,1.37fr) minmax(0,1fr);gap:16px;margin-bottom:16px}.row{justify-content:space-between;flex-wrap:wrap}.head{padding:15px 20px;border-bottom:1px solid var(--line);min-height:62px}h2,h3,p{margin:0}h2{font-size:16px;font-weight:610;letter-spacing:-.02em}h3{font-size:13px;font-weight:600}.muted,small,.legend{color:var(--muted)}.amber{color:var(--amber)}
+button,select{cursor:pointer;color:#d4e5f8;background:#182635;font-size:12px}button:hover,button:focus-visible,select:focus-visible{border-color:var(--mint)}.action{color:#0b2421;background:var(--mint);font-weight:700;padding:8px 14px}.action:disabled{background:#263443;color:#a1b2c5;cursor:default}.action:hover{filter:brightness(1.1)}
+#graph{display:flex;align-items:center;justify-content:center;overflow:auto;min-height:346px;flex:1;background:radial-gradient(#26354a 0.7px,transparent 1px) 0 0/17px 17px,#0c141e}
+#graph svg{width:100%;min-width:530px;max-height:450px}svg text{font:12px var(--mono);fill:var(--muted)}svg .label{font:600 15px system-ui;fill:var(--ink)}svg .node{cursor:pointer}svg .node:hover rect,svg .node:focus rect,svg .chosen rect{stroke:white;stroke-width:2}
+.graphPanel{display:flex;flex-direction:column}.legend{padding:14px 18px;border-top:1px solid var(--line);flex-wrap:wrap;gap:14px}.legend span:before{content:"";display:inline-block;vertical-align:middle;width:24px;border-top:2px solid;margin-right:6px}.legend .red:before{border-top-style:dashed}
+#timeline{height:318px;overflow:auto;padding:6px 16px 10px;scrollbar-width:thin}article{border-left:1px solid #35485e;margin-left:6px;padding:11px 0 11px 18px;position:relative;overflow-wrap:anywhere}article:before{position:absolute;content:"";width:7px;height:7px;left:-5px;top:21px;border-radius:50%;background:var(--blue);border:1px solid #162437;box-shadow:0 0 0 4px #1a2a3c}article.match{background:#173232;border-color:var(--mint)}article.match:before{background:var(--mint)}
+article button{border:0;background:transparent;font:600 13px system-ui;padding:0;text-align:left;letter-spacing:0;overflow-wrap:anywhere}article button:hover{color:var(--mint)}article p{margin-top:4px;color:#b9cbde;font:11px/1.6 var(--mono)}article .tag{padding:2px 6px;margin-right:8px;background:#1d3043;color:#a2c7ff}article .row{gap:6px}
+.impact{border-top:1px solid var(--line);padding:13px 20px;background:#10252266;border-radius:0 0 12px 12px}.impact p{font-size:13px;color:#c1d2e3;margin-top:5px}
+.table{overflow:auto;padding:4px 20px 12px}table{border-collapse:collapse;width:100%;font:13px var(--mono);text-align:right;white-space:nowrap}th,td{padding:11px 10px}th{color:var(--muted);font:12px system-ui}td{border-top:1px solid var(--line)}th:first-child,td:first-child{text-align:left;padding-left:0}td:first-child{font:550 13px system-ui;width:24%}td:nth-child(2){width:25%;min-width:135px}tr:last-child td{color:var(--mint)}.track{background:#243243;height:7px;border-radius:4px;overflow:hidden}.bar{height:100%;border-radius:4px}.foot{margin-top:12px}
+dialog{width:min(740px,94%);padding:20px}dialog::backdrop{background:#030710cc;backdrop-filter:blur(5px)}pre{padding:16px;max-height:55vh;overflow:auto;background:var(--bg);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;color:#bfdfd9;font:13px/1.65 var(--mono)}.empty{color:var(--muted);padding:30px;text-align:center}
+@media(max-width:1050px){.split{grid-template-columns:1fr}.stats{grid-template-columns:repeat(3,1fr)}.stat:last-child{grid-column:span 2}#graph svg{max-width:790px}}
+@media(max-width:650px){header{height:auto;flex-wrap:wrap;padding-block:14px}.safe{margin:0}.stats{grid-template-columns:1fr 1fr;gap:8px}.stat{padding:11px}.stat strong{font-size:24px}.head{padding:12px}#graph{justify-content:start;min-height:300px}.brand{font-size:16px}#timeline{padding:6px 10px}.foot{align-items:start}}
+</style>
+</head>
+<body>
+<header>
+<div class="brand"><svg width="31" height="34" viewBox="0 0 32 34" aria-hidden="true"><path d="M3 7 16 1 29 7V18Q28 26 16 33Q4 26 3 18Z" fill="#183a3b" stroke="#62e5bc" stroke-width="1.6"/><path d="M8 20 14 12 22 19 24 10" stroke="#62e5bc" fill="none" stroke-width="2"/><circle cx="14" cy="12" r="3" fill="#62e5bc"/><circle cx="22" cy="19" r="3" fill="#62e5bc"/></svg>TRAILGLASS</div>
+<span id="mode" class="badge">CONNECTING</span>
+<span class="safe">PASSIVE · DRY RUN · NO LIVE ENFORCEMENT</span>
+</header>
+<main>
+<div id="stats" class="stats"></div>
+<div class="split">
+<section class="graphPanel"><div class="row head"><h2>Evidence graph</h2><small id="graphInfo"></small></div>
+<div id="graph"></div>
+<div class="legend"><span class="green">Verified flow</span><span class="amber">Provisional</span><span class="red">Contaminated</span></div>
+</section>
+<section><div class="row head"><h2>Evidence timeline</h2><button id="clear">All evidence</button></div>
+<div id="timeline"></div>
+<div class="impact"><h3 class="green">Benign impact · Evidence-qualified</h3><p id="impact"></p></div>
+</section>
+</div>
+<section><div class="row head"><h2>Containment blast-radius simulator</h2><button id="export" class="action">Review export ↗</button></div>
+<div class="table"><table><thead><tr><th>Strategy</th><th>Relative impact</th><th>Affected sessions</th><th>Known benign</th><th>Known violations</th><th>Unknown</th><th>Requests after decision</th></tr></thead><tbody id="reports"></tbody></table></div>
+</section>
+<div class="row foot"><small id="status" role="status">Waiting for local evidence</small><small id="watermark"></small></div>
+</main>
+<dialog id="drawer"><div class="row"><h2>Review export</h2><button id="close">Close ×</button></div>
+<p class="muted" style="margin:12px 0">Read-only preview · Approval required · No changes will be applied.</p>
+<select id="format" aria-label="Review format"><option value="canonical">Canonical JSON</option><option value="nginx">Nginx review</option><option value="envoy_rbac">Envoy RBAC review</option><option value="cloudflare_waf">Cloudflare WAF review</option><option value="webhook">Webhook review</option></select>
+<pre id="preview"></pre></dialog>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+function el(tag,txt,cls){const n=document.createElement(tag);if(txt!=null)n.textContent=txt;if(cls)n.className=cls;return n}
+const fmt=n=>n.toLocaleString('en-US'),pretty=s=>s.replaceAll('_',' '),key=(t,s)=>t+':'+s;
+let data,selected='',refs=new Set(),focusTenant='';
+function choose(t,id,ids=[]){
+ selected=id?key(t,id):'';focusTenant=t;refs=new Set(ids);
+ for(const e of data.edges||[])if(e.tenant_ref===t && refs.has(e.edge_id))for(const r of e.evidence_refs)refs.add(r);
+ graph();timeline(true);
+}
+$('clear').onclick=()=>choose('','');
+function svg(parent,tag,attrs,txt){
+ const n=document.createElementNS('http://www.w3.org/2000/svg',tag);
+ for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);
+ if(txt!=null)n.textContent=txt;
+ parent.append(n);return n
+}
+const mint='#62e5bc',red='#ff8b90',gold='#ffc46e',blue='#8ebaff';
+function graph(){
+ const box=$('graph');box.replaceChildren();
+ const latest=new Map(),rows=[],used=new Set(),violations=new Set();
+ let count=0;
+ for(const f of data.findings||[])if(f.eligible_for_policy)violations.add(key(f.tenant_ref,f.session_ref));
+ for(const e of data.edges||[])latest.set(e.edge_id,e);
+ for(const e of [...latest.values()].reverse().sort((a,b)=>Number(b.state==='window_complete')-Number(a.state==='window_complete'))){
+  const t=e.tenant_ref,rev=e.state==='revoked',to=[e.to_session_ref];
+  if(rev)for(const v of data.events||[])if(v.tenant_ref===t && v.marker_ref===e.marker_ref && v.kind==='marker_observed' && v.session_ref && !to.includes(v.session_ref) && to.length<3)to.push(v.session_ref);
+  if(count+2+to.length>24)break;
+  count+=2+to.length;
+  for(const id of [e.from_session_ref,...to])used.add(key(t,id));
+  rows.push({t,e,to,rev,h:Math.max(162,64+to.length*62)})
+ }
+ const single=[];
+ for(const f of [...(data.findings||[]),...(data.events||[])]){
+  if(count>=24 || single.length>=6 || (rows.length && !f.detector))break;
+  const k=key(f.tenant_ref,f.session_ref);
+  if(!f.session_ref || used.has(k))continue;
+  used.add(k);single.push(f);count++
+ }
+ $('graphInfo').textContent=count+' NODES · DIRECTED';
+ if(!count){box.append(el('div','Waiting for session evidence','empty'));return}
+ const height=rows.reduce((n,r)=>n+r.h,0)+Math.ceil(single.length/3)*80+12;
+ const canvas=svg(box,'svg',{viewBox:'0 0 704 '+height,role:'group','aria-label':'Session and marker relationships'});
+ canvas.style.maxHeight=height>500?'none':'450px';box.style.maxHeight=height>500?'460px':'none';
+ function node(t,id,x,y,color,sub,marker=false){
+ const g=svg(canvas,'g',{class:'node'+(selected===key(t,id)?' chosen':''),tabindex:0,role:'button','aria-label':t+' '+id});
+ svg(g,'title',{},t+' · '+id);
+ svg(g,'rect',{x:x-90,y:y-26,width:180,height:52,rx:10,fill:'#152231',stroke:color,'stroke-opacity':.75});
+ svg(g,'path',{d:marker?'M-6 0 0-6 6 0 0 6Z':'M-6 -5H6V5H-6Z',transform:'translate('+(x-72)+' '+(y-6)+')',stroke:color,fill:'none','stroke-width':2});
+ const title=pretty(id);
+ svg(g,'text',{x:x-58,y:y-3,class:'label'},title.length>17?title.slice(0,15)+'…':title);
+ svg(g,'text',{x:x-58,y:y+15,style:'fill:'+color},sub);
+ g.onclick=()=>choose(t,id);
+ g.onkeydown=ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();g.onclick()}}
+ }
+ function edge(x,y,X,Y,col,rev){
+ const mid=(x+X)/2;
+ svg(canvas,'path',{d:'M'+x+' '+y+' C'+mid+' '+y+','+mid+' '+Y+','+X+' '+Y,stroke:col,'stroke-width':2,fill:'none','stroke-dasharray':rev?'5 5':'none'});
+ svg(canvas,'path',{d:'M'+X+' '+Y+'l-8 -5v10Z',fill:col});
+ if(rev)svg(canvas,'path',{d:'M-5 -5L5 5M-5 5L5 -5',stroke:col,'stroke-width':2.6,transform:'translate('+mid+' '+((y+Y)/2)+')'})
+ }
+ let top=4;
+ for(const {t,e,to,rev,h} of rows){
+ const col=rev?red:e.state==='window_complete'?mint:gold,y=top+h/2+14;
+ svg(canvas,'text',{x:24,y:top+24,style:'fill:'+col+';font-weight:600;letter-spacing:1px'},rev?'REVOKED (CONTAMINATED)':e.state.toUpperCase());
+ svg(canvas,'text',{x:680,y:top+24,'text-anchor':'end'},rev?'Shared cache · observations only':'D02 · Marker flow');
+ edge(202,y,262,y,col,rev);
+ node(t,e.from_session_ref,112,y,blue,'Issuer');
+ node(t,e.marker_ref,352,y,col,rev?'Fan-out warning':'Signed marker',true);
+ to.forEach((id,i)=>{
+ const Y=y+(i-(to.length-1)/2)*62;
+ edge(442,y,502,Y,col,rev);
+ const violation=violations.has(key(t,id));
+ node(t,id,592,Y,violation?gold:col,violation?'Policy violation':rev?(i?'Observed only':'Link revoked'):'Observer')
+ });
+ top+=h;svg(canvas,'path',{d:'M24 '+top+'H680',stroke:'#283747'})
+ }
+ single.forEach((f,i)=>node(f.tenant_ref,f.session_ref,112+i%3*240,top+44+Math.floor(i/3)*80,blue,f.detector||'Observed'))
+}
+function timeline(scroll){
+ const box=$('timeline'),old=box.scrollTop;box.replaceChildren();
+ const items=[...(data.events||[]),...(data.findings||[]),...(data.edges||[])];
+ const time=v=>Date.parse(v.updated_at||v.observed_at);
+ items.sort((a,b)=>time(a)-time(b));
+ let first=null;
+ for(const v of items){
+ const t=v.tenant_ref,id=v.session_ref||v.to_session_ref||'',ids=v.evidence_refs||[];
+ const hit=(!refs.size && selected && [id,v.from_session_ref,v.marker_ref].some(x=>x && key(t,x)===selected)) || (t===focusTenant && (refs.has(v.event_id)||refs.has(v.edge_id)||ids.some(x=>refs.has(x))));
+ const a=el('article',null,hit?'match':'');
+ if(hit&&!first)first=a;
+ const head=el('div',null,'row'),title=el('button');
+ const label=v.edge_id?'Edge · '+pretty(v.state):pretty(v.kind);
+ title.append(el('span',v.detector||(v.edge_id?'D02':'EVT'),'tag'),document.createTextNode(label));
+ if(v.state==='retracted'||v.state==='revoked')title.className='red';
+ if(v.eligible_for_policy)title.className='amber';
+ title.onclick=()=>choose(t,id,v.event_id?[v.event_id]:ids);
+ head.append(title,el('small',new Date(time(v)).toISOString().slice(11,23)+' UTC'));a.append(head);
+ const detail=[pretty(id||'unscoped'),v.network_ref && data.mode!=='LIVE'?pretty(v.network_ref):'',v.route_group,v.status,v.confidence,v.trust_level,v.edge_id?null:v.state].filter(Boolean);
+ a.append(el('p',detail.join(' · ')));
+ if(v.reason_codes)a.append(el('p',v.reason_codes.join(' · ')+' · incomplete_evidence='+String(v.incomplete_evidence),v.incomplete_evidence?'amber':'muted'));
+ box.append(a)
+ }
+ if(!items.length)box.append(el('div','No recent events','empty'));
+ if(scroll && first)first.scrollIntoView({block:'nearest'});else box.scrollTop=scroll?0:old
+}
+function render(){
+ const r=data.reports,q=r[2];
+ $('mode').textContent=data.mode;
+ $('stats').replaceChildren();
+ for(const [label,value] of [['Observed Sessions',fmt(q.observed_sessions)],['Identity Coverage',data.identity_coverage.toFixed(1)+'%'],['Active Findings',fmt(data.active_findings)],['Marker Revocations',fmt(data.counters.marker_correlation_revocations)],['Known Benign Affected · Evidence-qualified',fmt(q.known_benign_affected)]]){
+ const card=el('div',null,'stat');card.append(el('span',label),el('strong',value));$('stats').append(card)
+ }
+ graph();timeline(false);
+ $('impact').textContent=data.ci_qa && !q.known_benign_affected?
+ fmt(r[0].known_benign_affected)+' NAT users protected · '+data.ci_qa+' CI/QA clients and '+data.authorized_agents+' authorized AI assistants unaffected.':
+ q.known_benign_affected+' known benign · '+q.unknown_affected+' unknown · '+data.identity_coverage.toFixed(1)+'% identity coverage · '+(data.findings?.length?data.evidence_completeness.toFixed(1)+'%':'n/a')+' evidence completeness';
+ $('reports').replaceChildren();
+ const max=Math.max(1,...r.map(x=>x.affected_sessions));
+ r.forEach((v,i)=>{
+ const row=el('tr'),cell=el('td'),track=el('div',null,'track'),bar=el('div',null,'bar');
+ bar.style.background=[red,gold,mint][i];bar.style.width=100*v.affected_sessions/max+'%';bar.style.minWidth=v.affected_sessions?'2px':'0';track.append(bar);cell.append(track);
+ row.append(el('td',['Network / IP restriction','Session restriction','Evidence-qualified containment'][i]),cell);
+ for(const k of ['affected_sessions','known_benign_affected','known_violation_affected','unknown_affected','simulated_requests_after_decision'])row.append(el('td',fmt(v[k])));
+ $('reports').append(row)
+ });
+ $('export').disabled=!data.plans?.length;
+ $('status').textContent=fmt(data.counters.events_processed)+' events processed · '+(data.truncated?'Bounded history · partial view':data.mode==='LIVE'?'Live shadow · recent window':'Synthetic replay · enterprise-demo');
+ $('watermark').textContent='Watermark '+data.watermark
+}
+let previewVersion=0;
+async function preview(){
+ const version=++previewVersion,format=$('format').value;
+ $('preview').textContent='Loading…';
+ try{
+ const res=await fetch('/api/export?format='+encodeURIComponent(format));
+ const text=await res.text();
+ if(version===previewVersion)$('preview').textContent=res.ok&&format!=='nginx'?JSON.stringify(JSON.parse(text),null,2):text
+ }catch{if(version===previewVersion)$('preview').textContent='Review unavailable.'}
+}
+$('export').onclick=()=>{$('drawer').showModal();preview()};
+$('close').onclick=()=>$('drawer').close();
+$('format').onchange=preview;
+let busy=false,pending=false;
+async function refresh(){
+ if(busy){pending=true;return}
+ busy=true;
+ try{const res=await fetch('/api/snapshot');if(!res.ok)throw Error();data=await res.json();render()}
+ catch{$('status').textContent='Snapshot unavailable.'}
+ finally{busy=false;if(pending){pending=false;refresh()}}
+}
+const stream=new EventSource('/api/events');
+stream.onmessage=refresh;
+stream.onerror=()=>{$('status').textContent='Local stream disconnected · reconnecting'};
+refresh();
+</script>
+</body>
+</html>

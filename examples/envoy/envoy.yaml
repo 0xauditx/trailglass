@@ -1,0 +1,19 @@
+# Merge into the v3 HTTP connection manager typed_config.
+generate_request_id: true
+preserve_external_request_id: false
+access_log:
+  - name: envoy.access_loggers.file
+    typed_config:
+      "@type": type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog
+      path: /var/log/envoy/trailglass.jsonl
+      log_format:
+        json_format:
+          start_time: "%START_TIME%"
+          request_id: "%REQ(X-REQUEST-ID)%"
+          method: "%REQ(:METHOD)%"
+          path: "%REQ_WITHOUT_QUERY(:PATH)%"
+          response_code: "%RESPONSE_CODE%"
+          downstream_remote_address: "%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%"
+          x_session_ref: "%DYNAMIC_METADATA(trailglass:session_ref)%"
+          x_actor_ref: "%DYNAMIC_METADATA(trailglass:actor_ref)%"
+          x_workload_class: "%DYNAMIC_METADATA(trailglass:workload_class)%"

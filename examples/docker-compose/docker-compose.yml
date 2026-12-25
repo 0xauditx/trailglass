@@ -1,0 +1,22 @@
+services:
+  trailglass:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    network_mode: host
+    command:
+      - serve
+      - --listen=127.0.0.1:8787
+      - --ingest-listen=127.0.0.1:8788
+      - --config=/etc/trailglass/config.json
+    volumes:
+      - type: bind
+        source: ../config/trailglass.example.json
+        target: /etc/trailglass/config.json
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 15s
