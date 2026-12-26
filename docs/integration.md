@@ -176,3 +176,60 @@ trailglass replay --input examples/config/review.jsonl --strict \
 The fixture demonstrates why a network decision can reach a peer. Without labels the affected sessions are **unknown**. Check missing identities and incomplete evidence before comparing strategies. Named files must be new. Replay exports plan revisions, including historical updates. Group by plan ID, inspect the latest revision, verify the independent policy basis, check state and expiry against the intended decision time, and obtain human approval through your existing process.
 
 The console previews selected active plans at the current watermark. Nginx output contains comments. Canonical, Envoy RBAC, Cloudflare WAF and webhook reviews are JSON. No endpoint is contacted by export. See [security](../SECURITY.md) and [operational limits](limitations.md).
+
+## v1.0 live HTTP protection
+
+Use one instance per trust domain. Start with an isolated origin and inspect the proposed actions before switching modes.
+
+```sh
+trailglass shield --listen 127.0.0.1:8080 --upstream http://127.0.0.1:9000 \
+  --mode shadow --decoy-paths default --console-listen 127.0.0.1:8787
+```
+
+Open the numeric loopback URL. The local operator token is printed once to stderr. For a managed deployment supply `--operator-token-file` containing a random secret of 16–4096 printable non-space ASCII characters. Keep stderr private. The page holds the credential in memory. Only the isolated `demo --live` service has a same-origin `GET /api/demo/session` route.
+
+| Route | Contract |
+|---|---|
+| `GET /api/live/snapshot` | Current mode, revision, decision and evidence history, blocks, recent operator records and adapter receipts. The original `/v1/snapshot` path remains available |
+| `GET /api/live/events` | SSE refresh notifications. Read a new snapshot on each update. Maximum 32 subscribers |
+| `POST /api/operator/mode` | JSON containing `revision` and `mode` set to `shadow`, `challenge` or `enforce` |
+| `POST /api/operator/blocks` | `revision`, `scope`, `target_ref`, `ttl_seconds` (1–86400) and an opaque `reason` code |
+| `DELETE /api/operator/blocks` | `revision`, `scope` and `target_ref`. Removes the local block and requests cancellation and reversible cleanup |
+| `POST /api/operator/allowlist` | Same fields as block creation, reason optional. Temporarily exempts a target from D05. Remove existing blocks separately |
+| `GET /metrics`, `GET /healthz` | Prometheus counters and liveness |
+
+Every mutation requires `X-Trailglass-Operator`, a matching `Origin` and, when sent, `Sec-Fetch-Site: same-origin`. A stale revision receives 409. Reload the snapshot and review the latest change. The revision serializes operator writes during this process lifetime. Scopes are `session`, `fingerprint_net`, `honey_key` and `network`. Use opaque references throughout. Keep a separate durable incident log if the in-memory operator history is insufficient.
+
+### Private authorization service
+
+```sh
+trailglass authorize --listen 127.0.0.1:8790 --adapter envoy \
+  --trusted-proxies 127.0.0.1/32 --token-file gateway.token \
+  --mode shadow --decoy-paths default
+```
+
+Render the credential placeholder only into a protected deployment copy. Use one of [Envoy HTTP ext_authz](../examples/envoy/ext_authz.yaml), [Nginx auth_request](../examples/nginx/auth_request.conf) or [Traefik ForwardAuth](../examples/traefik/forward_auth.yaml). Each example targets the matching suffix below `/v1/authorize`. All three share the same private service protocol. The gateway must overwrite original path, method, protocol and client address metadata and remove client-supplied internal headers. Keep `X-Trailglass-Auth: Bearer <GATEWAY_TOKEN>` on the authorization hop only. This preserves client Authorization for honey-key detection. A dedicated header takes precedence even if invalid. The original Authorization-only gateway credential is still supported.
+
+Only trust session, actor and workload headers injected after authentication. Use `--session-header` with a trusted proxy or `--session-cookie` only if upstream controls its validity. HMAC pseudonymization alone cannot authenticate a cookie. A native TLS listener computes JA4 during the handshake. A plaintext authorization hop cannot observe the original TLS handshake.
+
+Forward the verification POST and Set-Cookie response at `/__trailglass/pow/verify`. A challenge is 429. Nginx auth_request needs the 403 mapping in the example and discards the subrequest body. A custom client must consume the challenge header or provide a separate challenge page. A decoy subrequest returns 403 to prevent authorization of the original resource. Use the inline shield for a full synthetic 200 response. Test with the exact gateway builds and routing rules before deployment.
+
+For response-aware detection have trusted instrumentation POST JSON to `/v1/observe` with the gateway credential. Preserve the original authorization response's `X-Trailglass-Request` as `request_id` and either `X-Trailglass-Session` as `session_ref` or `X-Trailglass-Fingerprint` as `fingerprint_ref`. A network-only observation uses the network-only fingerprint bucket. Include `status`, `route_template` and `object_id` for D05. The minimal examples perform request authorization only. A separate application policy authority must validate any `trusted_violation` and `policy_violation_ref` before reporting them. Monitor observation drops.
+
+### Remediation
+
+Start with the [example configuration](../examples/remediate/remediate.example.json). Remove unused adapters. Keep the rendered configuration, journal and blockfile in separate dedicated files under a private directory. Protect them with owner-only permissions. Use a stable network HMAC key when matching network references across restarts. Never point a blockfile at a shared rules file.
+
+```sh
+trailglass remediate --config examples/remediate/remediate.example.json \
+  --input decisions.jsonl --journal operations.jsonl --dry-run
+```
+
+Supply a stream of **live decision records** (one JSON object per line, or `--input -`). A block needs `action` equal to `block`, `decision_id`, `tenant_ref`, `scope`, `target_ref` and an unexpired RFC 3339 `expires_at`. Use a unique decision ID for each new operation. Keep replay plans and external, unverified data out of this stream. Dry runs produce in-memory canceled receipts without network, blockfile or journal writes. Only the explicit `--enable-apply` flag enables adapter writes. Use it with `--remediate-config FILE` on `shield` or `authorize` to handle non-degraded live blocks automatically. A manual block reaches the dispatcher when it produces a block decision.
+
+- **Cloudflare** requires a dedicated IP list, scoped edit permission and explicit tenant-local network reference to IP mappings. A WAF rule must already consume that list. The adapter checks existing items and records the created item ID. Keep the mapping, account and list stable for outstanding operations.
+- **Identity** sends a CAEP session-revoked event as JSON. Verify HMAC-SHA256 over the exact bytes against `X-Trailglass-Signature: sha256=<hex>`. Deduplicate by `jti`. Resolve the opaque subject in your own session store. This webhook needs a receiver that implements the binding. Stateless JWTs need short lifetimes or introspection.
+- **Slack, Feishu/Lark and generic alerts** receive a digest, scope, action and a controlled detector name. Rate and dedup limits apply to each destination. Keep webhook URLs secret.
+- **Blockfile** supports `map` (one trusted reference namespace), `geo` (network scope with explicit addresses) and `json` (reference to UTC expiration). Include the generated rows inside a matching Nginx map or geo block with default 0. Use case-normalized map references because ordinary Nginx map strings match case-insensitively. Validate and reload Nginx independently. The Go API accepts a validation callback on the synced candidate before atomic replacement.
+
+The CLI drains admitted operations at EOF and prints the recent receipt tail. Keep a dispatcher running for timely TTL cleanup. A stopped process cannot execute revocations. Restart with the same enabled configuration and journal to reconcile pending work. Review failures, interrupted deliveries and remote state before taking manual action. A local unblock cannot restore a revoked identity or recall a notification.

@@ -1,0 +1,416 @@
+package live
+
+import (
+	"context"
+	"crypto/rand"
+	"hash/maphash"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/0xauditx/trailglass/internal/config"
+	"github.com/0xauditx/trailglass/internal/enforce"
+	"github.com/0xauditx/trailglass/internal/engine"
+	"github.com/0xauditx/trailglass/internal/event"
+	"github.com/0xauditx/trailglass/internal/evidence"
+	"github.com/0xauditx/trailglass/internal/state"
+)
+
+type job struct {
+	req      *RequestFacts
+	resp     *ResponseFacts
+	reply    chan Decision
+	snapshot chan engine.Snapshot
+	ctx      context.Context
+}
+
+type Coordinator struct {
+	opt     Options
+	current atomic.Value
+	blocks  *enforce.Blocks
+	audit   *enforce.Audit
+	seed    maphash.Seed
+	shards  [8]chan job
+	stop    chan struct{}
+	once    sync.Once
+	wg      sync.WaitGroup
+	rateMu  sync.Mutex
+	buckets [10]struct {
+		tick  int64
+		count uint64
+	}
+	allowed, challenged, blocked, isolated atomic.Uint64
+	solved, degraded, dropped              atomic.Uint64
+	invalid, wouldBlock, overflow          atomic.Uint64
+}
+
+func New(o Options) (*Coordinator, error) {
+	if o.Engine.PolicyVersion == "" {
+		o.Engine = config.Default()
+	}
+	if o.Mode == "" {
+		o.Mode = enforce.ModeShadow
+	}
+	if o.QueueSize == 0 {
+		o.QueueSize = 256
+	}
+	if o.Timeout == 0 {
+		o.Timeout = 25 * time.Millisecond
+	}
+	if o.SweepThreshold == 0 {
+		o.SweepThreshold = 12
+	}
+	if o.DenialThreshold == 0 {
+		o.DenialThreshold = 5
+	}
+	if o.SweepWindow == 0 {
+		o.SweepWindow = 30 * time.Second
+	}
+	if !o.Mode.Valid() || o.QueueSize < 1 || o.QueueSize > 65536 || o.Timeout <= 0 || o.SweepThreshold < 1 || o.SweepThreshold >= 64 || o.DenialThreshold < 1 || o.DenialThreshold > 64 || o.SweepWindow <= 0 || o.Engine.Validate() != nil {
+		return nil, config.ErrInvalid
+	}
+	c := &Coordinator{opt: o, blocks: enforce.NewBlocks(65536), audit: enforce.NewAudit(o.Engine.MaxAuditRecords), seed: maphash.MakeSeed(), stop: make(chan struct{})}
+	c.SetMode(o.Mode)
+	for i := range c.shards {
+		w := &worker{c: c, jobs: make(chan job, o.QueueSize)}
+		cfg := o.Engine
+		w.sweeps = state.NewCache(max(1, cfg.MaxActiveSessions/len(c.shards)), cfg.MaxTenantShare, func(state.Key, *sweep, state.Removal) {})
+		w.signals = state.NewCache(max(1, cfg.MaxActiveSessions/len(c.shards)), cfg.MaxTenantShare, func(state.Key, signal, state.Removal) {})
+		var err error
+		w.engine, err = engine.NewWithSink(cfg, engine.Sink{OnFinding: w.finding})
+		if err != nil {
+			c.Close()
+			return nil, err
+		}
+		c.shards[i] = w.jobs
+		c.wg.Add(1)
+		go w.run()
+	}
+	return c, nil
+}
+
+func (c *Coordinator) Close() { c.once.Do(func() { close(c.stop); c.wg.Wait() }) }
+func (c *Coordinator) shard(tenant string) chan job {
+	return c.shards[maphash.String(c.seed, tenant)%uint64(len(c.shards))]
+}
+
+func (c *Coordinator) mode() enforce.Mode { return c.current.Load().(enforce.Mode) }
+func (c *Coordinator) SetMode(m enforce.Mode) bool {
+	if !m.Valid() {
+		return false
+	}
+	c.current.Store(m)
+	return true
+}
+
+func (c *Coordinator) AddBlock(k enforce.Target, ttl time.Duration) bool { return c.blocks.Add(k, ttl) }
+func (c *Coordinator) RemoveBlock(k enforce.Target)                      { c.blocks.Remove(k) }
+func (c *Coordinator) AddAllowlist(k enforce.Target, ttl time.Duration) bool {
+	return c.blocks.AddAllowlist(k, ttl)
+}
+
+func (c *Coordinator) RemoveAllowlist(k enforce.Target) { c.blocks.RemoveAllowlist(k) }
+func (c *Coordinator) Solved()                          { c.solved.Add(1) }
+func (c *Coordinator) block(k enforce.Target, ttl time.Duration, reason string) bool {
+	if !c.blocks.AddDetected(k, ttl, reason) {
+		c.overflow.Add(1)
+		return false
+	}
+	return true
+}
+
+// A shared FIFO preserves the order between a response and the next request
+// while admission of observations is always non-blocking.
+func (w *worker) run() {
+	defer w.c.wg.Done()
+	for {
+		select {
+		case <-w.c.stop:
+			return
+		case j := <-w.jobs:
+			now := time.Now().UTC()
+			w.sweeps.Advance(now)
+			w.signals.Advance(now)
+			w.engine.AdvanceClock(now)
+			switch {
+			case j.snapshot != nil:
+				j.snapshot <- w.engine.Snapshot()
+			case j.resp != nil:
+				w.observe(*j.resp, now)
+			case j.ctx.Err() == nil:
+				j.reply <- w.decide(*j.req, now)
+			}
+		}
+	}
+}
+
+func (c *Coordinator) Observe(r ResponseFacts) {
+	if r.RequestID == "" {
+		r.RequestID = rand.Text()
+	}
+	select {
+	case <-c.stop:
+		c.dropped.Add(1)
+	case c.shard(r.Tenant) <- job{resp: &r}:
+	default:
+		c.dropped.Add(1)
+	}
+}
+
+func (r RequestFacts) FingerprintRef() string {
+	if r.fingerprint != "" {
+		return r.fingerprint
+	}
+	if r.NetworkRef == "" {
+		return ""
+	}
+	return evidence.ID("fp", r.Tenant, r.NetworkRef, r.JA4, r.UAClass)
+}
+
+func (r RequestFacts) ScopeKey() string {
+	if r.SessionRef != "" {
+		return "session." + r.SessionRef
+	}
+	if fp := r.FingerprintRef(); fp != "" {
+		return "fp." + fp
+	}
+	return ""
+}
+
+func (r RequestFacts) targets() [4]enforce.Target {
+	// A perimeter fingerprint can be shared by authenticated NAT peers.
+	fp := ""
+	if r.SessionRef == "" {
+		fp = r.FingerprintRef()
+	}
+	honey := ""
+	if r.HoneyKeyValid {
+		honey = r.HoneyKeyRef
+	}
+	return [4]enforce.Target{
+		{Tenant: r.Tenant, Scope: enforce.Session, Ref: r.SessionRef},
+		{Tenant: r.Tenant, Scope: enforce.Network, Ref: r.NetworkRef},
+		{Tenant: r.Tenant, Scope: enforce.FingerprintNet, Ref: fp},
+		{Tenant: r.Tenant, Scope: enforce.HoneyKey, Ref: honey},
+	}
+}
+
+func (c *Coordinator) active(r RequestFacts) (enforce.Block, bool) {
+	for _, k := range r.targets() {
+		if k.Ref != "" {
+			if b, ok := c.blocks.Lookup(k); ok {
+				return b, true
+			}
+		}
+	}
+	return enforce.Block{}, false
+}
+
+func (c *Coordinator) exempt(r RequestFacts) bool {
+	for _, k := range r.targets() {
+		if k.Ref != "" && c.blocks.IsAllowlisted(k) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Coordinator) base(r RequestFacts) Decision {
+	d := Decision{
+		TenantRef: r.Tenant, Mode: c.mode(), PolicyVersion: c.opt.Engine.PolicyVersion,
+		DecisionID: "d_" + rand.Text(), Scope: enforce.Session, TargetRef: r.SessionRef,
+		DecidedAt: time.Now().UTC(), JA4: r.JA4,
+	}
+	if d.TargetRef == "" {
+		d.Scope = enforce.FingerprintNet
+		d.TargetRef = r.FingerprintRef()
+	}
+	return d
+}
+
+func basis(d *Decision, r RequestFacts, reason string) {
+	if reason != "" {
+		d.ReasonCodes = []string{reason}
+	}
+	switch reason {
+	case enforce.Progression:
+		d.DetectorID = "D01"
+	case "marker_observed":
+		d.DetectorID = "D02"
+	case enforce.Violation:
+		d.DetectorID = "D03"
+	case enforce.Sweep, enforce.DeniedSweep:
+		d.DetectorID = "D05"
+	case enforce.HoneyRoute, enforce.HoneySubmit:
+		d.DetectorID = "D06"
+	case enforce.Mismatch:
+		d.DetectorID = "D07"
+	}
+	d.Action, d.WouldAction = enforce.Resolve(d.Mode, reason, r.IsChallengeEligible, r.PoWPassed)
+}
+
+func (c *Coordinator) existing(d *Decision, r RequestFacts, b enforce.Block) {
+	basis(d, r, b.Reason)
+	d.Scope, d.TargetRef, d.ExpiresAt = b.Scope, b.Ref, b.ExpiresAt
+}
+
+func (c *Coordinator) apply(d *Decision, r RequestFacts, reason string) {
+	basis(d, r, reason)
+	if d.WouldAction == enforce.ActionBlock && reason != enforce.Unavailable {
+		ttl := c.opt.Engine.PlanTTL.Std()
+		d.ExpiresAt = time.Now().UTC().Add(ttl)
+		if d.Action == enforce.ActionBlock && !c.block(enforce.Target{Tenant: d.TenantRef, Scope: d.Scope, Ref: d.TargetRef}, ttl, reason) {
+			d.Degraded = true
+		}
+	}
+}
+
+func (c *Coordinator) fallback(r RequestFacts) Decision {
+	d := c.base(r)
+	d.Degraded = true
+	// A timeout cannot override a local, already verified restriction.
+	if r.IsDecoyRoute && d.Mode == enforce.ModeChallenge {
+		c.apply(&d, r, enforce.HoneyRoute)
+	} else if b, ok := c.active(r); ok {
+		c.existing(&d, r, b)
+	} else if r.HoneyKeyValid {
+		c.apply(&d, r, enforce.HoneySubmit)
+	} else if r.IsDecoyRoute {
+		c.apply(&d, r, enforce.HoneyRoute)
+	} else if !c.opt.FailOpen {
+		c.apply(&d, r, enforce.Unavailable)
+	} else {
+		c.apply(&d, r, "")
+		d.ReasonCodes = []string{enforce.Unavailable}
+	}
+	return d
+}
+
+func (c *Coordinator) Decide(ctx context.Context, r RequestFacts) Decision {
+	c.requestRate(true)
+	d := c.dispatch(ctx, r)
+	switch d.Action {
+	case enforce.ActionBlock:
+		c.blocked.Add(1)
+	case enforce.ActionChallenge:
+		c.challenged.Add(1)
+	case enforce.ActionDecoyIsolate:
+		c.isolated.Add(1)
+	default:
+		c.allowed.Add(1)
+	}
+	if d.Degraded {
+		c.degraded.Add(1)
+	}
+	if d.WouldAction == enforce.ActionBlock && d.Action != enforce.ActionBlock {
+		c.wouldBlock.Add(1)
+	}
+	c.audit.Add(d)
+	if c.opt.OnAction != nil {
+		c.opt.OnAction(d.Clone())
+	}
+	return d
+}
+
+func (c *Coordinator) dispatch(ctx context.Context, r RequestFacts) Decision {
+	if r.RequestID == "" {
+		r.RequestID = rand.Text()
+	}
+	r.RawPath = ""
+	if ctx.Err() != nil || !event.ValidRef(r.Tenant) {
+		return c.fallback(r)
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.opt.Timeout)
+	defer cancel()
+	reply := make(chan Decision, 1)
+	select {
+	case c.shard(r.Tenant) <- job{req: &r, reply: reply, ctx: ctx}:
+	default:
+		return c.fallback(r)
+	}
+	select {
+	case d := <-reply:
+		return d
+	case <-c.stop:
+	case <-ctx.Done():
+	}
+	return c.fallback(r)
+}
+
+// Snapshot takes an ordered copy on each owner. No worker state escapes.
+func (c *Coordinator) Snapshot() LiveSnapshot {
+	s := LiveSnapshot{Mode: c.mode(), Counters: map[string]uint64{}, BlastRadiusSummary: map[string]int{}}
+	for _, ch := range c.shards {
+		out := make(chan engine.Snapshot, 1)
+		select {
+		case ch <- job{snapshot: out}:
+		case <-c.stop:
+			return s
+		}
+		select {
+		case <-c.stop:
+			return s
+		case x := <-out:
+			s.Edges = append(s.Edges, x.Edges...)
+			s.Findings = append(s.Findings, x.Findings...)
+			s.Counters["marker_correlation_revocations"] += x.Counters.MarkerCorrelationRevocations
+			s.Counters["events_processed"] += x.Counters.EventsProcessed
+		}
+	}
+	s.Allowed, s.Challenged, s.Blocked, s.DecoyIsolated = c.allowed.Load(), c.challenged.Load(), c.blocked.Load(), c.isolated.Load()
+	s.TotalRequests = s.Allowed + s.Challenged + s.Blocked + s.DecoyIsolated
+	s.RPS = c.requestRate(false)
+	s.PoWSolved, s.Degraded = c.solved.Load(), c.degraded.Load()
+	s.Counters["observation_drops"], s.Counters["invalid_events"], s.Counters["would_block"], s.Counters["block_capacity_errors"] = c.dropped.Load(), c.invalid.Load(), c.wouldBlock.Load(), c.overflow.Load()
+	s.ActiveBlocks = c.blocks.List()
+	for _, b := range s.ActiveBlocks {
+		s.BlastRadiusSummary[string(b.Scope)]++
+	}
+	s.RecentDecisions = c.audit.List()
+	// Project only the bounded audit tail. Replay findings remain untouched.
+	for _, d := range s.RecentDecisions {
+		if d.DetectorID != "D05" && d.DetectorID != "D06" && d.DetectorID != "D07" {
+			continue
+		}
+		confidence := "medium"
+		if d.DetectorID == "D07" {
+			confidence = "low"
+		} else if d.WouldAction == enforce.ActionBlock {
+			confidence = "high"
+		}
+		session := ""
+		if d.Scope == enforce.Session {
+			session = d.TargetRef
+		}
+		s.Findings = append(s.Findings, engine.Finding{
+			FindingID: evidence.ID("live", d.DecisionID), Revision: 1, TenantRef: d.TenantRef, SessionRef: session,
+			Detector: d.DetectorID, Kind: d.ReasonCodes[0], ReasonCodes: []string{d.ReasonCodes[0]},
+			State: "active", TrustLevel: "observed", Confidence: confidence, UpdatedAt: d.DecidedAt,
+			EvidenceRefs: []string{d.DecisionID}, IncompleteEvidence: d.Degraded,
+		})
+	}
+	return s
+}
+
+// Sum ten 100 ms buckets so an idle shield returns to zero within a second.
+func (c *Coordinator) requestRate(record bool) float64 {
+	c.rateMu.Lock()
+	defer c.rateMu.Unlock()
+	tick := time.Now().UnixMilli() / 100
+	if record {
+		b := &c.buckets[tick%int64(len(c.buckets))]
+		if b.tick != tick {
+			b.tick = tick
+			b.count = 0
+		}
+		b.count++
+		return 0
+	}
+	var n uint64
+	for _, b := range c.buckets {
+		if b.tick > tick-10 && b.tick <= tick {
+			n += b.count
+		}
+	}
+	return float64(n)
+}

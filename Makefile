@@ -1,6 +1,6 @@
 BIN := build/trailglass
 
-.PHONY: build test race cover fuzz bench demo lint verify clean
+.PHONY: build test race cover fuzz bench demo demo-live lint verify clean
 
 build:
 	CGO_ENABLED=0 go build -trimpath -o $(BIN) ./cmd/trailglass
@@ -18,12 +18,22 @@ fuzz:
 	go test -fuzz=FuzzParseEvent -fuzztime=3s ./internal/event
 	go test -fuzz=FuzzParseNginxLog -fuzztime=3s ./internal/ingest
 	go test -fuzz=FuzzParseEnvoyLog -fuzztime=3s ./internal/ingest
+	go test -fuzz=FuzzJA4 -fuzztime=2s ./internal/fingerprint
+	go test -fuzz=FuzzVerifyPoW -fuzztime=2s ./internal/enforce
+	go test -fuzz=FuzzParseNginxCombined -fuzztime=2s ./internal/ingest
+	go test -fuzz=FuzzParseAWSALB -fuzztime=2s ./internal/ingest
+	go test -fuzz=FuzzParseCloudflareJSON -fuzztime=2s ./internal/ingest
 
 bench: build
+	go test -run=TestDecideLatency -v -bench=BenchmarkShieldDecide ./internal/integration
+	go test -run=^$$ -bench=BenchmarkVerifyPoW ./internal/enforce
 	$(BIN) bench --profile core --sessions 300000 --seed 42
 	$(BIN) bench --profile core --sessions 300000 --seed 1337
 	$(BIN) bench --profile end_to_end --sessions 30000 --seed 42
 	$(BIN) bench --profile saturation --sessions 20000 --seed 42
+
+demo-live: build
+	$(BIN) demo --live
 
 demo: build
 	$(BIN) demo --seed 42
@@ -35,6 +45,7 @@ lint:
 
 verify: lint test race cover fuzz build
 	$(BIN) demo --seed 42 --no-serve
+	$(BIN) demo --live --no-serve
 	$(BIN) bench --profile core --sessions 30000 --seed 42
 
 clean:

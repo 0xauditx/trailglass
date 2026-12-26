@@ -1,19 +1,23 @@
-// Command trailglass runs passive, local evidence analysis and dry-run reviews.
+// Command trailglass runs evidence analysis and opt-in real-time defenses.
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"runtime"
 	"strconv"
+	"syscall"
 
 	"github.com/0xauditx/trailglass/internal/bench"
 	"github.com/0xauditx/trailglass/internal/config"
 	"github.com/0xauditx/trailglass/internal/console"
+	"github.com/0xauditx/trailglass/internal/livedemo"
 	"github.com/0xauditx/trailglass/internal/observability"
 	"github.com/0xauditx/trailglass/internal/policy"
 )
@@ -57,6 +61,10 @@ func run(args []string) error {
 			return demo(args[1:])
 		case "bench":
 			return benchmark(args[1:])
+		case "remediate":
+			return remediateCommand(args[1:])
+		case "shield", "authorize":
+			return realtime(args[0], args[1:])
 		case "serve":
 			return serve(args[1:])
 		case "ingest", "replay":
@@ -67,7 +75,7 @@ func run(args []string) error {
 			}
 		}
 	}
-	fmt.Fprintln(os.Stderr, "usage: trailglass version | demo | replay | bench | ingest | serve | marker mint | marker verify")
+	fmt.Fprintln(os.Stderr, "usage: trailglass version | demo | replay | bench | ingest | serve | marker mint | marker verify | shield | authorize | remediate")
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		return flag.ErrHelp
 	}
@@ -157,11 +165,20 @@ func writeJSON(path string, v any) error {
 
 func demo(args []string) error {
 	f := flags("demo")
+	realtime := f.Bool("live", false, "run the loopback HTTP defense scenarios")
 	seed := f.Uint64("seed", bench.DefaultSeed, "synthetic seed")
 	addr := f.String("listen", console.DefaultAddr, "loopback console address")
 	skip := f.Bool("no-serve", false, "print the report and exit")
 	if err := parse(f, args); err != nil {
 		return err
+	}
+	if *realtime {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if *skip {
+			return livedemo.Run(ctx)
+		}
+		return livedemo.Serve(ctx, *addr)
 	}
 	d, err := bench.EnterpriseDemo(*seed)
 	if err != nil {

@@ -22,6 +22,16 @@ type Gateway struct {
 	Trusted bool
 }
 
+// NetworkRef uses the same pseudonym for live traffic and imported logs.
+func (g Gateway) NetworkRef(ip netip.Addr) string {
+	if !ip.IsValid() || len(g.Key) < 32 || !event.ValidRef(g.Tenant) {
+		return ""
+	}
+	mac := hmac.New(sha256.New, g.Key)
+	mac.Write([]byte("network\x00" + g.Tenant + "\x00" + ip.Unmap().WithZone("").String()))
+	return "net_" + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
 func (g Gateway) ParseNginxLog(b []byte) (event.Event, error) {
 	return g.parse(b, "nginx", "time_iso8601", "request_method", "uri", "status", "remote_addr")
 }
@@ -82,8 +92,6 @@ func (g Gateway) parse(b []byte, source, stamp, method, uri, status, remote stri
 		}
 		ip = ap.Addr()
 	}
-	mac := hmac.New(sha256.New, g.Key)
-	mac.Write([]byte("network\x00" + g.Tenant + "\x00" + ip.Unmap().WithZone("").String()))
 	code, err := strconv.Atoi(fields[status])
 	if err != nil || code < 100 || code > 599 || len(fields[status]) != 3 {
 		return event.Event{}, invalid
@@ -95,7 +103,7 @@ func (g Gateway) parse(b []byte, source, stamp, method, uri, status, remote stri
 	v := event.Event{SchemaVersion: "1.0", EventID: fields["request_id"], TenantRef: g.Tenant, Source: source, TrustLevel: "observed",
 		EventTime: at.UTC(), ObservedAt: at.UTC(), Method: fields[method], Status: code, RouteGroup: route, Kind: event.Request,
 		SessionRef: fields["x_session_ref"], ActorRef: fields["x_actor_ref"], WorkloadClass: fields["x_workload_class"],
-		NetworkRef: "net_" + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))}
+		NetworkRef: g.NetworkRef(ip)}
 	if g.Trusted {
 		v.MarkerRef = fields["x_marker_ref"]
 		if v.MarkerRef != "" {

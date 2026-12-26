@@ -6,7 +6,7 @@ An enterprise API serves people, CI jobs, authorized agents, monitors and retrie
 
 Trailglass assumes an operator controls the gateway, application instrumentation, policy adjudicator, clocks and ingest boundary. Remote clients can influence requests and move information between sessions. Shared infrastructure can also redistribute information unintentionally. A compromised producer can fabricate trusted events. The receiver validates syntax and optional bearer credentials but does not attest to a producer's claim of trust.
 
-## Detector permissions
+## Replay detector permissions
 
 | Detector | Evidence and constraints | Can start a plan? | Effect on an existing plan |
 |---|---|---|---|
@@ -15,7 +15,7 @@ Trailglass assumes an operator controls the gateway, application instrumentation
 | D03 · tripwire / policy | Registered HTTP route or explicit tripwire is observational. A separate trusted or verified `policy_violation` produces a high-confidence finding | Only an active confirmed violation with valid policy and session references | Another qualifying finding may renew that session's plan |
 | D04 · local intelligence | Configured indicator matching `intel_match`, valid at both event time and watermark | No | Context only |
 
-The [qualification predicate](../internal/engine/detectors.go) checks the finding itself. A supplied eligibility flag alone carries no authority. Incomplete history warrants investigation. It does not erase an independent policy decision. No detector can apply a production change.
+The [qualification predicate](../internal/engine/detectors.go) checks the finding itself. A supplied eligibility flag alone carries no authority. Incomplete history warrants investigation. It does not erase an independent policy decision. Replay plans have no execution authority.
 
 D01's defaults require discovery or metadata, then config, admin or sensitive access, then auth or a privilege boundary, within two minutes. It requires three distinct groups, at least two distinct groups with status 400 or higher and three groups with non-retry activity. Retry-tagged requests and 429/503 responses do not contribute to the non-retry count. Recognized health, monitoring and link-preview workloads are excluded. A sequence can be legitimate even when it satisfies all these conditions.
 
@@ -57,6 +57,16 @@ Deliberate fan-out can suppress useful correlations. This is an explicit trade-o
 - Keep signing and reference keys outside logs, images and configuration examples. The application verifies the raw marker. The engine receives only a reference and the producer's trust assertion.
 - Limit access to loopback listeners, stored findings, replay inputs and exports. A local writer can claim any tenant. Separate trust domains before submitting canonical records.
 
+## Live authority and abuse boundaries
+
+ARTEX, Cairn, PentAGI and ARTEMIS motivate the multi-worker threat model. HTTP evidence alone cannot attribute a request to any of them. Exercise the system against authorized, labeled traffic before enforcement.
+
+- In shadow mode application traffic reaches the origin, including configured decoy paths. Never put genuine secrets there. Challenge mode serves synthetic responses on registered paths and can require proof for D01 and D05. Enforcement adds local blocks for active restrictions, independent policy violations, denied sweeps and verified honey-key submissions. D07 header mismatch alone cannot block.
+- D05 defaults to more than 12 distinct objects and at least five denials in 30 seconds for a denied sweep. This approximates possible object-level authorization abuse. The application must still authorize every object. A proof changes challenge eligibility only.
+- D06 distinguishes a verified credential submission from a cache observer seeing a marker. D02 revokes contaminated links. It cannot clear a separate D06 submission or restore a revoked session.
+- The operator API changes real policy. Isolate loopback access, guard the token and protect logs. Demo mode deliberately gives local visitors a session for synthetic data. Keep it isolated.
+- Outbound adapters can affect availability. Scope authorization to a single dedicated list, session receiver or file, keep signing and gateway credentials separate, and require an explicit network mapping before any IP change. Limit egress to approved receivers. Review ambiguous deliveries and expired changes against the remote system.
+
 ## Non-goals
 
-No AI attribution, active probing, deception infrastructure deployment, inline prevention, autonomous blocking, remote rule installation or hack-back. The simulator estimates scope on observed traffic. Human review and independently managed controls remain necessary. See [limitations](limitations.md) and [security](../SECURITY.md).
+Trailglass does not perform tool attribution, probe external systems or retaliate. The simulator estimates scope on observed traffic. Independent authorization and incident response remain necessary. See [limitations](limitations.md) and [security](../SECURITY.md).

@@ -1,0 +1,37 @@
+# Dynamic file provider. Bind the web entry point to loopback for local testing.
+http:
+  routers:
+    verify:
+      entryPoints: [web]
+      rule: "Path(`/__trailglass/pow/verify`)"
+      priority: 100
+      middlewares: [gateway-auth]
+      service: trailglass
+    api:
+      entryPoints: [web]
+      rule: "PathPrefix(`/`)"
+      middlewares: [gateway-auth, gatekeeper, remove-gateway-auth]
+      service: origin
+  middlewares:
+    gateway-auth:
+      headers:
+        customRequestHeaders:
+          X-Trailglass-Auth: "Bearer <GATEWAY_TOKEN>"
+    gatekeeper:
+      forwardAuth:
+        address: http://127.0.0.1:8790/v1/authorize/traefik
+        trustForwardHeader: false
+        authRequestHeaders: [X-Trailglass-Auth, Authorization, Cookie, User-Agent, X-API-Key]
+    remove-gateway-auth:
+      headers:
+        customRequestHeaders:
+          X-Trailglass-Auth: ""
+  services:
+    trailglass:
+      loadBalancer:
+        servers:
+          - url: http://127.0.0.1:8790
+    origin:
+      loadBalancer:
+        servers:
+          - url: http://127.0.0.1:9000

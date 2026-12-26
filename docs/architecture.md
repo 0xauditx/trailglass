@@ -1,8 +1,8 @@
 # Architecture
 
-Trailglass separates evidence collection from the decision a human may later make. The engine has no network client, enforcement interface or persistence layer. The [CLI](../cmd/trailglass/) chooses an input adapter, owns the engine and sends results to a file, stdout or the local console.
+Trailglass v1.0 separates passive replay and review from live HTTP enforcement. The engine has no network client, enforcement interface or persistence layer. The [CLI](../cmd/trailglass/) chooses an input adapter, owns the engine and sends results to a file, stdout or the local console.
 
-## Data paths
+## Passive data paths
 
 | Entry point | Order and lifetime | Output |
 |---|---|---|
@@ -66,3 +66,17 @@ The draft 2020-12 schemas describe individual objects. Validate the appropriate 
 | [Simulation report](../schemas/simulation_report.schema.json) | One strategy's counts, scope and evaluation mode |
 
 Target-specific review wrappers add presentation fields or comments. They are not accepted as canonical inputs. See [integration](integration.md) and [threat model](threat-model.md).
+
+## v1.0 request path
+
+`shield` terminates HTTP or TLS, extracts trusted identity and request facts, then asks a tenant-sharded coordinator for a decision. Only allowed traffic reaches the reverse proxy. Response observations share the tenant FIFO with subsequent requests. `authorize` uses the same edge for gateway subrequests and accepts authenticated response observations separately. The local decision budget defaults to 25 ms. Saturation increments degraded or drop counters. Verified restrictions and decoy handling remain local during overload.
+
+A worker owns each tenant's engine, object window and detector signals. Session keys and anonymous network-plus-fingerprint keys have distinct namespaces. An authenticated client is evaluated against its session and explicit network restrictions. D05 tracks distinct objects and observed denials within a route template. D06 validates tenant-bound synthetic credentials. A successful proof grants a time-limited pass for the same scope. The audit ring carries opaque evidence references and native JA4 when available. Requests per second use ten 100 ms buckets.
+
+The live console reads bounded snapshots over loopback. SSE invalidations trigger new reads. State-changing requests use an operator credential and a revision check serialized with the append to a 256-entry operator audit tail. The passive console and seeded demo retain their own read-only handlers.
+
+### Adapter lifecycle
+
+A block callback submits work to a queue of at most 1,024 entries. Between 1 and 32 workers execute adapters outside the decision path. Each adapter has its own breaker. The default is five consecutive failures followed by a 30-second cooldown and one half-open probe. A shared bounded HTTP transport rejects redirects and limits response bodies. Network destinations require HTTPS except literal loopback.
+
+With apply enabled, a single writer owns an append-only 0600 JSONL journal. A worker syncs pending intent before I/O and syncs the outcome afterward. Admission alone is volatile. Action IDs bind the adapter, tenant, scope, target and decision. A bounded index retains up to 65,536 operations for idempotency and cleanup. The recent receipt view holds 256 transitions. File recovery seeds all active entries before atomic publication. Cloudflare removal checks the ownership comment and recorded ID. Uncertain irreversible deliveries require manual reconciliation. Operator cancellation suppresses queued applies and schedules cleanup for reversible operations, including an apply that completes during cancellation. Expiry never restores an identity.

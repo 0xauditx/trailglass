@@ -24,7 +24,14 @@ func parser(format, tenant, keyPath string, trusted bool) (ingest.Parser, error)
 	if format == "canonical" {
 		return event.ParseEvent, nil
 	}
-	if !event.ValidRef(tenant) || format != "nginx" && format != "envoy" {
+	decode := map[string]func(ingest.Gateway, []byte) (event.Event, error){
+		"nginx":           ingest.Gateway.ParseNginxLog,
+		"envoy":           ingest.Gateway.ParseEnvoyLog,
+		"nginx_combined":  ingest.Gateway.ParseNginxCombined,
+		"aws_alb":         ingest.Gateway.ParseAWSALB,
+		"cloudflare_json": ingest.Gateway.ParseCloudflareJSON,
+	}[format]
+	if !event.ValidRef(tenant) || decode == nil {
 		return nil, invalid
 	}
 	g := ingest.Gateway{Tenant: tenant, Trusted: trusted}
@@ -46,16 +53,13 @@ func parser(format, tenant, keyPath string, trusted bool) (ingest.Parser, error)
 		}
 		g.Key = key
 	}
-	if format == "nginx" {
-		return g.ParseNginxLog, nil
-	}
-	return g.ParseEnvoyLog, nil
+	return func(b []byte) (event.Event, error) { return decode(g, b) }, nil
 }
 
 func analyze(mode string, args []string) error {
 	f := flags(mode)
 	in := f.String("input", "", "input file or -")
-	format := f.String("format", "canonical", "canonical | nginx | envoy")
+	format := f.String("format", "canonical", "canonical | nginx | envoy | nginx_combined | aws_alb | cloudflare_json")
 	path := f.String("config", "", "engine configuration")
 	dest := f.String("output", "", "new findings JSONL file (default stdout)")
 	tenant := f.String("tenant", "local", "gateway tenant")

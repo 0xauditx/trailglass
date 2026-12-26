@@ -1,0 +1,259 @@
+package live
+
+import (
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/0xauditx/trailglass/internal/enforce"
+	"github.com/0xauditx/trailglass/internal/engine"
+	"github.com/0xauditx/trailglass/internal/event"
+	"github.com/0xauditx/trailglass/internal/evidence"
+	"github.com/0xauditx/trailglass/internal/state"
+)
+
+var objectPattern = regexp.MustCompile(`(?i)^([0-9]+|[a-f0-9]{8,}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$`)
+
+// NormalizePathTemplate returns the innermost object. Explicit templates
+// such as /teams/{team}/files/{slug} take precedence over inference.
+func NormalizePathTemplate(raw string, custom ...string) (string, string) {
+	raw, _, _ = strings.Cut(raw, "?")
+	raw, _, _ = strings.Cut(raw, "#")
+	parts := strings.Split(path.Clean("/"+raw), "/")
+	for _, t := range custom {
+		pattern := strings.Split(t, "/")
+		if len(pattern) != len(parts) {
+			continue
+		}
+		ok, id := true, ""
+		for i, v := range pattern {
+			if (strings.HasPrefix(v, "{") && strings.HasSuffix(v, "}")) || strings.HasPrefix(v, ":") {
+				id = parts[i]
+			} else if v != parts[i] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return t, id
+		}
+	}
+	id := ""
+	for i, v := range parts {
+		if objectPattern.MatchString(v) {
+			id = v
+			parts[i] = "{id}"
+		}
+	}
+	return strings.Join(parts, "/"), id
+}
+
+type sample struct {
+	id string
+	at time.Time
+}
+
+type sweep struct{ objects, denials []sample }
+
+// Maintain most recent occurrence per distinct value, in timestamp order.
+func remember(items []sample, id string, now, cut time.Time) []sample {
+	items = slices.DeleteFunc(items, func(v sample) bool { return !v.at.After(cut) || v.id == id })
+	if id != "" {
+		if len(items) == 64 {
+			items = slices.Delete(items, 0, 1)
+		}
+		items = append(items, sample{id, now})
+	}
+	return items
+}
+
+type signal struct {
+	reason, ref string
+	until       time.Time
+}
+
+type worker struct {
+	c       *Coordinator
+	engine  *engine.Engine
+	sweeps  *state.Cache[*sweep]
+	signals *state.Cache[signal]
+	jobs    chan job
+	// Engine findings for D01/D03 are emitted synchronously during Process.
+	client RequestFacts
+}
+
+func (w *worker) finding(f engine.Finding) {
+	if f.SessionRef == "" || f.SessionRef != w.client.engineRef() || f.TenantRef != w.client.Tenant {
+		return
+	}
+	k := state.Key{Tenant: f.TenantRef, ID: w.client.ScopeKey()}
+	ttl := w.c.opt.Engine.D01.Window.Std()
+	switch {
+	case engine.Qualified(f):
+		ttl = w.c.opt.Engine.PlanTTL.Std()
+		if w.c.mode() == enforce.ModeEnforce {
+			w.c.block(w.client.target(), ttl, enforce.Violation)
+			return
+		}
+	case f.Detector == "D01" && f.Kind == enforce.Progression:
+		if prev, ok := w.signals.Peek(k); ok && prev.reason == enforce.Violation {
+			return
+		}
+	default:
+		return
+	}
+	until := time.Now().Add(ttl)
+	w.signals.Put(k, signal{f.Kind, f.FindingID, until}, until)
+}
+
+func (r RequestFacts) target() enforce.Target {
+	if r.SessionRef != "" {
+		return enforce.Target{Tenant: r.Tenant, Scope: enforce.Session, Ref: r.SessionRef}
+	}
+	return enforce.Target{Tenant: r.Tenant, Scope: enforce.FingerprintNet, Ref: r.FingerprintRef()}
+}
+func (r RequestFacts) engineRef() string {
+	if r.SessionRef == "" && r.ScopeKey() != "" {
+		return evidence.ID(r.ScopeKey())
+	}
+	return r.SessionRef
+}
+func (w *worker) process(v event.Event, client RequestFacts) {
+	w.client = client
+	defer func() { w.client = RequestFacts{} }()
+	if err := w.engine.Process(v); err != nil {
+		w.c.invalid.Add(1)
+	}
+}
+
+func baseEvent(tenant, session, id, kind string, now time.Time) event.Event {
+	return event.Event{SchemaVersion: "1.0", TenantRef: tenant, SessionRef: session, EventID: evidence.ID(kind, id), Kind: kind, Source: "live", TrustLevel: "verified", EventTime: now, ObservedAt: now}
+}
+
+func (w *worker) marker(r RequestFacts, ref string, issued bool, now time.Time) {
+	if !event.ValidRef(ref) {
+		return
+	}
+	kind := event.Observed
+	if issued {
+		kind = event.Issued
+	}
+	v := baseEvent(r.Tenant, r.engineRef(), evidence.ID(r.RequestID, ref), kind, now)
+	v.MarkerRef = ref
+	if issued {
+		expiry := r.MarkerExpiresAt.UTC()
+		v.MarkerExpiresAt = &expiry
+	}
+	w.process(v, r)
+}
+
+func (w *worker) track(tenant, scopeKey, template, id, denial string, now time.Time) *sweep {
+	if scopeKey == "" || template == "" || id == "" {
+		return nil
+	}
+	k := state.Key{Tenant: tenant, ID: evidence.ID(scopeKey, template)}
+	s, ok := w.sweeps.Get(k)
+	if !ok {
+		s = new(sweep)
+	}
+	window := w.c.opt.SweepWindow
+	cut := now.Add(-window)
+	s.objects = remember(s.objects, evidence.ID(id), now, cut)
+	s.denials = remember(s.denials, denial, now, cut)
+	w.sweeps.Put(k, s, now.Add(window))
+	return s
+}
+
+func (w *worker) observe(r ResponseFacts, now time.Time) {
+	client := RequestFacts{Tenant: r.Tenant, SessionRef: r.SessionRef, NetworkRef: r.NetworkRef, fingerprint: r.FingerprintRef}
+	if r.TrustedViolation && event.ValidRef(r.PolicyViolationRef) {
+		v := baseEvent(r.Tenant, client.engineRef(), r.RequestID, event.Violation, now)
+		v.PolicyRef = r.PolicyViolationRef
+		w.process(v, client)
+	}
+	if r.Status == 0 {
+		return
+	}
+	if r.RouteGroup != "" {
+		v := baseEvent(r.Tenant, client.engineRef(), r.RequestID, event.Request, now)
+		v.TrustLevel = "observed"
+		v.Method, v.Status, v.RouteGroup, v.WorkloadClass, v.NetworkRef, v.ActorRef = r.Method, r.Status, r.RouteGroup, r.WorkloadClass, r.NetworkRef, r.ActorRef
+		if v.Method == "" {
+			v.Method = "GET"
+		}
+		w.process(v, client)
+	}
+	if r.WorkloadClass == "authorized_batch" || r.ObjectID == "" {
+		return
+	}
+	if w.c.exempt(client) {
+		return
+	}
+	denial := ""
+	if r.Status == 401 || r.Status == 403 {
+		denial = evidence.ID(r.RequestID)
+	}
+	s := w.track(r.Tenant, client.ScopeKey(), r.RouteTemplate, r.ObjectID, denial, now)
+	if s != nil && len(s.objects) > w.c.opt.SweepThreshold && len(s.denials) >= w.c.opt.DenialThreshold && w.c.mode() == enforce.ModeEnforce {
+		w.c.block(client.target(), w.c.opt.Engine.PlanTTL.Std(), enforce.DeniedSweep)
+	}
+}
+
+func (w *worker) decide(r RequestFacts, now time.Time) Decision {
+	c := w.c
+	if r.HoneyKeyValid {
+		w.marker(r, r.HoneyKeyRef, false, now)
+	}
+	if r.MarkerValid {
+		w.marker(r, r.MarkerRef, false, now)
+	}
+	d := c.base(r)
+	if r.IsDecoyRoute && d.Mode == enforce.ModeChallenge {
+		c.apply(&d, r, enforce.HoneyRoute)
+	} else if r.HoneyKeyValid {
+		d.EvidenceRefs = []string{r.HoneyKeyRef}
+		c.apply(&d, r, enforce.HoneySubmit)
+	} else if b, ok := c.active(r); ok {
+		c.existing(&d, r, b)
+	} else if r.IsDecoyRoute {
+		c.apply(&d, r, enforce.HoneyRoute)
+	} else {
+		reason := ""
+		sig, ok := w.signals.Get(state.Key{Tenant: r.Tenant, ID: r.ScopeKey()})
+		if ok {
+			reason = sig.reason
+			d.EvidenceRefs = []string{sig.ref}
+			d.ExpiresAt = sig.until
+		}
+		if reason != enforce.Violation && r.WorkloadClass != "authorized_batch" && !c.exempt(r) {
+			s := w.track(r.Tenant, r.ScopeKey(), r.RouteTemplate, r.ObjectID, "", now)
+			if s != nil {
+				limit := c.opt.SweepThreshold
+				switch {
+				case len(s.objects) > limit && len(s.denials) >= c.opt.DenialThreshold:
+					reason = enforce.DeniedSweep
+				case len(s.objects) > limit || r.HeaderMismatch && len(s.objects) > max(2, limit*2/3):
+					reason = enforce.Sweep
+				}
+			}
+		}
+		if reason == "" && r.HeaderMismatch {
+			reason = enforce.Mismatch
+		}
+		if reason == "" && r.MarkerValid {
+			reason = "marker_observed"
+			d.EvidenceRefs = []string{r.MarkerRef}
+		}
+		c.apply(&d, r, reason)
+	}
+	if d.Action == enforce.ActionDecoyIsolate && r.IssuedMarkerRef != "" {
+		d.IssuedMarkerRef = r.IssuedMarkerRef
+		w.marker(r, r.IssuedMarkerRef, true, now)
+	}
+	if r.HeaderMismatch && d.DetectorID != "D07" {
+		d.ReasonCodes = append(d.ReasonCodes, enforce.Mismatch)
+	}
+	return d
+}

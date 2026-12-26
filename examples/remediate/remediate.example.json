@@ -1,0 +1,31 @@
+{
+  "journal": "operations.jsonl",
+  "workers": 2,
+  "failures": 5,
+  "cooldown": "30s",
+  "sweep_interval": "1s",
+  "cloudflare": {
+    "tenant": "local",
+    "base_url": "https://api.cloudflare.com/client/v4",
+    "account_id": "REPLACE_ACCOUNT",
+    "list_id": "REPLACE_LIST",
+    "api_token": "<CLOUDFLARE_LIST_TOKEN>",
+    "addresses": {"net_example": "192.0.2.10"}
+  },
+  "identity": {
+    "tenant": "local",
+    "endpoint_url": "https://identity.example.invalid/events",
+    "signing_key": "<REPLACE_WITH_RANDOM_32_BYTE_MINIMUM>"
+  },
+  "notify": [
+    {"kind": "slack", "url": "https://hooks.example.invalid/slack", "window": "1m", "burst": 5, "per_second": 1},
+    {"kind": "feishu", "url": "https://hooks.example.invalid/feishu"},
+    {"kind": "generic", "url": "https://hooks.example.invalid/alerts"}
+  ],
+  "blockfile": {
+    "tenant": "local",
+    "scope": "session",
+    "format": "map",
+    "path": "trailglass-deny.map"
+  }
+}
