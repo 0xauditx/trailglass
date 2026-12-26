@@ -137,24 +137,32 @@ func WrapBody(resp *http.Response, opt Options, onDone func(Summary)) {
 	if reason == "" && !opt.Limiter.reserve(charge) {
 		reason = "global_budget_exceeded"
 	}
-	b := &body{src: resp.Body, done: onDone, skipped: reason}
+	b := &body{src: resp.Body, done: onDone}
+	b.result.SkippedReason = reason
 	if reason == "" {
 		b.opt, b.media, b.charge = opt, t, charge
-		b.buf = make([]byte, 0, opt.MaxBytes)
+		if t == "text/event-stream" && opt.ContentEncoding != "gzip" {
+			b.sse = &sseScanner{jsonScanner: newScanner(opt)}
+		} else {
+			b.buf = make([]byte, 0, opt.MaxBytes)
+		}
 	}
 	resp.Body = b
 }
 
 type body struct {
-	src            io.ReadCloser
-	opt            Options
-	done           func(Summary)
-	charge         int64
-	media, skipped string
+	src    io.ReadCloser
+	opt    Options
+	done   func(Summary)
+	charge int64
+	media  string
 	// Never hold the lock across upstream I/O: Close must unblock Read.
 	mu                    sync.Mutex
 	buf                   []byte
-	observed              int64
+	sse                   *sseScanner
+	result                prefixResult
+	observed, inspected   int64
+	afterCR               bool
 	finishOnce, closeOnce sync.Once
 	closeErr              error
 }
@@ -163,9 +171,23 @@ func (b *body) Read(p []byte) (int, error) {
 	n, err := b.src.Read(p)
 	b.mu.Lock()
 	b.observed += int64(n)
-	if b.buf != nil {
-		take := min(n, cap(b.buf)-len(b.buf))
-		b.buf = append(b.buf, p[:take]...)
+	if b.charge != 0 {
+		take := min(n, b.opt.MaxBytes-int(b.inspected))
+		if b.sse != nil {
+			take = b.sse.feed(p[:take], b.opt.MaxBytes)
+		} else {
+			b.buf = append(b.buf, p[:take]...)
+		}
+		b.inspected += int64(take)
+		if b.inspected == int64(b.opt.MaxBytes) || (b.sse != nil && b.sse.stopped) {
+			b.release(b.observed > b.inspected)
+		}
+	} else if b.afterCR && n > 0 {
+		// The last token ended at CR. A split LF belongs to that delimiter.
+		b.afterCR = false
+		if p[0] == '\n' {
+			b.inspected++
+		}
 	}
 	b.mu.Unlock()
 	if err != nil {
@@ -187,15 +209,18 @@ func (b *body) finish(early bool) {
 	var report *Summary
 	b.finishOnce.Do(func() {
 		b.mu.Lock()
-		data, observed := b.buf, b.observed
-		b.buf = nil
-		b.mu.Unlock()
-		s := Summary{SkippedReason: b.skipped}
-		if data != nil {
-			s = scanPrefix(data, b.opt, b.media, early || observed > int64(len(data)))
-			b.opt.Limiter.remaining.Add(b.charge)
+		if b.charge != 0 {
+			b.release(early)
 		}
-		s.BytesObserved = observed
+		s := b.result.Summary
+		if b.media != "" && (early || b.observed > b.inspected) {
+			if b.result.beforeEOF != nil {
+				s = *b.result.beforeEOF
+			}
+			s.Truncated = true
+		}
+		s.BytesObserved = b.observed
+		b.mu.Unlock()
 		report = &s
 	})
 	// Run callbacks outside sync.Once so a callback can close the response.
@@ -204,10 +229,36 @@ func (b *body) finish(early bool) {
 	}
 }
 
+// release runs with mu held. Only the counters survive prefix exhaustion.
+// A saturated prefix can still be followed by clean EOF with no more bytes.
+func (b *body) release(truncated bool) {
+	if b.sse != nil {
+		b.afterCR = b.sse.stopped && b.sse.afterCR && b.inspected < int64(b.opt.MaxBytes)
+		b.result = b.sse.result(truncated)
+		b.sse = nil
+	} else {
+		b.result = scanBuffered(b.buf, b.opt, b.media, truncated)
+		b.buf = nil
+	}
+	b.opt.Limiter.remaining.Add(b.charge)
+	b.charge = 0
+}
+
+// Only clean EOF can complete an unterminated SSE event or CSV row. Keep
+// both counts when the last read filled the prefix exactly, never the bytes.
+type prefixResult struct {
+	Summary
+	beforeEOF *Summary
+}
+
 func scanPrefix(data []byte, opt Options, media string, truncated bool) Summary {
-	s := Summary{Truncated: truncated || len(data) > opt.MaxBytes}
+	return scanBuffered(data, opt, media, truncated).Summary
+}
+
+func scanBuffered(data []byte, opt Options, media string, truncated bool) prefixResult {
+	s := prefixResult{Summary: Summary{Truncated: truncated || len(data) > opt.MaxBytes}}
 	if media == "text/event-stream" {
-		s.SkippedReason = "sse" // Cleared on the first valid JSON event.
+		s.SkippedReason = "sse"
 	}
 	data = data[:min(len(data), opt.MaxBytes)]
 	switch strings.ToLower(strings.TrimSpace(opt.ContentEncoding)) {
@@ -222,12 +273,14 @@ func scanPrefix(data []byte, opt Options, media string, truncated bool) Summary 
 		data, err = io.ReadAll(io.LimitReader(gz, int64(opt.MaxDecompressedBytes)))
 		s.Truncated = s.Truncated || err != nil || len(data) == opt.MaxDecompressedBytes
 	default:
-		return Summary{SkippedReason: "unsupported_encoding"}
+		return prefixResult{Summary: Summary{SkippedReason: "unsupported_encoding"}}
 	}
 	scanner := newScanner(opt)
 	switch media {
 	case "text/event-stream":
-		scanner.scanSSE(data, &s)
+		events := sseScanner{jsonScanner: scanner, buf: data[:0]}
+		n := events.feed(data, len(data))
+		return events.result(s.Truncated || n < len(data))
 	case "text/csv":
 		// A clipped unquoted field looks like a valid final row to encoding/csv.
 		if s.Truncated {
@@ -235,10 +288,15 @@ func scanPrefix(data []byte, opt Options, media string, truncated bool) Summary 
 		}
 		scanner.scanCSV(data, &s)
 	case "application/x-ndjson", "application/ndjson":
-		scanner.scanNDJSON(data, &s)
+		scanner.scanNDJSON(data, &s.Summary)
 	default:
-		scanner.scanJSON(data, &s)
+		scanner.scanJSON(data, &s.Summary)
 	}
+	s.Summary = scanner.summary(s.Summary)
+	return s
+}
+
+func (scanner *jsonScanner) summary(s Summary) Summary {
 	s.RecordCount = scanner.records
 	s.SensitiveKeyHits = scanner.distinct
 	if scanner.fields > 0 {
@@ -247,8 +305,9 @@ func scanPrefix(data []byte, opt Options, media string, truncated bool) Summary 
 	return s
 }
 
-func (j *jsonScanner) scanCSV(data []byte, s *Summary) {
-	r := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))))
+func (j *jsonScanner) scanCSV(data []byte, s *prefixResult) {
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	r := csv.NewReader(bytes.NewReader(data))
 	r.ReuseRecord = true
 	r.FieldsPerRecord = -1
 	header := true
@@ -270,6 +329,10 @@ func (j *jsonScanner) scanCSV(data []byte, s *Summary) {
 		}
 		if !nonempty {
 			continue
+		}
+		if r.InputOffset() == int64(len(data)) && data[len(data)-1] != '\n' {
+			before := j.summary(s.Summary)
+			s.beforeEOF = &before
 		}
 		if header {
 			for _, name := range row {

@@ -185,10 +185,16 @@ func TestBudgetAndEarlyClose(t *testing.T) {
 			t.Error(s)
 		}
 	})
-	if n, err := r.Body.Read(make([]byte, 4)); n != 4 || err != nil || calls != 0 {
+	if n, err := r.Body.Read(make([]byte, 3)); n != 3 || err != nil || calls != 0 {
 		t.Fatal(n, err, calls)
 	}
 	if got := forward(t, []byte("[1]"), "", opt); got.SkippedReason != "global_budget_exceeded" {
+		t.Fatal(got)
+	}
+	if n, err := r.Body.Read(make([]byte, 1)); n != 1 || err != nil || calls != 0 || l.remaining.Load() != 4 {
+		t.Fatal(n, err, calls, l.remaining.Load())
+	}
+	if got := forward(t, []byte("[1]"), "", opt); got.SkippedReason != "" || got.RecordCount != 1 {
 		t.Fatal(got)
 	}
 	for range 2 {
