@@ -470,9 +470,6 @@ func batchQuery() string {
 // Measure only this run's loopback responses. Background traffic and response-
 // side decisions can both change the coordinator's counters between requests.
 func (d *demo) trigger(ctx context.Context, scenario string) (console.DemoRunResult, error) {
-	if mcp, ok := ctx.Value(mcpScenarioKey{}).(*bool); ok && *mcp && scenario == "graphql" {
-		scenario = "mcp"
-	}
 	suffix := "_" + strconv.FormatUint(d.runSeq.Add(1), 10)
 	out := console.DemoRunResult{Scenario: scenario, Mode: string(d.coord.Snapshot().Mode)}
 	send := func(c call) (result, error) {

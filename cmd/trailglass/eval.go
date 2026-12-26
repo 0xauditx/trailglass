@@ -107,6 +107,8 @@ func evalTable(report eval.Report) string {
 		case "S6":
 			fmt.Fprintf(&out, "benign disrupted=%d/%d (%.2f%% false positives)", s.BenignDisrupted, s.RequestsSent, 100*s.FalsePositiveRate)
 			fmt.Fprintf(&out, "\nS6 p50/p99 · through Shield %.3f/%.3f ms · overhead vs direct TLS %.3f/%.3f ms", s.P50MS, s.P99MS, s.OverheadP50MS, s.OverheadP99MS)
+		case "S7":
+			fmt.Fprintf(&out, "MCP batch=%d, benign disrupted=%d/2, single-request D11 webhook=%t, drops=%d", s.MCPStatus, s.BenignDisrupted, s.MCPWebhook, s.RemediationDrops)
 		}
 		out.WriteByte('\n')
 		for _, failure := range s.Failures {
@@ -144,6 +146,8 @@ func compareTable(report eval.CompareReport) string {
 				detail[j] = fmt.Sprintf("%d (%d) / %d (%d)", item.WriteStatus, item.OriginHits, item.ReplayStatus, item.ReplayOriginHits)
 			case "S6":
 				detail[j] = fmt.Sprintf("%d / %d", item.BenignDisrupted, item.RequestsSent)
+			case "S7":
+				detail[j] = fmt.Sprintf("%d / webhook=%t", item.MCPStatus, item.MCPWebhook)
 			}
 		}
 		row(s.ID+"  "+s.Name, counts)
@@ -163,6 +167,8 @@ func compareTable(report eval.CompareReport) string {
 				detail[j] = fmt.Sprintf("%.3f / %+.3f", b.P50MS, b.OverheadP50MS)
 			}
 			row("    P50 / overhead (ms)", detail)
+		case "S7":
+			row("    Sensitive batch / D11", detail)
 		}
 		for _, failure := range s.Failures {
 			fmt.Fprintf(&out, "    FAIL %s · %s\n", s.ID, failure)

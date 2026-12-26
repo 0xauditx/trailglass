@@ -87,7 +87,9 @@ S5  D06/D02 Decoy               2    1    0    0     2    1    0    0     2    0
 S6  Office NAT + CI            27   27    0    0    27   27    0    0    27   27    0    0
     Benign disrupted                      0 / 27               0 / 27               0 / 27
     P50 / overhead (ms)           0.285 / +0.130       0.267 / +0.145       0.321 / +0.183
-6/6 enforce passed · Hits include replay · Sent includes PoW verification
+S7  D11 MCP Guard               3    3    0    0     3    3    0    0     3    2    0    1
+    Sensitive batch / D11    200 / webhook=false  200 / webhook=false   403 / webhook=true
+7/7 enforce passed · Hits include replay · Sent includes PoW verification
 Measured on local loopback evaluation harness only; validate in shadow mode on production traffic before enforcing.
 ```
 
@@ -110,8 +112,8 @@ In the separate external-process lab ([benchmarks/real-world-lab/](benchmarks/re
 | **D07 · JA4_c Stack Contradiction** | Browser User-Agent claims contradicting TLS `JA4_c` profiles (Go/Python/curl/`go-mitmproxy`-style stacks) or missing browser headers. | Corroboration only — never blocks standalone. |
 | **D08 · Path Sweep & Error Velocity** | High-cardinality cleaned paths + origin `4xx`/`500` bursts with automatic `429` discounting. | Needs no URL dictionary; self-throttled `429`s never feed the error counter. |
 | **D09 · Multi-Toolchain Concurrency** | Known scanner/agent (`nuclei`, `ffuf`, `sqlmap`, `artex`, `norma`) mixed with a browser/tool behind one exit, or ≥4 distinct non-browser tool families in 5 min. | Challenge-only; normal developer office NATs (`Chrome` + `Firefox` + `curl` + `python3` + `node`) are **not** challenged. |
-| **D10 · Streaming Exfil & GraphQL Breaker** | Streaming JSON + gzip record counting (`Accept-Encoding` `br`/`zstd` normalized to `gzip` by default), pagination velocity, GraphQL introspection & alias bombs. | Reserves before admission, settles from streaming prefix (`64 KiB` raw / `256 KiB` gzip cap, `16 MiB` global limiter), trips `403` + async webhook before page `N+1`. |
-| **D11 · MCP / JSON-RPC 2.0 Guard** | Tool-level governance for HTTP MCP / JSON-RPC 2.0 endpoints (`/mcp`, `/rpc`, `/jsonrpc`, `/messages`, or `MCP-Protocol-Version` headers): batch-array bombs, `tools/list` recon bursts, runaway `tools/call` loops, sensitive-tool budgets and explicit `blocked_tools`. | Bounded `16 KiB` body peek preserving exact POST bytes; never logs raw tool parameters or emits high-cardinality tool labels to Prometheus. |
+| **D10 · Streaming Exfil & GraphQL Breaker** | Streaming JSON, `text/csv`, `application/x-ndjson`, and gzip record/byte counting (custom `collection_keys`, optional `challenge_bytes`/`block_bytes`, bounded gzip POST inspection, `Accept-Encoding` `br`/`zstd` normalized to `gzip`), pagination velocity, GraphQL introspection & alias bombs. | Window-bound idempotent budget leases pinned to the request rule snapshot across `SIGHUP`; settles outside the droppable telemetry queue; `64 KiB` raw / `256 KiB` gzip prefix cap (`16 MiB` global limiter). |
+| **D11 · MCP / JSON-RPC 2.0 Guard** | Tool-level governance for HTTP MCP / JSON-RPC 2.0 endpoints (`/mcp`, `/rpc`, `/jsonrpc`, `/messages`, custom `--mcp-paths`, or `MCP-Protocol-Version` headers, including gzip POST): batch-array bombs, `tools/list` recon bursts, `resources/read` metering, runaway `tools/call` loops, sensitive-tool budgets, explicit `blocked_tools`, and auxiliary `Mcp-Session-Id` HMAC tracking. | Bounded `16 KiB` body peek preserving exact POST bytes; per-RPC enforcement without session-wide bans; single-request D11 webhook alerts; never logs raw tool parameters or emits high-cardinality tool labels. |
 
 ## MCP / JSON-RPC 2.0 Guard (D11)
 
@@ -121,10 +123,10 @@ Enterprise AI gateways expose MCP tool servers over HTTP. Configure per-session 
 # Inspect active rule packs (profiles, D08–D11 limits, decoy routes, SHA-256 hash)
 trailglass rules list
 
-# Dry-test a request against active packs before deploying
-trailglass rules test --ua "Mozilla/5.0 Chrome/131" \
-  --ja4 "t13d1516h2_8daaf6152771_ab7e3b40a677" \
-  --method POST --path /api/v1/internal/tokens --enable-simulated-writes
+# Dry-test a request (including GraphQL / MCP POST bodies) against active packs in <1 ms
+trailglass rules test --method POST --path /mcp \
+  --header "Content-Type: application/json" \
+  --body '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"export_customers"}}'
 ```
 
 ## Enterprise Drop-In Rollout
@@ -135,23 +137,28 @@ Go from zero to production in five commands — **zero restart required** when r
 # 1. Generate runtime.json, 0600 versioned keys.json, and editable rules/
 trailglass init --upstream http://127.0.0.1:9000 --out ./tg-deploy
 
-# 2. Pre-flight check: config, keys, Redis ACL, TLS expiry & upstream decoy non-collision
+# 2. Pre-flight check: config, keys, Redis ACL/mTLS, TLS expiry & upstream decoy non-collision
 trailglass doctor --runtime-config ./tg-deploy/runtime.json
 
-# 3. Run in shadow mode with SIEM NDJSON decision logging & loopback War-Room
+# 3. Run in shadow mode with secret-file Redis, read-only metrics listener & SIEM audit log
 trailglass shield --runtime-config ./tg-deploy/runtime.json \
+  --store-url-file /var/run/trailglass/store/url \
+  --metrics-listen :9090 \
+  --credential-headers default \
   --audit-log ./tg-deploy/decisions.jsonl
 
-# 4. Auto-calibrate per-route D10 budgets from real shadow traffic (or click "Export behaviors.json" in War-Room)
+# 4. Auto-calibrate per-route D10 budgets (auto-skips routes with >20% truncated responses)
 trailglass learn --from-console http://127.0.0.1:8787 --output ./tg-deploy/behaviors.learned.json
 mv ./tg-deploy/behaviors.learned.json ./tg-deploy/rules/behaviors.json
 
-# 5. Zero-downtime reload: atomically reloads rules, TLS certs, and reopens --audit-log
+# 5. Zero-downtime reload: atomically reloads rules (pinned per in-flight request), TLS certs, and reopens --audit-log
 kill -HUP <shield-pid>
 ```
 
-- **Multi-replica state**: Point `--store-url` at standalone Redis or Valkey (supports both `redis://:pass@host:6379/0` and Redis 6+ / Valkey ACL `rediss://user:pass@host:6379/0`).
-- **Observability out of the box**: Import [deploy/grafana/trailglass-dashboard.json](deploy/grafana/trailglass-dashboard.json) and [deploy/prometheus/alerts.yml](deploy/prometheus/alerts.yml) for per-detector rates, D10 inspected/skipped telemetry, P50/P99 latency histograms, and audit log drop alerts.
+- **Stateless APIs & Trust Isolation**: Opt-in `--credential-headers default` (or custom header lists) hashes `Authorization: Bearer` / `X-API-Key` with a purpose-separated HMAC into `ScopeCredential` — isolating office NAT peers and tracking rotating IPs while strictly preventing unverified credentials from triggering CAEP/IdP session revocation.
+- **Declarative Fine-Grained Exemptions**: Define auditable `exemptions[]` in [rules/behaviors.json](rules/behaviors.json) (AND-matched on method, path/prefix, source CIDR at Edge, workload class, detector IDs, and optional RFC3339 expiry) without forwarding raw IPs downstream or ever bypassing active blocks, `D03`, or `D06`.
+- **Enterprise Redis / Valkey**: Mount credentials via `--store-url-file` (zero `argv`/env exposure), tune `--store-pool-size` (1–128), configure private PKI / client mTLS (`--store-ca-file`, `--store-tls-cert`, `--store-tls-key`), and isolate outages with a built-in fast-fail circuit breaker.
+- **Kubernetes & Observability**: Dedicated read-only `--metrics-listen :9090` serves `/metrics` and `/healthz` for Kubelet HTTP probes and Prometheus `ServiceMonitor` while keeping the operator console strictly loopback-only. Import [deploy/grafana/trailglass-dashboard.json](deploy/grafana/trailglass-dashboard.json) and [deploy/prometheus/alerts.yml](deploy/prometheus/alerts.yml).
 - **Deployment templates**: [Helm chart](charts/trailglass/values.yaml) · [Docker Compose + Valkey](examples/docker-compose/docker-compose.shield.yml) · [Hardened systemd unit](examples/systemd/trailglass.service) · [Envoy / Nginx / Traefik adapters](docs/integration.md#gateway-authorization).
 
 <details>

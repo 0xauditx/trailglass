@@ -235,7 +235,7 @@ func (s *LiveServer) trigger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch scenario {
-	case "exfil", "graphql", "decoy", "path_sweep", "office":
+	case "exfil", "graphql", "mcp", "decoy", "path_sweep", "office":
 	default:
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -347,6 +347,7 @@ func writeMetrics(w http.ResponseWriter, v live.LiveSnapshot, remediationDrops u
 		{"d10_records_inspected", v.Counters["d10_records_inspected"]},
 		{"d10_exfil_blocks", v.Counters["d10_exfil_blocks"]},
 		{"d10_settlement_errors", v.Counters["d10_settlement_errors"]},
+		{"exemption_hits", v.Counters["exemption_hits"]},
 		{"marker_correlation_revocations", v.Counters["marker_correlation_revocations"]},
 	} {
 		counter(m.name, m.n)

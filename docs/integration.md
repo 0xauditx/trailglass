@@ -1,4 +1,4 @@
-# Deploy Trailglass v4.0
+# Deploy Trailglass v5.0
 
 Choose `shield` for inline response inspection or `authorize` to keep your existing gateway in the request path. Start with one tenant and an isolated origin. Commands assume the repository root and the [quickstart](../README.md#quickstart) build on PATH.
 
@@ -23,7 +23,7 @@ trailglass shield --runtime-config examples/config/trailglass.runtime.example.js
 |---|---|
 | Neither store option | Memory only, with fresh keys on restart. Suitable for disposable checks. |
 | `--state-dir DIR` | Give one process a private writable directory (0700). Back up `keys.json` and `state.json` securely. The file store locks the directory for a single writer. |
-| `--store-url URL` | Use a standalone Redis or Valkey service. A credential-free local example is `redis://127.0.0.1:6379/0`. Use `rediss://` for TLS. Supports both legacy `AUTH <pass>` (`redis://:password@host:6379/0`) and Redis 6+ / Valkey ACL `AUTH <user> <pass>` (`rediss://username:password@host:6379/0`). Put credential-bearing URLs in protected configuration. |
+| `--store-url URL` / `--store-url-file FILE` | Use a standalone Redis or Valkey service (`rediss://` for TLS, supports legacy `AUTH <pass>` and Redis 6+/Valkey ACL `AUTH <user> <pass>`). Prefer `--store-url-file` (mounted Kubernetes Secret) so credentials never enter `argv` or `env`. Configure `--store-pool-size` (1–128), `--store-ca-file`, and client mTLS (`--store-tls-cert`/`--store-tls-key`) for private PKI. |
 | Both | Redis owns restrictions, nonce consumption and D10 budgets. Give each replica its own directory with the same securely provisioned `0600` versioned `keys.json`. Redis does not distribute keys. |
 
 Keep tenant, key material, rules and identity extraction consistent across replicas. Use affinity for local detector histories. Check store latency and decide whether `fail_open` is appropriate. A configured but unavailable Redis endpoint fails startup.

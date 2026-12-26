@@ -54,3 +54,20 @@ groups:
         annotations:
           summary: 'D10 inspection skips exceed 10% on {{ $labels.instance }}'
           description: 'At least 100 responses were observed in five minutes. Check response encodings and inspection memory limits.'
+
+      - alert: TrailglassD10SettlementErrors
+        expr: increase(trailglass_live_d10_settlement_errors_total[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: 'D10 budget settlement errors on {{ $labels.instance }}'
+          description: 'Check Redis/Valkey latency and store health to avoid stale D10 budget reservations.'
+
+      - alert: TrailglassStoreCircuitOpen
+        expr: trailglass_live_store_circuit_open == 1
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Redis/Valkey circuit breaker open on {{ $labels.instance }}'
+          description: 'Shared state store entered fast-fail circuit open mode. Verify Redis/Valkey connectivity, TLS certificates, and pool capacity.'
