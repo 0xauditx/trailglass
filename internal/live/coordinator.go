@@ -401,11 +401,15 @@ func (c *Coordinator) exempt(r RequestFacts) bool {
 
 func (c *Coordinator) base(r RequestFacts) Decision {
 	target := r.target()
-	return Decision{
+	d := Decision{
 		TenantRef: r.Tenant, Mode: c.mode(), PolicyVersion: c.opt.Engine.PolicyVersion,
 		DecisionID: "d_" + rand.Text(), Scope: target.Scope, TargetRef: target.Ref,
 		DecidedAt: time.Now().UTC(), JA4: r.JA4,
 	}
+	if len(r.ExemptDetectors) > 0 && event.ValidRef(r.ExemptionID) {
+		d.ExemptionID = r.ExemptionID
+	}
+	return d
 }
 
 func basis(d *Decision, r RequestFacts, reason string) enforce.Detector {
@@ -414,12 +418,16 @@ func basis(d *Decision, r RequestFacts, reason string) enforce.Detector {
 	}
 	detector := enforce.DetectorForReason(reason)
 	d.DetectorID = detector.ID
+	if detector.ID == "D03" || detector.ID == "D06" {
+		d.ExemptionID = ""
+	}
 	d.Action, d.WouldAction = enforce.Resolve(d.Mode, reason, r.IsChallengeEligible, r.PoWPassed)
 	return detector
 }
 
 func (c *Coordinator) existing(d *Decision, r RequestFacts, b enforce.Block) {
 	basis(d, r, b.Reason)
+	d.ExemptionID = ""
 	d.Scope, d.TargetRef, d.ExpiresAt = b.Scope, b.Ref, b.ExpiresAt
 }
 
@@ -438,6 +446,8 @@ func (c *Coordinator) apply(d *Decision, r RequestFacts, reason string) {
 }
 
 func (c *Coordinator) fallback(r RequestFacts) Decision {
+	// No exemptible detector ran for this decision.
+	r.ExemptionID = ""
 	d := c.base(r)
 	d.Degraded = true
 	// A timeout cannot override a local, already verified restriction.

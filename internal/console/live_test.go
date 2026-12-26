@@ -7,6 +7,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -167,12 +170,32 @@ func TestLiveConsole(t *testing.T) {
 	s, _ := newRoom(t, false)
 	page := issue(s, localRequest("GET", "/", ""))
 	csp := page.Header().Get("Content-Security-Policy")
-	if page.Code != 200 || !strings.Contains(csp, "script-src 'nonce-") || strings.Contains(csp, "unsafe-inline") || !strings.Contains(page.Body.String(), "createElementNS") {
+	html := page.Body.String()
+	nonce := regexp.MustCompile(`script-src 'nonce-([^']+)';`).FindStringSubmatch(csp)
+	if page.Code != 200 || nonce == nil || !strings.Contains(csp, "style-src 'nonce-"+nonce[1]+"';") || strings.Contains(csp, "unsafe-inline") {
 		t.Fatal("invalid page or CSP")
 	}
-	for _, unsafe := range []string{"innerHTML", "onclick=", "__NONCE__", testOperator, "<script src="} {
-		if strings.Contains(page.Body.String(), unsafe) {
+	for _, tag := range []string{"script", "style"} {
+		if strings.Count(html, "<"+tag) != 1 || !strings.Contains(html, "<"+tag+` nonce="`+nonce[1]+`">`) {
+			t.Fatal("missing nonce on", tag)
+		}
+	}
+	if regexp.MustCompile(`(?i)<[a-z][^>]*\son[a-z]+\s*=`).MatchString(html) {
+		t.Fatal("inline event handler")
+	}
+	for _, unsafe := range []string{"innerHTML", "__NONCE__", testOperator, "<script src="} {
+		if strings.Contains(html, unsafe) {
 			t.Fatal("unsafe live page")
+		}
+	}
+	for _, want := range []string{
+		"createElementNS", "Exemptions", "exemption_hits", "D10 Settle Err", "d10_settlement_errors",
+		"Store Circuit", "model.store_stats", "circuit_open", "circuit_trips", "total_latency_ns", "CLOSED", "OPEN",
+		"Exemption ID", "d.exemption_id", "P95 / Max Bytes", "p95_bytes", "max_bytes", "KiB", "MiB", "Truncated",
+		"truncated_responses", "complete_responses", "20%", "Export disabled", "route_overrides",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("missing live UI element %q", want)
 		}
 	}
 	if issue(s, localRequest("GET", "/api/demo/session", "")).Code != 404 {
@@ -188,16 +211,95 @@ func TestLiveConsole(t *testing.T) {
 	if issue(s, r).Code != 403 {
 		t.Fatal("untrusted peer")
 	}
+	s.coord.Decide(t.Context(), live.RequestFacts{Tenant: "local", HeaderMismatch: true, ExemptionID: "ci-export", ExemptDetectors: []string{"D07"}})
 	for _, path := range []string{"/api/live/snapshot", "/v1/snapshot"} {
 		w := issue(s, localRequest("GET", path, ""))
 		var v liveView
 		if json.Unmarshal(w.Body.Bytes(), &v) != nil || v.Revision != 1 || v.KnownBenignDisrupted != nil || v.Mode != "shadow" || len(v.Receipts) != 1 || v.Receipts[0].ItemID != "" {
 			t.Fatal(path)
 		}
+		if !strings.Contains(w.Body.String(), `"exemption_id":"ci-export"`) || v.Counters["exemption_hits"] != 1 || strings.Contains(w.Body.String(), `"store_stats"`) {
+			t.Fatal("incorrect exemption or store telemetry", path)
+		}
 	}
 	for _, name := range []string{"blocked", "challenged", "decoy_isolated", "degraded", "remediation_drops"} {
 		if !strings.Contains(issue(s, localRequest("GET", "/metrics", "")).Body.String(), "trailglass_live_"+name+"_total") {
 			t.Fatal(name)
+		}
+	}
+}
+
+func TestLiveStoreSnapshot(t *testing.T) {
+	db := store.NewMemory(8)
+	defer db.Close()
+	stats := store.RedisStats{Commands: 2, TotalLatencyNS: 5000000, CircuitOpen: true, CircuitTrips: 3}
+	c, err := live.New(live.Options{Budgets: measuredStore{db, stats}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	s, err := NewLive("", c, LiveOptions{Tenant: "local", Demo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	w := issue(s, localRequest("GET", "/api/live/snapshot", ""))
+	var v struct {
+		Stats map[string]any `json:"store_stats"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.Stats["circuit_open"] != true || v.Stats["circuit_trips"] != 3.0 || v.Stats["commands"] != 2.0 || v.Stats["total_latency_ns"] != 5000000.0 {
+		t.Fatal("wrong store stats", v.Stats)
+	}
+}
+
+func TestGrafanaLivePanels(t *testing.T) {
+	raw, err := os.ReadFile("../../deploy/grafana/trailglass-dashboard.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dashboard struct {
+		SchemaVersion int
+		Panels        []struct {
+			ID      int
+			GridPos struct{ X, Y, W, H int }
+			Targets []struct{ Expr string }
+		}
+	}
+	if err := json.Unmarshal(raw, &dashboard); err != nil {
+		t.Fatal(err)
+	}
+	if dashboard.SchemaVersion != 39 {
+		t.Fatal("unexpected Grafana schema", dashboard.SchemaVersion)
+	}
+	w := httptest.NewRecorder()
+	writeMetrics(w, live.LiveSnapshot{StoreStats: &store.RedisStats{}}, 0)
+	metric := regexp.MustCompile(`trailglass_live_\w+`)
+	for id, want := range map[int][]string{
+		9:  {"store_circuit_open", "store_commands_total", "store_errors_total", "store_circuit_trips_total", "store_duration_seconds_sum", "store_commands_total"},
+		10: {"d10_settlement_errors_total", "exemption_hits_total"},
+	} {
+		var got []string
+		for _, p := range dashboard.Panels {
+			if p.ID != id {
+				continue
+			}
+			if pos := p.GridPos; pos.X != (id-9)*12 || pos.Y != 32 || pos.W != 12 || pos.H != 8 {
+				t.Errorf("panel %d grid: %+v", id, pos)
+			}
+			for _, target := range p.Targets {
+				for _, name := range metric.FindAllString(target.Expr, -1) {
+					if !strings.Contains(w.Body.String(), "\n"+name+" ") {
+						t.Errorf("panel %d uses unpublished metric %s", id, name)
+					}
+					got = append(got, strings.TrimPrefix(name, "trailglass_live_"))
+				}
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("panel %d metrics: %v, want %v", id, got, want)
 		}
 	}
 }

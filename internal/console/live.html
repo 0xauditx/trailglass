@@ -24,13 +24,12 @@ main{padding:20px 0 32px}.kpis{display:grid;grid-template-columns:repeat(6,1fr);
 .primary{color:#07261f;background:var(--green);font-weight:700;border-color:var(--green)}.primary:hover{background:#7df6d2}footer{padding:12px 2px}.small{padding:5px 10px;font-size:11px}#pages{padding:10px 18px;text-align:right}#pages button{margin-left:10px}
 dialog{padding:20px;color:var(--ink);width:min(650px,94vw)}dialog::backdrop{background:#030710c9;backdrop-filter:blur(4px)}pre{max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:15px;background:var(--bg);border-radius:9px;color:#cae1e9}
 form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{width:min(440px,94vw)}#notice{position:fixed;left:50%;transform:translateX(-50%);bottom:22px;max-width:90%;border-radius:10px;padding:12px 20px;background:#213549;box-shadow:0 3px 20px #0008}#notice:empty{display:none}
-.telemetry{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:7px;margin-bottom:14px}
-.chip{display:flex;justify-content:space-between;align-items:center;gap:6px;min-width:0;padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:#0e1721;font-size:12px;line-height:1.2;color:var(--soft)}
-.chip span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.chip b{font:600 14px var(--mono);white-space:nowrap;flex-shrink:0}
+.telemetry{display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:7px;margin-bottom:14px}
+.chip{display:flex;flex-direction:column;justify-content:space-between;align-items:center;gap:4px;min-width:0;padding:7px 4px;border:1px solid var(--border);border-radius:8px;background:#0e1721;font-size:12px;line-height:1.2;color:var(--soft);text-align:center}
+.chip b{font:600 14px var(--mono);max-width:100%;overflow-wrap:anywhere}
 .chip.hot{color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,#0e1721);border-color:color-mix(in srgb,var(--accent) 30%,var(--border))}
-.amber{--accent:var(--amber)}.red{--accent:var(--red)}.purple{--accent:var(--purple)}
-.lower{grid-template-columns:minmax(0,.93fr) minmax(0,1.07fr);margin-bottom:0}
+.amber{--accent:var(--amber)}.red{--accent:var(--red)}.purple{--accent:var(--purple)}.chip.blue{--accent:var(--blue)}
+.lower{grid-template-columns:minmax(0,1.12fr) minmax(0,.88fr);margin-bottom:0}
 .lower .table{max-height:238px;scrollbar-width:thin}
 .lower th{position:sticky;top:0;z-index:1}
 .lower td,.lower th{padding:7px 9px;font-variant-numeric:tabular-nums}
@@ -39,6 +38,11 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
 .lower td button{padding:3px 6px;margin-left:5px;font-size:11px}
 #blocks .clip{max-width:16ch}
 .baselines :is(td,th):not(:first-child){text-align:right}
+.baselines .clip{max-width:17ch}
+.baselines th:nth-child(3){white-space:normal;min-width:14ch}
+#baselineWarning{padding:7px 16px;border-bottom:1px solid var(--border)}
+#exportWarning{margin-top:12px}
+#baselineWarning:empty,#exportWarning:empty{display:none}
 .baselines td:nth-child(3){color:var(--ink)}
 .baselines td:nth-child(3) b{color:var(--purple);font-weight:600}
 #export{color:var(--green);border-color:#2c6058;background:#112e2d}
@@ -48,16 +52,17 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
 @media(min-width:1141px){
  .top{min-height:62px;padding-block:9px}main{padding:14px 0}
  .kpis div{padding:12px 16px;gap:7px}.meter{margin:10px 2px}
+ .meter{font-size:11px;column-gap:12px}footer small:first-child{font-family:system-ui,sans-serif}
  .bar{min-height:50px;padding:8px 16px}.legend{padding:9px 16px}
  .split{gap:14px}.split:has(+.lower){margin-bottom:14px}
  #stream{height:279px}#graph{min-height:225px}#graph svg{max-height:242px}
  .entry{padding:8px 14px}.lower .group button{padding:5px 10px}
 }
-@media(max-width:1350px){.telemetry{grid-template-columns:repeat(3,minmax(0,1fr))}.lower{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:1350px){.telemetry{grid-template-columns:repeat(6,minmax(0,1fr))}.chip:last-child{grid-column:span 2}.lower{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:1140px){.kpis{grid-template-columns:repeat(3,1fr)}.split{grid-template-columns:1fr}.kpis div{padding:13px}#graph svg{max-width:730px}#graph{min-height:220px}}
 @media(max-width:740px){.top{justify-content:center}.kpis{grid-template-columns:repeat(2,1fr);gap:8px}.modes button{padding:6px 12px}.bar{padding:12px}.meter{gap:8px}.group{gap:8px}h1{font-size:14px}.entry{grid-template-columns:58px 94px minmax(0,1fr) minmax(72px,30%);gap:6px;padding:11px 8px;font-size:11px}.entry time,.entry b{font-size:10px}.entry span:last-child{display:none}#graph{justify-content:start}.legend{padding:10px 12px;gap:10px}.legend small{margin-left:0}.kpis span{font-size:12px}td,th{padding:10px}#spark{width:32%}}
 @media(max-width:740px){
- .telemetry{gap:6px}.chip{flex-direction:column;justify-content:start;text-align:center}.chip b{margin-top:auto}
+ .telemetry{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
  .chip{padding:8px}.split{grid-template-columns:minmax(0,1fr)}.lower .table{max-height:340px}
  .lower .bar{gap:8px}.lower h2{font-size:15px}
  .lower table,.lower tbody{display:block;white-space:normal}
@@ -67,7 +72,7 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
  .lower tr td:nth-child(n){padding:0;text-align:left;border:0;overflow-wrap:anywhere}
  .lower td:before{content:attr(data-label);display:block;font:11px system-ui;color:var(--soft);margin-bottom:2px}
  .lower .clip,#blocks .clip{max-width:none;white-space:normal}
- .lower td.empty,.baselines td:first-child,.baselines td:nth-child(3),#blocks td:last-child{grid-column:1/-1}
+ .lower td.empty,.baselines td:first-child,.baselines td:nth-child(3),.baselines td:nth-child(5),#blocks td:last-child{grid-column:1/-1}
  .baselines td:nth-child(2){grid-row:2}.baselines td:nth-child(4){grid-row:2;grid-column:2}
  #blocks td:last-child button{margin:2px 6px 0 0;padding:6px 12px}
 }
@@ -143,7 +148,8 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
 <div class="meter">
 <span id="scope"></span>
 <span title="Estimated from cumulative decision latency buckets">Decision P50 <b id="p50">—</b> · P99 <b id="p99">—</b></span>
-<span>D10 inspected <b id="coverage">—</b> responses</span>
+<span title="Inspected responses / total responses">D10 inspected <b id="coverage">—</b></span>
+<span id="storeCircuit" hidden>Store Circuit <span id="circuitState" class="badge"></span> · <span id="trips"></span></span>
 <span id="context"></span>
 </div>
 <div class="telemetry" id="telemetry" role="group" aria-label="Detector telemetry"></div>
@@ -170,7 +176,8 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
 <div class="split lower">
 <section class="panel baselines">
 <div class="bar"><h2>D10 route exfiltration baselines</h2><button class="small" id="export" disabled>Export behaviors.json</button></div>
-<div class="table"><table><thead><tr><th>Route template</th><th>Samples</th><th>P50 / P95 / P99 / Max records</th><th>Max pages</th><th>Skipped</th></tr></thead><tbody id="routes"></tbody></table></div>
+<small class="challenge" id="baselineWarning" role="status"></small>
+<div class="table"><table><thead><tr><th>Route template</th><th>Samples</th><th>P50 / P95 / P99 / Max records</th><th>Max pages</th><th>P95 / Max Bytes</th><th>Truncated</th><th>Skipped</th></tr></thead><tbody id="routes"></tbody></table></div>
 </section>
 <section class="panel">
 <div class="bar"><h2>Active scoped blocks</h2><div class="group"><button id="receipts">Receipts</button><button class="primary" id="add">+ Add block</button></div></div>
@@ -182,6 +189,7 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
 </main>
 <div id="notice" role="status"></div>
 <dialog id="details"><div class="row"><h2 id="heading"></h2><div class="group"><button id="copy">Copy JSON</button><button id="close">Close ×</button></div></div><p id="copyStatus" role="status"></p><dl id="evidence"></dl>
+<p id="exportWarning" class="challenge" role="status"></p>
 <details id="raw"><summary>Raw JSON</summary><pre id="data"></pre></details></dialog>
 <dialog id="login"><form method="dialog"><h2>Operator authentication</h2><label>Local operator token<input type="password" id="secret" autocomplete="off" required maxlength="4096"></label><small>Held in memory for this page only.</small><div class="row"><button type="button" id="cancelAuth">Cancel</button><button class="primary" value="ok">Continue</button></div></form></dialog>
 <dialog id="manual"><form method="dialog" id="newBlock">
@@ -214,7 +222,8 @@ function svg(parent,tag,attrs,value){
  parent.append(n);
  return n;
 }
-function inspect(heading,value){
+function inspect(heading,value,warning=''){
+ text('exportWarning',warning);
  text('copyStatus','');text('heading',heading);text('data',JSON.stringify(value,null,2));
  const d=value.decision,card=$('evidence');
  card.replaceChildren();$('raw').open=!d;
@@ -224,7 +233,8 @@ function inspect(heading,value){
   for(const [name,v] of [
    ['Action',d.action.toUpperCase()],['Detector',d.detector_id],['Reason',reason],['Scope',d.scope],
    ['Target ref',d.target_ref],['JA4',d.ja4],['Mode',d.mode.toUpperCase()],['Remediation receipts',fmt(value.receipts.length)],
-   ['Decided at',at(d.decided_at)],['Expires at',at(d.expires_at)]
+   ['Decided at',at(d.decided_at)],['Expires at',at(d.expires_at)],
+   ...(d.exemption_id?[['Exemption ID',d.exemption_id]]:[])
   ]){
    const field=el('div'),content=el('dd');
    if(name==='Action')content.append(el('span',v,'badge '+d.action));
@@ -353,7 +363,8 @@ $('copy').addEventListener('click',async()=>{
 const chips=[
  ['D05 BOLA','D05','amber'],['D06 Decoy','D06','purple'],['D07 JA4_c','D07','amber'],
  ['D08 Path Sweep','D08','red'],['D09 Toolchain','D09','amber'],['D10 Exfil','D10','red'],
- ['D11 MCP','D11','red'],['D10 Records','d10_records_inspected','purple'],['Audit Drops','audit_log_drops','red']
+ ['D11 MCP','D11','red'],['D10 Records','d10_records_inspected','purple'],['D10 Settle Err','d10_settlement_errors','red'],
+ ['Audit Drops','audit_log_drops','red'],['Exemptions','exemption_hits','blue']
 ].map(([label,key,color])=>{
  const chip=el('div',null,'chip '+color),count=el('b','0');
  chip.append(el('span',label),count);$('telemetry').append(chip);
@@ -372,13 +383,18 @@ function calibrated(r){
   block_records:Math.max(challenge_records+1,Math.ceil(r.max_records*2)),
   challenge_pages,block_pages:Math.max(challenge_pages+1,Math.ceil(r.max_pages*2))};
 }
-let routes=[];
+function bytes(n){
+ if(n<1024)return fmt(n)+' B';
+ if(n<1048576)return Number((n/1024).toFixed(1))+' KiB';
+ return Number((n/1048576).toFixed(1))+' MiB';
+}
+let routes=[],exportWarning='';
 $('export').addEventListener('click',()=>{
  const route_overrides=routes.map(calibrated);
  if(route_overrides.some(r=>r.block_records>1e9||r.block_pages>1e6)){
   notify('Calculated limits exceed the rules format. Review the profile before export.');return;
  }
- inspect('behaviors.json · D10 overrides',{d10_exfil_budget:{route_overrides}});
+ inspect('behaviors.json · D10 overrides',{d10_exfil_budget:{route_overrides}},exportWarning);
 });
 function labelCells(row,body){
  const headers=$(body).closest('table').tHead.rows[0].cells;
@@ -386,19 +402,30 @@ function labelCells(row,body){
 }
 function baselines(list){
  const rows=[];
+ routes=[];
+ let skipped=0;
  for(const r of list||[]){
+  // Match trailglass learn: skipped responses do not dilute the truncation rate.
+  const high=r.truncated_responses>r.complete_responses/4;
+  if(high)skipped++;
+  else if(r.samples>0&&r.max_records>0)routes.push(r);
   const tr=el('tr'),route=el('td',null,'blue'),records=el('td');
   route.title=r.route_template;route.append(el('span',r.route_template,'clip'));
   records.append([r.p50_records,r.p95_records,r.p99_records].map(fmt).join(' / ')+' / ',el('b',fmt(r.max_records)));
-  tr.append(route,el('td',fmt(r.samples)),records,el('td',fmt(r.max_pages)),el('td',fmt(r.skipped_responses),r.skipped_responses?'challenge':'muted'));
+  const truncated=el('td'),count=fmt(r.truncated_responses);
+  if(high)truncated.append(el('span',count+' · >20%','badge challenge'));
+  else truncated.textContent=count;
+  tr.append(route,el('td',fmt(r.samples)),records,el('td',fmt(r.max_pages)),
+   el('td',bytes(r.p95_bytes)+' / '+bytes(r.max_bytes)),truncated,el('td',fmt(r.skipped_responses),r.skipped_responses?'challenge':'muted'));
   labelCells(tr,'routes');rows.push(tr);
  }
  if(!rows.length){
   const tr=el('tr'),td=el('td',list?'Waiting for successful API responses':'Route profile unavailable','empty');
-  td.colSpan=5;tr.append(td);rows.push(tr);
+  td.colSpan=7;tr.append(td);rows.push(tr);
  }
  $('routes').replaceChildren(...rows);
- routes=(list||[]).filter(r=>r.samples>0&&r.max_records>0);
+ exportWarning=skipped?'Skipped '+fmt(skipped)+(skipped===1?' route':' routes')+' for safety. More than 20% of responses were truncated.':'';
+ text('baselineWarning',exportWarning&&!routes.length?'Export disabled. '+exportWarning:'');
  $('export').disabled=!routes.length;
  $('export').title='Preview D10 overrides for routes with records (minimum 1 sample, 2× headroom)';
 }
@@ -411,18 +438,18 @@ async function refreshProfile(){
   baselines(profile.routes);
  }catch{baselines(null)}
 }
+const duration=s=>s<.001?Math.round(s*1e6)+' µs':Number((s*1000).toFixed(2))+' ms';
 // Linear interpolation inside cumulative histogram buckets. The last
 // bucket is open-ended, so only its lower bound can be reported.
 function latency(q){
  const buckets=model.decide_duration_seconds_bucket||[];
  const rank=q*buckets.at(-1)?.count;
  if(!rank)return '—';
- const format=s=>s<.001?Math.round(s*1e6)+' µs':Number((s*1000).toFixed(2))+' ms';
  let lower=0,previous=0;
  for(const {le,count} of buckets){
   if(count>=rank){
-   if(le==='+Inf')return '>'+format(lower);
-   return format(lower+(Number(le)-lower)*(rank-previous)/(count-previous));
+   if(le==='+Inf')return '>'+duration(lower);
+   return duration(lower+(Number(le)-lower)*(rank-previous)/(count-previous));
   }
   lower=Number(le);previous=count;
  }
@@ -439,8 +466,17 @@ function summary(){
  const high=Math.max(1,...trend);
  $('trend').setAttribute('points',trend.map((v,i)=>[100-4*(trend.length-i-1),33-v/high*30].join(',')).join(' '));
  text('scope',model.known_benign_disrupted!=null?'Labeled demo  ·  Known Benign Disrupted  '+fmt(model.known_benign_disrupted):
-  'Scope Breakdown  ·  session '+(s.session||0)+' / credential '+(s.credential||0)+' / fingerprint_net '+(s.fingerprint_net||0)+' / honey_key '+(s.honey_key||0)+' / network '+(s.network||0));
- text('runtime','Rules v'+model.rules_version+' ('+model.rules_hash.slice(0,8)+') · Store: '+model.store_backend);
+  'Scopes · session '+(s.session||0)+' / credential '+(s.credential||0)+' / fingerprint_net '+(s.fingerprint_net||0)+' / honey_key '+(s.honey_key||0)+' / network '+(s.network||0));
+ const stats=model.store_stats;
+ $('storeCircuit').hidden=!stats;
+ let runtime='Rules v'+model.rules_version+' ('+model.rules_hash.slice(0,8)+') · Store: '+model.store_backend;
+ if(stats){
+  text('circuitState',stats.circuit_open?'OPEN':'CLOSED');
+  $('circuitState').className='badge '+(stats.circuit_open?'block':'green');
+  text('trips',fmt(stats.circuit_trips)+(stats.circuit_trips===1?' trip':' trips'));
+  runtime+=' · Avg command '+(stats.commands?duration(stats.total_latency_ns/stats.commands/1e9):'—');
+ }
+ text('runtime',runtime);
  text('context',model.tenant_ref+'  ·  '+fmt(model.total_requests)+' requests  ·  revision '+model.revision);
  text('p50',latency(.5));text('p99',latency(.99));
  const total=model.counters.d10_responses,skipped=Object.values(model.d10_responses_skipped||{}).reduce((n,v)=>n+v,0);

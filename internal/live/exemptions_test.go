@@ -1,13 +1,46 @@
 package live
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/store"
 )
+
+func TestExemptionDecisionAudit(t *testing.T) {
+	c := create(t, Options{Mode: enforce.ModeEnforce, Timeout: time.Second})
+	for _, tc := range []struct {
+		id        string
+		detectors []string
+		want      string
+	}{
+		{"ci-export", []string{"D07"}, "ci-export"},
+		{"ci-export", nil, ""},
+		{"", []string{"D07"}, ""},
+		{"192.0.2.1", []string{"D07"}, ""},
+		{"Bearer_private", []string{"D07"}, ""},
+	} {
+		r := RequestFacts{Tenant: "test", SessionRef: "client", HeaderMismatch: true, ExemptionID: tc.id, ExemptDetectors: tc.detectors}
+		d := c.Decide(t.Context(), r)
+		raw, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Degraded || d.ExemptionID != tc.want || strings.Contains(string(raw), `"exemption_id"`) != (tc.want != "") {
+			t.Fatalf("unexpected audit for %q: %s", tc.id, raw)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if d := c.Decide(ctx, RequestFacts{Tenant: "test", ExemptionID: "job", ExemptDetectors: []string{"D07"}}); !d.Degraded || d.ExemptionID != "" {
+		t.Fatal("fallback claimed an exemption", d)
+	}
+}
 
 func TestExemptionProtectedDecisions(t *testing.T) {
 	c := create(t, Options{Mode: enforce.ModeEnforce, Timeout: time.Second})
@@ -18,11 +51,16 @@ func TestExemptionProtectedDecisions(t *testing.T) {
 	}
 	check := func(detector string, action enforce.Action) {
 		t.Helper()
-		if d := c.Decide(t.Context(), r); d.Degraded || d.Action != action || d.DetectorID != detector {
+		if d := c.Decide(t.Context(), r); d.Degraded || d.Action != action || d.DetectorID != detector || d.ExemptionID != "" {
 			t.Fatalf("expected %s %s: %+v", detector, action, d)
 		}
 	}
 	check("D10", enforce.ActionBlock)
+	r.SessionRef = "manual"
+	if !c.AddBlock(r.target(), time.Minute) {
+		t.Fatal("install manual block")
+	}
+	check("", enforce.ActionBlock)
 	r.SessionRef, r.HoneyKeyValid, r.HoneyKeyRef = "honey", true, "fixture"
 	check("D06", enforce.ActionBlock)
 	r.SessionRef, r.HoneyKeyValid, r.IsDecoyRoute = "decoy", false, true
@@ -32,6 +70,11 @@ func TestExemptionProtectedDecisions(t *testing.T) {
 	resp.TrustedViolation, resp.PolicyViolationRef = true, "policy"
 	c.Observe(resp)
 	check("D03", enforce.ActionBlock)
+	// Shadow mode keeps D03 as a signal instead of installing a block.
+	c.SetMode(enforce.ModeShadow)
+	r.SessionRef, resp.SessionRef = "shadow", "shadow"
+	c.Observe(resp)
+	check("D03", enforce.ActionAllow)
 }
 
 func TestExemptionIndependentDetectors(t *testing.T) {
@@ -46,7 +89,7 @@ func TestExemptionIndependentDetectors(t *testing.T) {
 	r.ExemptDetectors = []string{"D10", "D07"}
 	checkMCP(t, c, r, enforce.ActionBlock, enforce.MCPBatchBlock)
 	r.ExemptDetectors = []string{"D10", "D11", "D07", "D08", "D05"}
-	if d := c.Decide(t.Context(), r); d.Degraded || d.Action != enforce.ActionAllow || d.ReservedCost != 0 || len(d.ReasonCodes) > 0 {
+	if d := c.Decide(t.Context(), r); d.Degraded || d.Action != enforce.ActionAllow || d.ReservedCost != 0 || len(d.ReasonCodes) > 0 || d.ExemptionID != "job" {
 		t.Fatal(d)
 	}
 	for i := 1; i <= 41; i++ {

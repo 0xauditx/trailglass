@@ -169,6 +169,7 @@ type record struct {
 	Scope         string    `json:"scope"`
 	TargetRef     string    `json:"target_ref"`
 	DetectorID    string    `json:"detector_id"`
+	ExemptionID   string    `json:"exemption_id,omitempty"`
 	ReasonCodes   []string  `json:"reason_codes"`
 	EvidenceRefs  []string  `json:"evidence_refs"`
 	JA4           string    `json:"ja4"`
@@ -202,7 +203,8 @@ func project(d enforce.DecisionRecord) record {
 	return record{
 		Timestamp: d.DecidedAt.UTC(), Kind: "trailglass_decision", DecisionID: ref(d.DecisionID), TenantRef: ref(d.TenantRef),
 		Mode: ref(string(d.Mode)), Action: ref(string(d.Action)), WouldAction: ref(string(d.WouldAction)), Scope: ref(string(d.Scope)),
-		TargetRef: ref(d.TargetRef), DetectorID: ref(d.DetectorID), ReasonCodes: refs(d.ReasonCodes), EvidenceRefs: refs(d.EvidenceRefs),
+		TargetRef: ref(d.TargetRef), DetectorID: ref(d.DetectorID), ExemptionID: ref(d.ExemptionID),
+		ReasonCodes: refs(d.ReasonCodes), EvidenceRefs: refs(d.EvidenceRefs),
 		JA4: ja4, PolicyVersion: ref(d.PolicyVersion), Degraded: d.Degraded, ExpiresAt: d.ExpiresAt.UTC(),
 	}
 }

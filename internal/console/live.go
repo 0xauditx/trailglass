@@ -77,8 +77,16 @@ type LiveServer struct {
 	audit       []operatorRecord
 }
 
+type storeView struct {
+	Commands       uint64 `json:"commands"`
+	TotalLatencyNS uint64 `json:"total_latency_ns"`
+	CircuitOpen    bool   `json:"circuit_open"`
+	CircuitTrips   uint64 `json:"circuit_trips"`
+}
+
 type liveView struct {
 	live.LiveSnapshot
+	StoreStats           *storeView          `json:"store_stats,omitempty"`
 	Tenant               string              `json:"tenant_ref"`
 	Revision             uint64              `json:"revision"`
 	Audit                []operatorRecord    `json:"operator_audit"`
@@ -307,6 +315,12 @@ func (s *LiveServer) view() liveView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v := liveView{LiveSnapshot: s.coord.Snapshot(), Tenant: s.opts.Tenant, Revision: s.revision, Audit: slices.Clone(s.audit), Demo: s.opts.Demo}
+	if stats := v.LiveSnapshot.StoreStats; stats != nil {
+		v.StoreStats = &storeView{
+			Commands: stats.Commands, TotalLatencyNS: stats.TotalLatencyNS,
+			CircuitOpen: stats.CircuitOpen, CircuitTrips: stats.CircuitTrips,
+		}
+	}
 	v.Counters["remediation_drops"] = s.remediationDrops()
 	if s.opts.Remediation != nil {
 		for _, r := range s.opts.Remediation.Receipts() {
