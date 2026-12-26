@@ -29,37 +29,149 @@ func (r *Redis) Consume(ctx context.Context, tenant, nonce string, expiresAt tim
 	return true, nil
 }
 
-const prefix = "tg:restriction:"
+const (
+	prefix      = "tg:restriction:"
+	seqKey      = "tg:rlog:seq"
+	eventsKey   = "tg:rlog:events"
+	journalSize = 4096
+)
 
 func (k restrictionKey) redisKey() string {
 	return prefix + digest(k.Kind, k.Target.Tenant, string(k.Target.Scope), k.Target.Ref)
 }
+
+// Keep the sequence monotonic even after the idle journal expires. Include it
+// in the member so identical writes occupy distinct sorted-set entries.
+const restrictionScript = `
+local key, counter, events = unpack(KEYS)
+local item, ttl = unpack(ARGV)
+local deleting = ttl == '0'
+redis.call('INCR', counter)
+local seq = redis.call('GET', counter)
+if deleting then
+  redis.call('DEL', key)
+else
+  redis.call('SET', key, item, 'PX', ttl)
+end
+local delta = '{"seq":' .. seq .. ',"delete":' .. tostring(deleting) .. ',"restriction":' .. item .. '}'
+redis.call('ZADD', events, seq, delta)
+redis.call('ZREMRANGEBYRANK', events, 0, -4097)
+redis.call('EXPIRE', events, 3600)
+return 1
+`
 
 func (r *Redis) Put(ctx context.Context, item Restriction) error {
 	ttl := time.Until(item.ExpiresAt)
 	if !item.valid() || ttl <= 0 {
 		return ErrInvalid
 	}
+	return r.mutate(ctx, item, milliseconds(ttl))
+}
+
+func (r *Redis) Delete(ctx context.Context, kind string, target enforce.Target) error {
+	item := Restriction{Kind: kind, Target: target}
+	if !item.key().valid() {
+		return ErrInvalid
+	}
+	return r.mutate(ctx, item, "0")
+}
+
+func (r *Redis) mutate(ctx context.Context, item Restriction, ttl string) error {
 	b, err := json.Marshal(item)
 	if err != nil {
 		return err
 	}
-	v, err := r.command(ctx, "SET", item.key().redisKey(), string(b), "PX", milliseconds(ttl))
-	if err == nil && v != simple("OK") {
+	v, err := r.command(ctx, "EVAL", restrictionScript, "3", item.key().redisKey(), seqKey, eventsKey, string(b), ttl)
+	if err == nil && v != int64(1) {
 		return errReply
 	}
 	return err
 }
-func (r *Redis) Delete(ctx context.Context, kind string, target enforce.Target) error {
-	k := restrictionKey{kind, target}
-	if !k.valid() {
-		return ErrInvalid
+
+func (r *Redis) sequence(ctx context.Context) (uint64, error) {
+	v, err := r.command(ctx, "GET", seqKey)
+	if err != nil || v == nil {
+		return 0, err
 	}
-	v, err := r.command(ctx, "DEL", k.redisKey())
-	if err == nil && v != int64(0) && v != int64(1) {
-		return errReply
+	raw, ok := v.(string)
+	n, err := strconv.ParseUint(raw, 10, 64)
+	if !ok || err != nil {
+		return 0, errReply
 	}
-	return err
+	return n, nil
+}
+
+// Snapshot samples the cursor first so changes racing SCAN are replayed.
+func (r *Redis) Snapshot(ctx context.Context) ([]Restriction, uint64, error) {
+	seq, err := r.sequence(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows, err := r.List(ctx)
+	return rows, seq, err
+}
+
+func parseDelta(member, score any) (RestrictionDelta, error) {
+	raw, ok := member.(string)
+	// Require an explicit boolean. Missing or null must not become a put.
+	var wire struct {
+		Seq         uint64      `json:"seq"`
+		Delete      *bool       `json:"delete"`
+		Restriction Restriction `json:"restriction"`
+	}
+	if !ok || json.Unmarshal([]byte(raw), &wire) != nil || wire.Delete == nil ||
+		wire.Seq == 0 || score != strconv.FormatUint(wire.Seq, 10) {
+		return RestrictionDelta{}, errReply
+	}
+	item := wire.Restriction
+	if *wire.Delete {
+		if !item.key().valid() || !item.ExpiresAt.IsZero() || item.Reason != "" {
+			return RestrictionDelta{}, errReply
+		}
+	} else if !item.valid() {
+		return RestrictionDelta{}, errReply
+	}
+	return RestrictionDelta{Seq: wire.Seq, Delete: *wire.Delete, Restriction: item}, nil
+}
+
+// ChangesSince reads through a fixed high-water mark. Missing scores, including
+// a trim between pages, invalidate the whole batch.
+func (r *Redis) ChangesSince(ctx context.Context, after uint64) ([]RestrictionDelta, uint64, bool, error) {
+	current, err := r.sequence(ctx)
+	if err != nil || current == after {
+		return nil, after, false, err
+	}
+	if current < after || current-after > journalSize {
+		return nil, after, true, nil
+	}
+	changes := make([]RestrictionDelta, 0, current-after)
+	for cursor := after; cursor < current; {
+		// Even 128 fully JSON-escaped 1024-byte reasons fit under maxReply.
+		end := cursor + min(current-cursor, 128)
+		v, err := r.command(ctx, "ZRANGEBYSCORE", eventsKey, "("+strconv.FormatUint(cursor, 10), strconv.FormatUint(end, 10), "WITHSCORES")
+		if err != nil {
+			return nil, after, false, err
+		}
+		values, ok := v.([]any)
+		if !ok || len(values)%2 != 0 {
+			return nil, after, false, errReply
+		}
+		for i := 0; i < len(values); i += 2 {
+			d, err := parseDelta(values[i], values[i+1])
+			if err != nil || d.Seq <= cursor || d.Seq > end {
+				return nil, after, false, errReply
+			}
+			if d.Seq != cursor+1 {
+				return nil, after, true, nil
+			}
+			changes = append(changes, d)
+			cursor = d.Seq
+		}
+		if cursor != end {
+			return nil, after, true, nil
+		}
+	}
+	return changes, current, false, nil
 }
 
 // SCAN may repeat keys or return an empty page. Bound both work and memory,

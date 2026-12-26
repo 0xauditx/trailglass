@@ -370,6 +370,7 @@ type mockRedis struct {
 	kv             map[string]string
 	expires        map[string]time.Time
 	budgets        map[string]budget
+	journal        mockJournal
 	fault          atomic.Int32
 	auth, selected atomic.Int32
 	waiting        chan struct{}
@@ -481,6 +482,9 @@ func (m *mockRedis) handle(a []string) string {
 			delete(m.kv, k)
 			delete(m.expires, k)
 		}
+	}
+	if reply := m.handleJournal(a); reply != "" {
+		return reply
 	}
 	switch a[0] {
 	case "SET":

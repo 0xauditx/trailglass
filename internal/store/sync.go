@@ -4,10 +4,30 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/enforce"
 )
+
+// DeltaRestrictionStore optionally supports ordered replay after a snapshot.
+type DeltaRestrictionStore interface {
+	RestrictionStore
+	Snapshot(ctx context.Context) (rows []Restriction, seq uint64, err error)
+	ChangesSince(ctx context.Context, after uint64) (changes []RestrictionDelta, next uint64, fullResync bool, err error)
+}
+
+type RestrictionDelta struct {
+	Seq         uint64      `json:"seq"`
+	Delete      bool        `json:"delete"`
+	Restriction Restriction `json:"restriction"`
+}
+
+// SyncStats counts successful refreshes. Idle polls exclude delta batches.
+type SyncStats struct {
+	FullSyncs, DeltaSyncs, IdlePolls, DeltaEvents uint64
+	LastSyncUnixNano                              int64
+}
 
 // SyncedBlocks owns its worker, not the underlying store. Put/Delete acknowledge
 // local admission. Err exposes background failures. Close drains pending writes
@@ -21,6 +41,10 @@ type SyncedBlocks struct {
 	wake, stop, done chan struct{}
 	closed           bool
 	err              error
+	// Only the refresh worker advances the cursor and publishes stats.
+	cursor   uint64
+	lastFull time.Time
+	stats    atomic.Pointer[SyncStats]
 }
 
 func NewSyncedBlocks(ctx context.Context, source RestrictionStore, interval time.Duration) (*SyncedBlocks, error) {
@@ -41,8 +65,44 @@ func NewSyncedBlocks(ctx context.Context, source RestrictionStore, interval time
 	return s, nil
 }
 
+func (s *SyncedBlocks) SyncStats() SyncStats {
+	if stats := s.stats.Load(); stats != nil {
+		return *stats
+	}
+	return SyncStats{}
+}
+
 func (s *SyncedBlocks) refresh(ctx context.Context) error {
-	rows, err := s.source.List(ctx)
+	stats := s.SyncStats()
+	source, incremental := s.source.(DeltaRestrictionStore)
+	if incremental && !s.lastFull.IsZero() && time.Since(s.lastFull)/s.interval < 60 {
+		changes, next, full, err := source.ChangesSince(ctx, s.cursor)
+		if err != nil {
+			return err
+		}
+		if !full {
+			if len(changes) == 0 {
+				stats.IdlePolls++
+			} else {
+				s.apply(changes)
+				stats.DeltaSyncs++
+				stats.DeltaEvents += uint64(len(changes))
+			}
+			s.cursor = next
+			stats.LastSyncUnixNano = time.Now().UnixNano()
+			s.stats.Store(&stats)
+			return nil
+		}
+	}
+
+	var rows []Restriction
+	var seq uint64
+	var err error
+	if incremental {
+		rows, seq, err = source.Snapshot(ctx)
+	} else {
+		rows, err = s.source.List(ctx)
+	}
 	if err != nil {
 		return err
 	}
@@ -53,7 +113,27 @@ func (s *SyncedBlocks) refresh(ctx context.Context) error {
 	s.mu.Lock()
 	s.base = next
 	s.mu.Unlock()
+	s.cursor, s.lastFull = seq, time.Now()
+	stats.FullSyncs++
+	stats.LastSyncUnixNano = s.lastFull.UnixNano()
+	s.stats.Store(&stats)
 	return nil
+}
+
+// Untouched expirations are filtered by lookup/List and reclaimed at the
+// next full refresh. Walking the whole map here would defeat incremental sync.
+func (s *SyncedBlocks) apply(changes []RestrictionDelta) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	for _, d := range changes {
+		r := d.Restriction
+		if d.Delete || !r.ExpiresAt.After(now) {
+			delete(s.base, r.key())
+		} else {
+			s.base[r.key()] = r
+		}
+	}
 }
 
 func (s *SyncedBlocks) lookup(k restrictionKey) (Restriction, bool) {
