@@ -2,15 +2,20 @@ package shield
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/live"
@@ -23,16 +28,87 @@ type Proxy struct {
 	transport *http.Transport
 }
 
+// UpstreamTLSConfig supplies the same trust roots and client identity to the
+// proxy and to doctor. A private bundle replaces the system trust roots.
+func (cfg Config) UpstreamTLSConfig() (*tls.Config, error) {
+	if (cfg.UpstreamTLSCert == "") != (cfg.UpstreamTLSKey == "") {
+		return nil, errors.New("upstream client certificate and key must be configured together")
+	}
+	tc := &tls.Config{MinVersion: tls.VersionTLS12}
+	if cfg.UpstreamCAFile != "" {
+		f, err := os.Open(cfg.UpstreamCAFile)
+		if err != nil {
+			return nil, errors.New("cannot open upstream CA file")
+		}
+		defer f.Close()
+		const limit = 1 << 20
+		data, err := io.ReadAll(io.LimitReader(f, limit+1))
+		tc.RootCAs = x509.NewCertPool()
+		if err != nil || len(data) > limit || !tc.RootCAs.AppendCertsFromPEM(data) {
+			return nil, errors.New("invalid upstream CA file")
+		}
+	}
+	if cfg.UpstreamTLSCert != "" {
+		pair, err := tls.LoadX509KeyPair(cfg.UpstreamTLSCert, cfg.UpstreamTLSKey)
+		if err != nil {
+			return nil, errors.New("invalid upstream client certificate or key")
+		}
+		tc.Certificates = []tls.Certificate{pair}
+	}
+	return tc, nil
+}
+
+func classifyUpstreamError(err error) string {
+	var dns *net.DNSError
+	var network net.Error
+	var op *net.OpError
+	var verify *tls.CertificateVerificationError
+	var record tls.RecordHeaderError
+	var alert tls.AlertError
+	var unknown x509.UnknownAuthorityError
+	var invalid x509.CertificateInvalidError
+	var hostname x509.HostnameError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
+		return "timeout"
+	case errors.As(err, &dns):
+		return "dns"
+	case errors.As(err, &verify), errors.As(err, &record), errors.As(err, &alert),
+		errors.As(err, &unknown), errors.As(err, &invalid), errors.As(err, &hostname):
+		return "tls"
+	case errors.As(err, &op) && op.Op == "dial", errors.Is(err, syscall.ECONNREFUSED),
+		errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
+		return "connect"
+	}
+	// crypto/tls also returns unexported handshake errors and remote alerts.
+	for ; err != nil; err = errors.Unwrap(err) {
+		if strings.HasPrefix(err.Error(), "tls: ") {
+			return "tls"
+		}
+	}
+	return "other"
+}
+
 func New(upstream string, cfg Config, c *live.Coordinator) (*Proxy, error) {
 	u, err := url.Parse(upstream)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, errors.New("invalid upstream")
+	}
+	if u.Scheme != "https" && (cfg.UpstreamCAFile != "" || cfg.UpstreamTLSCert != "" || cfg.UpstreamTLSKey != "") {
+		return nil, errors.New("upstream TLS files require HTTPS")
+	}
+	tc, err := cfg.UpstreamTLSConfig()
+	if err != nil {
+		return nil, err
 	}
 	e, err := NewEdge(cfg, c)
 	if err != nil {
 		return nil, err
 	}
 	t := &http.Transport{
+		TLSClientConfig:   tc,
 		DialContext:       (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		ForceAttemptHTTP2: true, MaxIdleConns: 256, MaxIdleConnsPerHost: 64, MaxConnsPerHost: 512,
 		IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 30 * time.Second,
@@ -41,6 +117,9 @@ func New(upstream string, cfg Config, c *live.Coordinator) (*Proxy, error) {
 	proxy := &httputil.ReverseProxy{Transport: t, FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0),
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.SetURL(u)
+			if cfg.PreserveHost {
+				p.Out.Host = p.In.Host
+			}
 			p.SetXForwarded()
 			stripPrivate(p.Out.Header)
 			if !cfg.DisableAcceptEncodingNormalization && (p.In.Method == http.MethodGet || p.In.Method == http.MethodPost) && p.Out.Header.Get("Upgrade") == "" {
@@ -48,7 +127,10 @@ func New(upstream string, cfg Config, c *live.Coordinator) (*Proxy, error) {
 			}
 		},
 		ModifyResponse: e.observe,
-		ErrorHandler: func(w http.ResponseWriter, req *http.Request, _ error) {
+		ErrorHandler: func(w http.ResponseWriter, req *http.Request, err error) {
+			reason := classifyUpstreamError(err)
+			c.RecordUpstreamError(reason)
+			slog.Warn("upstream request failed", "reason", reason)
 			if ticket, ok := req.Context().Value(responseKey{}).(responseTicket); ok && ticket.facts.ReservedCost > 0 {
 				c.ObserveWithRules(ticket.facts, ticket.pack)
 			}

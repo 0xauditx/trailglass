@@ -2,12 +2,21 @@ package shield
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"log"
+	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -15,6 +24,8 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -22,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0xauditx/trailglass/internal/console"
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/live"
 )
@@ -378,6 +390,178 @@ func TestNormalizeAcceptEncoding(t *testing.T) {
 		p.proxy.Rewrite(&httputil.ProxyRequest{In: req, Out: out})
 		if out.Header.Get("Accept-Encoding") != tc.want || req.Header.Get("Accept-Encoding") != "br" {
 			t.Fatal(tc)
+		}
+	}
+}
+
+func TestUpstreamErrors(t *testing.T) {
+	c, err := live.New(live.Options{Mode: enforce.ModeShadow, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	untrusted := httptest.NewUnstartedServer(http.NotFoundHandler())
+	untrusted.Config.ErrorLog = log.New(io.Discard, "", 0)
+	untrusted.StartTLS()
+	defer untrusted.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/canceled" {
+			cancel()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(3 * time.Second):
+			t.Error("upstream request was not interrupted")
+		}
+	}))
+	defer slow.Close()
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+	for _, tc := range []struct{ reason, url string }{
+		{"connect", "http://" + closed.Addr().String()},
+		{"tls", untrusted.URL},
+		{"timeout", slow.URL},
+		{"canceled", slow.URL},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			p, err := New(tc.url, Config{Tenant: "test"}, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			if tc.reason == "timeout" {
+				p.transport.ResponseHeaderTimeout = 50 * time.Millisecond
+			}
+			reqCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+			defer stop()
+			req := httptest.NewRequestWithContext(reqCtx, "GET", "/"+tc.reason+"?private=value", nil)
+			req.Header.Set("Authorization", "Bearer secret")
+			w := httptest.NewRecorder()
+			logs.Reset()
+			p.ServeHTTP(w, req)
+			if w.Code != 502 || w.Body.String() != "bad gateway\n" || c.Snapshot().UpstreamErrors[tc.reason] != 1 {
+				t.Fatalf("unexpected response or counters: %d %v", w.Code, c.Snapshot().UpstreamErrors)
+			}
+			var entry map[string]any
+			if json.Unmarshal(logs.Bytes(), &entry) != nil || len(entry) != 4 || entry["reason"] != tc.reason || entry["msg"] != "upstream request failed" {
+				t.Error("expected one log with only timestamp, level, fixed message and reason")
+			}
+		})
+	}
+	if classifyUpstreamError(&net.OpError{Op: "dial", Err: &net.DNSError{IsNotFound: true}}) != "dns" ||
+		classifyUpstreamError(fmt.Errorf("wrapped: %w", context.DeadlineExceeded)) != "timeout" ||
+		classifyUpstreamError(io.ErrUnexpectedEOF) != "other" {
+		t.Fatal("incorrect wrapped error classification")
+	}
+	c.RecordUpstreamError("private.example/path")
+	metrics, err := console.MetricsServer(":0", c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	metrics.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	body := w.Body.String()
+	const metric = "trailglass_live_upstream_errors_total"
+	if strings.Count(body, metric+"{") != 6 || strings.Contains(body, "private.example") || !strings.Contains(body, "# TYPE "+metric+" counter\n") {
+		t.Fatal("unexpected upstream metric labels")
+	}
+	for reason, count := range map[string]int{"dns": 0, "connect": 1, "tls": 1, "timeout": 1, "canceled": 1, "other": 1} {
+		if !strings.Contains(body, fmt.Sprintf("%s{reason=%q} %d\n", metric, reason, count)) {
+			t.Errorf("wrong %s counter", reason)
+		}
+	}
+}
+
+func TestUpstreamTLSAndPreserveHost(t *testing.T) {
+	c, err := live.New(live.Options{Mode: enforce.ModeShadow, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	dir := t.TempDir()
+	write := func(name, typ string, der []byte) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der}), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, leaf, leaf, pub, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientCert := write("client.crt", "CERTIFICATE", der)
+	clientKey := write("client.key", "PRIVATE KEY", pk)
+	client, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mutual := range []bool{false, true} {
+		origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if mutual && (len(r.TLS.VerifiedChains) == 0 || !r.TLS.VerifiedChains[0][0].Equal(client)) {
+				t.Error("client identity not verified")
+			}
+			fmt.Fprint(w, r.Host)
+		}))
+		if mutual {
+			pool := x509.NewCertPool()
+			pool.AddCert(client)
+			origin.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool, MinVersion: tls.VersionTLS12}
+		}
+		origin.StartTLS()
+		defer origin.Close()
+		cfg := Config{Tenant: "test", UpstreamCAFile: write("ca.crt", "CERTIFICATE", origin.Certificate().Raw), PreserveHost: mutual}
+		if mutual {
+			cfg.UpstreamTLSCert, cfg.UpstreamTLSKey = clientCert, clientKey
+		}
+		p, err := New(origin.URL, cfg, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, "GET", "/", nil)
+		req.Host = "Public.Example:8443"
+		w := httptest.NewRecorder()
+		p.ServeHTTP(w, req)
+		want := origin.Listener.Addr().String()
+		if cfg.PreserveHost {
+			want = req.Host
+		}
+		if w.Code != 200 || w.Body.String() != want || p.transport.TLSClientConfig.MinVersion != tls.VersionTLS12 {
+			t.Errorf("unexpected HTTPS response, mTLS=%t: %d %q", mutual, w.Code, w.Body.String())
+		}
+	}
+	for _, cfg := range []Config{
+		{UpstreamCAFile: clientKey}, {UpstreamTLSCert: clientCert}, {UpstreamTLSKey: clientKey},
+		{UpstreamTLSCert: clientCert, UpstreamTLSKey: clientCert},
+	} {
+		cfg.Tenant = "test"
+		if p, err := New("https://example.test", cfg, c); err == nil {
+			p.Close()
+			t.Fatal("invalid upstream TLS settings accepted")
 		}
 	}
 }

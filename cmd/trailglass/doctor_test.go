@@ -3,11 +3,14 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +31,7 @@ func TestDoctorPreflightChecks(t *testing.T) {
 		"audit_log":          "decision audit log not configured",
 		"metrics_listener":   "dedicated metrics listener not configured",
 		"store_tls_pair":     "store TLS files not configured",
+		"upstream_tls_pair":  "upstream TLS files not configured",
 		"exemptions_posture": "no declarative exemptions configured",
 	}
 	for _, c := range preflight(path, false) {
@@ -106,7 +110,7 @@ func TestDoctorMetricsListener(t *testing.T) {
 	}
 }
 
-func TestDoctorStoreTLS(t *testing.T) {
+func TestDoctorClientTLS(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, typ string, der []byte) string {
 		t.Helper()
@@ -161,11 +165,50 @@ func TestDoctorStoreTLS(t *testing.T) {
 		{"", "", badCA, fail, "PEM"},
 		{soon, keyFile, badCA, fail, "PEM"},
 	} {
-		got := checkStoreTLS(config.RuntimeConfig{StoreTLSCert: tc.cert, StoreTLSKey: tc.key, StoreCAFile: tc.ca})
-		if got.Status != tc.status || !strings.Contains(got.Message, tc.message) {
-			t.Errorf("want %s %q, got %+v", tc.status, tc.message, got)
+		for target, got := range map[string]doctorCheck{
+			"store":    checkStoreTLS(config.RuntimeConfig{StoreTLSCert: tc.cert, StoreTLSKey: tc.key, StoreCAFile: tc.ca}),
+			"upstream": checkUpstreamTLS(config.RuntimeConfig{UpstreamTLSCert: tc.cert, UpstreamTLSKey: tc.key, UpstreamCAFile: tc.ca}),
+		} {
+			want := strings.ReplaceAll(tc.message, "store", target)
+			if got.Name != target+"_tls_pair" || got.Status != tc.status || !strings.Contains(got.Message, want) {
+				t.Errorf("want %s %q, got %+v", tc.status, want, got)
+			}
 		}
 	}
+
+	t.Run("upstream mTLS probe", func(t *testing.T) {
+		pair, err := tls.LoadX509KeyPair(valid, keyFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots := x509.NewCertPool()
+		roots.AddCert(pair.Leaf)
+		origin := httptest.NewUnstartedServer(http.NotFoundHandler())
+		origin.TLS = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots}
+		origin.StartTLS()
+		defer origin.Close()
+		r := config.DefaultRuntime()
+		r.Upstream = origin.URL
+		r.UpstreamCAFile = write("origin-ca", "CERTIFICATE", origin.Certificate().Raw)
+		r.UpstreamTLSCert, r.UpstreamTLSKey = valid, keyFile
+		data, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "runtime.json")
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, check := range preflight(path, true) {
+			if check.Status == fail {
+				t.Fatal(check)
+			}
+			if check.Name == "upstream_and_decoy_collisions" && check.Status == pass {
+				return
+			}
+		}
+		t.Fatal("missing upstream probe")
+	})
 }
 
 func TestDoctorExemptions(t *testing.T) {

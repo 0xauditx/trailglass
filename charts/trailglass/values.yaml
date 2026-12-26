@@ -6,6 +6,18 @@ image:
 imagePullSecrets: []
 mode: shadow
 upstream: http://origin:9000
+preserveHost: false
+# Optional private CA and client identity for HTTPS origins.
+upstreamTLS:
+  caExistingSecret: ""
+  caSecretKey: ca.crt
+  tlsExistingSecret: ""
+  tlsCertKey: tls.crt
+  tlsKeyKey: tls.key
+# Allow time for endpoint removal and in-flight requests before SIGKILL.
+terminationGracePeriodSeconds: 35
+drainDelaySeconds: 5
+shutdownTimeoutSeconds: 25
 tenant: production
 failOpen: true
 # Trust only the actual reverse proxy CIDRs.
@@ -45,7 +57,7 @@ redis:
   existingSecret: ""
   secretKey: store_url
 metrics:
-  # Exposes unauthenticated /metrics and /healthz on the Service.
+  # Exposes unauthenticated /metrics, /healthz and /readyz on the Service.
   enabled: true
   port: 9090
   serviceMonitor:

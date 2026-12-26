@@ -30,6 +30,10 @@ import (
 )
 
 type Config struct {
+	UpstreamCAFile                     string
+	UpstreamTLSCert                    string
+	UpstreamTLSKey                     string
+	PreserveHost                       bool
 	DisableAcceptEncodingNormalization bool
 	Keys                               *store.KeySet
 	Nonces                             enforce.NonceConsumer

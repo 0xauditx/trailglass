@@ -57,3 +57,19 @@ func TestLoadRuntime(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeUpstreamAndShutdown(t *testing.T) {
+	c, err := LoadRuntime(strings.NewReader(`{}`))
+	if err != nil || c.PreserveHost || c.DrainDelaySeconds != 0 || c.ShutdownTimeoutSeconds != 5 {
+		t.Fatal("unexpected runtime defaults", err)
+	}
+	for _, doc := range []string{
+		`{"upstream_tls_cert":"client"}`, `{"upstream_tls_key":"key"}`, `{"upstream_ca_file":"-"}`,
+		`{"upstream":"http://example.test","upstream_ca_file":"ca"}`,
+		`{"drain_delay_seconds":-1}`, `{"drain_delay_seconds":301}`, `{"shutdown_timeout_seconds":0}`, `{"shutdown_timeout_seconds":301}`,
+	} {
+		if _, err := LoadRuntime(strings.NewReader(doc)); err != ErrInvalid {
+			t.Errorf("accepted invalid runtime %s", doc)
+		}
+	}
+}

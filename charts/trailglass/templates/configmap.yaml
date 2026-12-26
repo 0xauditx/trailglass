@@ -18,6 +18,19 @@
 {{- if and (gt (int .Values.replicaCount) 1) (ne .Values.mode "shadow") (or (not .Values.keys.existingSecret) (not (or .Values.redis.url $secret))) }}
 {{- fail "Multiple active replicas require keys.existingSecret and shared Redis" }}
 {{- end }}
+{{- $values := merge (dict) .Values }}
+{{- $drain := dig "drainDelaySeconds" 5 $values | toString }}
+{{- $shutdown := dig "shutdownTimeoutSeconds" 25 $values | toString }}
+{{- if or (not (regexMatch "^(0|[1-9][0-9]{0,2})$" $drain)) (gt (int $drain) 300) }}
+{{- fail "drainDelaySeconds must be an integer between 0 and 300" }}
+{{- end }}
+{{- if or (not (regexMatch "^[1-9][0-9]{0,2}$" $shutdown)) (gt (int $shutdown) 300) }}
+{{- fail "shutdownTimeoutSeconds must be an integer between 1 and 300" }}
+{{- end }}
+{{- $preserve := dig "preserveHost" false $values }}
+{{- if not (kindIs "bool" $preserve) }}
+{{- fail "preserveHost must be a boolean" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -31,6 +44,9 @@ data:
       "mode": {{ .Values.mode | mustToJson }},
       "listen": "0.0.0.0:8080",
       "upstream": {{ required "Set upstream" .Values.upstream | mustToJson }},
+      "preserve_host": {{ $preserve | mustToJson }},
+      "drain_delay_seconds": {{ $drain | int }},
+      "shutdown_timeout_seconds": {{ $shutdown | int }},
       "console_listen": "127.0.0.1:8787",
       "state_dir": "/var/lib/trailglass",
       "audit_log": {{ .Values.auditLog | default "" | mustToJson }},
