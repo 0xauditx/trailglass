@@ -1,6 +1,6 @@
 # Security policy
 
-Trailglass v1.0 is defensive software. Inline enforcement and explicitly enabled remediation can interrupt access. Authorize only the individual actions needed for a dedicated list, receiver or file. Never grant general firewall or account administration rights.
+Trailglass is defensive software. Inline enforcement and explicitly enabled remediation can interrupt access. Authorize only the individual actions needed for a dedicated list, receiver or file. Never grant general firewall or account administration rights.
 
 ## Report a vulnerability privately
 

@@ -37,7 +37,7 @@ services:
       - shield-state:/state
 
   trailglass:
-    image: "${TRAILGLASS_IMAGE:-trailglass:2.0.0}"
+    image: "${TRAILGLASS_IMAGE:-ghcr.io/0xauditx/trailglass:6.1.0}"
     entrypoint: ["/trailglass"]
     command: ["shield", "--runtime-config", "/etc/trailglass/runtime.json"]
     restart: unless-stopped
@@ -94,6 +94,7 @@ configs:
         "mode": "${SHIELD_MODE:-shadow}",
         "listen": "0.0.0.0:8080",
         "upstream": "${UPSTREAM:?Set the origin URL}",
+        "shutdown_timeout_seconds": 25,
         "console_listen": "127.0.0.1:8787",
         "state_dir": "/var/lib/trailglass",
         "store_url": "redis://:${VALKEY_PASSWORD:?Set a random hex password}@valkey:6379/0",

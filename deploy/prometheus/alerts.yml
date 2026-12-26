@@ -71,3 +71,12 @@ groups:
         annotations:
           summary: 'Redis/Valkey circuit breaker open on {{ $labels.instance }}'
           description: 'Shared state store entered fast-fail circuit open mode. Verify Redis/Valkey connectivity, TLS certificates, and pool capacity.'
+
+      - alert: TrailglassUpstreamErrorSpike
+        expr: sum by (instance, reason) (increase(trailglass_live_upstream_errors_total{reason=~"dns|connect|tls|timeout"}[5m])) >= 10
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Upstream {{ $labels.reason }} errors on {{ $labels.instance }}'
+          description: 'Trailglass recorded 10+ upstream {{ $labels.reason }} errors in 5 minutes. Verify origin health, DNS, timeouts, and upstream TLS/mTLS configuration.'
