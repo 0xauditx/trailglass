@@ -1,6 +1,10 @@
 <p align="center">
-  <img src="docs/assets/hero-banner.svg" alt="Trailglass — Stop data exfiltration hiding behind HTTP 200" width="100%">
+  <img src="docs/assets/hero-banner.svg" alt="Trailglass — Budgeting data returned by successful HTTP requests" width="100%">
 </p>
+
+**Trailglass is a response-aware, best-effort HTTP API & MCP exfiltration budget controller.** It ships as a single static Go binary with zero external Go dependencies.
+
+Record inspection reads at most **64 KiB of the raw response prefix** and expands gzip to at most **256 KiB**, while byte metering continues through the stream. Budgets limit **subsequent requests** and cannot interrupt an already-streaming response, so enforce authorization and export caps at the origin.
 
 <p align="center">
   <a href="https://github.com/0xauditx/trailglass/actions/workflows/ci.yml"><img src="https://github.com/0xauditx/trailglass/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -12,162 +16,164 @@
 </p>
 
 <p align="center">
-  <a href="#30-second-interactive-demo"><b>30-Second Demo</b></a> ·
-  <a href="#why-trailglass">Why Trailglass</a> ·
+  <a href="#local-demo">Local demo</a> ·
   <a href="#architecture">Architecture</a> ·
-  <a href="#mcp--json-rpc-20-guard-d11">MCP Guard (D11)</a> ·
-  <a href="#enterprise-drop-in-rollout">Production Rollout</a> ·
+  <a href="#gateway-capability-matrix">Gateway capabilities</a> ·
+  <a href="#production-rollout">Production rollout</a> ·
+  <a href="#supply-chain-and-distribution">Distribution</a> ·
   <a href="docs/integration.md">Deployment</a> ·
-  <a href="docs/evaluation.md">Benchmarks</a>
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
----
+## Local demo
 
-**A compromised session or autonomous agent can drain your entire customer table through valid `200 OK` responses — even after solving a browser Proof-of-Work challenge.**
-
-Trailglass is a **single static Go binary with zero external Go dependencies** that sits in front of your REST, GraphQL and MCP APIs (as a TLS reverse proxy or Envoy/Nginx/Traefik gatekeeper), **counts the records each session actually receives in streaming responses**, and cuts off the next request when its budget runs out — without disrupting office NATs, CI jobs, or legitimate users.
-
-<p align="center">
-  <img src="docs/assets/war-room.png" alt="Trailglass v5.1 Live War-Room Console with Interactive Attack Simulator, MCP Guard (D11), and D10 Byte/Record Baselines" width="100%">
-</p>
-
-## 30-Second Interactive Demo
-
-Install a checksum-verified static binary (`linux`/`darwin`, `amd64`/`arm64`), pull the distroless container, or build from source:
+Build from the repository root with Go 1.24+ or [install a verified binary](#supply-chain-and-distribution) and run only the last command.
 
 ```sh
-# 1. Install (verifies SHA256SUMS before extracting)
-curl -fsSL https://raw.githubusercontent.com/0xauditx/trailglass/main/scripts/install.sh | sh
-
-# 2. Launch the local War-Room with the interactive Attack-Defense Simulator
+make build
+export PATH="$PWD/build:$PATH"
 trailglass demo --live
 ```
 
-Open **`http://127.0.0.1:8787/`** on your machine. Click **`▶ API Data Drain (D10)`** in **SHADOW**, switch to **CHALLENGE (PoW)** and click again, then switch to **ENFORCE** and click a third time — watch the exact same 20-page authenticated drain go from **1,000 leaked → 1,000 leaked (PoW solved) → 500 protected (HTTP 403)** live in front of you.
+Open `http://127.0.0.1:8787/` and run **API Data Drain (D10)** in each mode. In this synthetic example a client requests 20 pages of 50 records each. In `shadow` the client receives all 1,000 records. In `challenge` it solves a proof of work and continues. In `enforce` the server returns HTTP 403 for the next page after 500 records. Page sizes, concurrent requests and incomplete inspection can change the outcome on real traffic.
 
-> Prefer containers or building from source? `docker pull ghcr.io/0xauditx/trailglass:latest` or `make build` (Go 1.24+, `go.mod` has **zero `require` statements**).
+<p align="center">
+  <img src="docs/assets/war-room.png" alt="Trailglass operator console showing the simulator, MCP decisions and D10 record and byte baselines" width="100%">
+</p>
 
 ## Why Trailglass
 
+An authenticated client can export a dataset one ordinary `200 OK` page at a time. A successful proof of work tells you little about the volume that client has already received. Trailglass uses the observed volume and the estimated cost of the next request to decide whether to admit it.
+
 <p align="center">
-  <img src="docs/assets/exfil-comparison.svg" alt="Shadow vs Challenge-Only PoW vs Trailglass Enforce comparison" width="100%">
+  <img src="docs/assets/exfil-comparison.svg" alt="Synthetic pagination results in shadow, challenge and enforce modes" width="100%">
 </p>
 
-| Control you already run | Where its visibility stops | What Trailglass adds inline |
-|---|---|---|
-| **WAF** | Evaluates one request at a time; every page of an authorized export looks valid (`200 OK`). | **D10 Streaming Circuit Breaker** reserves capacity, counts returned JSON/gzip records across requests, and blocks page `N+1` + fires async session revocation. |
-| **PoW / Bot Shields** | Proves a browser ran SHA-256 or solved a widget; grants no limit on how much data that session drains afterward. | A solved pass cookie suppresses repeat challenges while **D10 record budgets and D11 MCP tool limits still enforce**. |
-| **Host EDR** | Blind to remote Playwright browsers, cloud attack agents, and external MCP clients. | Inspects TLS `JA4`/`JA4_c`, HTTP/GraphQL/MCP envelopes, and response volumes directly at the HTTP edge. |
-| **Static Honeypots** | Isolated lures cannot contain an active production session; hack-back crosses legal boundaries. | **D06 Simulated Writes & Honey-Keys** stay 100% on your infrastructure, isolate synthetic writes even in `shadow`, and trigger scoped local containment on verified replay. |
-
-<details>
-<summary><b>See full 3-mode TLS comparison (<code>trailglass eval --compare</code>) and real OS-process benchmark (<code>curl</code> / <code>python3</code> / <code>node</code>)</b></summary>
-
-Run locally anytime:
-
-```sh
-trailglass eval --compare
-python3 benchmarks/real-world-lab/run_lab.py --binary build/trailglass
-```
-
-```text
-TRAILGLASS · Local TLS comparison · Shadow observes only · Challenge-Only uses PoW
-Scenario / metric                         Shadow       Challenge-Only   Trailglass Enforce
-──────────────────────────────────────────────────────────────────────────────────────────
-                             Sent Hits  429  403  Sent Hits  429  403  Sent Hits  429  403
-S1  D08 Path sweep             50   50    0    0    50   35   15    0    50   24   15   11
-S2  D09/D07 Tools + JA4_c       5    5    0    0     5    1    4    0     5    1    4    0
-S3  D10 Gzip pagination        20   20    0    0    22   20    1    0    22   10    1   10
-    Leaked / prevented                  1000 / 0             1000 / 0            500 / 500
-    Session webhook                        false                false                 true
-S4  D10 GraphQL                 3    3    0    0     3    2    1    0     3    1    1    1
-    Delivered / prevented                 32 / 0               32 / 0               1 / 31
-S5  D06/D02 Decoy               2    1    0    0     2    1    0    0     2    0    0    1
-    Write / replay (hits)      201 (0) / 200 (1)    201 (0) / 200 (1)    201 (0) / 403 (0)
-S6  Office NAT + CI            27   27    0    0    27   27    0    0    27   27    0    0
-    Benign disrupted                      0 / 27               0 / 27               0 / 27
-    P50 / overhead (ms)           0.285 / +0.130       0.267 / +0.145       0.321 / +0.183
-S7  D11 MCP Guard               3    3    0    0     3    3    0    0     3    2    0    1
-    Sensitive batch / D11    200 / webhook=false  200 / webhook=false   403 / webhook=true
-7/7 enforce passed · Hits include replay · Sent includes PoW verification
-Measured on local loopback evaluation harness only; validate in shadow mode on production traffic before enforcing.
-```
-
-In the separate external-process lab ([benchmarks/real-world-lab/](benchmarks/real-world-lab/README.md)), **42/42 real `curl`, `python3` and `node` requests** sharing `127.0.0.1` (18 browser-header SPA + 6 trusted CI + 18 native default-UA developer CLI requests) pass **100.0% with 0 HTTP 429s and 0 HTTP 403s** under Unprotected, Challenge-Only and Trailglass Enforce (`~0.5 ms` median proxy delta). Run `python3 benchmarks/real-world-lab/run_lab.py --enterprise` to verify 10 additional live external-process enterprise checks (shared-NAT `X-API-Key` isolation, gzip POST GraphQL/MCP, Streamable HTTP MCP SSE, GraphQL GET, CSV/NDJSON streaming D10 cutoff, and declarative exemptions). See [docs/evaluation.md](docs/evaluation.md) for methodology and synthetic boundaries.
-
-</details>
+Run `trailglass eval --compare` for seven local TLS scenarios. See the [evaluation methods and results](docs/evaluation.md) for the separate [external-client lab](benchmarks/real-world-lab/README.md) and the limits of those measurements.
 
 ## Architecture
 
 <p align="center">
-  <img src="docs/assets/architecture.svg" alt="Trailglass v4.0 inline data plane architecture" width="100%">
+  <img src="docs/assets/architecture.svg" alt="Trailglass inline data plane and response-aware circuit breaker" width="100%">
 </p>
 
-### Detectors at a glance (`D05`–`D11`)
+`D05`–`D11` are live inline detectors. `D01`–`D04` are the [offline log-replay detectors](docs/threat-model.md#replay-detector-permissions).
 
-| Detector | What it catches | Safe-by-default boundary |
+| Detector | Signal | Operational boundary |
 |---|---|---|
-| **D05 · BOLA / Object Sweep** | High-velocity distinct object ID traversal paired with origin `401`/`403` denials. | Scoped to offending session (never bans office NAT peers). |
-| **D06 · Honey-Key & Simulated Writes** | Synthetic read decoys (`/.env`, `/api/v1/mcp/tools`) and write decoys (`POST /api/v1/internal/tokens` → `201` synthetic `tg_hk_` token). | Enabled simulated writes isolate at `0` origin hits **even in `shadow` mode**; cross-worker replay links via D02 with automatic cache-fanout revocation. |
-| **D07 · JA4_c Stack Contradiction** | Browser User-Agent claims contradicting TLS `JA4_c` profiles (Go/Python/curl/`go-mitmproxy`-style stacks) or missing browser headers. | Corroboration only — never blocks standalone. |
-| **D08 · Path Sweep & Error Velocity** | High-cardinality cleaned paths + origin `4xx`/`500` bursts with automatic `429` discounting. | Needs no URL dictionary; self-throttled `429`s never feed the error counter. |
-| **D09 · Multi-Toolchain Concurrency** | Known scanner/agent (`nuclei`, `ffuf`, `sqlmap`, `artex`, `norma`) mixed with a browser/tool behind one exit, or ≥4 distinct non-browser tool families in 5 min. | Challenge-only; normal developer office NATs (`Chrome` + `Firefox` + `curl` + `python3` + `node`) are **not** challenged. |
-| **D10 · Streaming Exfil & GraphQL Breaker** | Streaming JSON, `text/csv`, `application/x-ndjson`, **Streamable HTTP / SSE (`text/event-stream` JSON/JSON-RPC frames for MCP `2025-03-26`)**, and gzip record/byte counting (custom `collection_keys`, optional `challenge_bytes`/`block_bytes`, bounded gzip POST + GraphQL `GET` query inspection, `Accept-Encoding` `br`/`zstd` normalized to `gzip`), pagination velocity, GraphQL introspection & alias bombs. | Window-bound idempotent budget leases pinned to the request rule snapshot across `SIGHUP`; settles outside the droppable telemetry queue; zero-delay chunk forwarding on SSE; `64 KiB` raw / `256 KiB` gzip prefix cap (`16 MiB` global limiter). |
-| **D11 · MCP / JSON-RPC 2.0 Guard** | Tool-level governance for HTTP MCP / JSON-RPC 2.0 endpoints (`/mcp`, `/rpc`, `/jsonrpc`, `/messages`, custom `--mcp-paths`, or `MCP-Protocol-Version` headers, including gzip POST and Streamable HTTP SSE): batch-array bombs, `tools/list` recon bursts, `resources/read` & `prompts/get` metering, runaway `tools/call` loops, sensitive-tool budgets, explicit `blocked_tools`, and auxiliary `Mcp-Session-Id` HMAC tracking. | Bounded `16 KiB` body peek preserving exact POST bytes; per-RPC enforcement without session-wide bans; single-request D11 webhook alerts; never logs raw tool parameters or emits high-cardinality tool labels. |
+| D05 · Object sweep | Many distinct objects and origin denials on a route | Requires reliable identity and response status. |
+| D06 · Honey-Key | Presentation of a verified synthetic credential | Enabled simulated writes stay isolated even in `shadow`. Reserve their paths first. |
+| D07 · Stack mismatch | Browser claims inconsistent with TLS or HTTP signals | Corroborating evidence only. |
+| D08 · Path sweep | Distinct paths and error bursts | The default rules discount 429 responses. |
+| D09 · Tool concurrency | Several client families sharing an exit | Challenge only. Shared networks can combine unrelated clients. |
+| D10 · Export budget | Pagination, records, bytes and GraphQL query signals | Requests already in flight can exceed a threshold together. |
+| D11 · MCP | Discovery bursts, batch size, tool calls, resource reads and prompt retrieval | Method and tool checks require a readable request body. |
+
+### Gateway capability matrix
+
+| Integration | Request path | D10 response accounting | Deployment requirements |
+|---|---|---|---|
+| `trailglass shield` | Inline reverse proxy with native TLS JA4 fingerprinting and optional simulated writes | Streaming records and bytes for JSON, CSV, NDJSON and JSON-framed SSE, including gzip | Route traffic through Shield. No origin code changes. Terminate client TLS here for original JA4. |
+| [Go HTTP middleware](examples/middleware-go/gateway.go) | Inline authorization before the handler | Streaming JSON/gzip record and byte inspection with asynchronous `/v1/observe` | Integrate the wrapper into the Go application and monitor dropped reports. |
+| [Envoy ext_authz + Lua](examples/envoy/ext_authz_observe.yaml) | Request authorization through [ext_authz](examples/envoy/ext_authz.yaml) | **Byte-only** asynchronous `/v1/observe` with status | Set `challenge_bytes` and `block_bytes` for Envoy-only D10. Record counts need a custom filter or application instrumentation. |
+| [Nginx auth_request](examples/nginx/auth_request.conf) | D05–D09 request signals, D11 header/path signals and active blocks | No built-in response observation | Add external `/v1/observe` instrumentation for response-aware D10. |
+| [Traefik ForwardAuth](examples/traefik/forward_auth.yaml) | D05–D09 request signals, D11 header/path signals and active blocks | No built-in response observation | Add external `/v1/observe` instrumentation for response-aware D10. |
+
+Send each observation to the **same `trailglass authorize` instance** that admitted the request. The pending request map is process-local even with shared Redis. D05 denials and D08 error counts also need response status. See [gateway authorization](docs/integration.md#gateway-authorization) and [inspection limits](docs/limitations.md).
 
 ## MCP / JSON-RPC 2.0 Guard (D11)
 
-Enterprise AI gateways expose MCP tool servers over HTTP. Configure per-session tool budgets and sensitive/blocked tool rules declaratively in [rules/behaviors.json](rules/behaviors.json) and dry-test requests in `<1 ms`:
+Configure tool budgets and sensitive or blocked tool names in [rules/behaviors.json](rules/behaviors.json). Test the checkout’s rules against a synthetic request before deployment.
 
 ```sh
-# Inspect active rule packs (profiles, D08–D11 limits, decoy routes, SHA-256 hash)
-trailglass rules list
-
-# Dry-test a request (including GraphQL / MCP POST bodies) against active packs in <1 ms
-trailglass rules test --method POST --path /mcp \
+trailglass rules list --rules-dir ./rules
+trailglass rules test --rules-dir ./rules --method POST --path /mcp \
   --header "Content-Type: application/json" \
   --body '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"export_customers"}}'
 ```
 
-## Enterprise Drop-In Rollout
+## Production rollout
 
-Go from zero to production in five commands — **zero restart required** when rotating TLS certificates, updating rules, or rotating SIEM audit logs:
+Stop the demo to free port 8787. Start with one Shield process and an isolated origin. Check the generated identity settings, trusted proxies and decoy routes against that origin before routing real traffic. Keep external actions disabled.
 
 ```sh
-# 1. Generate runtime.json, 0600 versioned keys.json, and editable rules/
-trailglass init --upstream http://127.0.0.1:9000 --out ./tg-deploy
-
-# 2. Pre-flight check: config, rules, keys, Redis ACL/mTLS/CA, audit_log, metrics_listen, exemption expiry & upstream decoy probes
+trailglass init --upstream http://127.0.0.1:9000 --mode shadow --out ./tg-deploy
 trailglass doctor --runtime-config ./tg-deploy/runtime.json
-
-# 3. Run in shadow mode with secret-file Redis, read-only metrics listener & SIEM audit log
-trailglass shield --runtime-config ./tg-deploy/runtime.json \
-  --store-url-file /var/run/trailglass/store/url \
-  --metrics-listen :9090 \
-  --credential-headers default \
-  --audit-log ./tg-deploy/decisions.jsonl
-
-# 4. Auto-calibrate per-route D10 budgets (auto-skips routes with >20% truncated responses)
-trailglass learn --from-console http://127.0.0.1:8787 --output ./tg-deploy/behaviors.learned.json
-mv ./tg-deploy/behaviors.learned.json ./tg-deploy/rules/behaviors.json
-
-# 5. Zero-downtime reload: atomically reloads rules (pinned per in-flight request), TLS certs, and reopens --audit-log
-kill -HUP <shield-pid>
+trailglass shield --runtime-config ./tg-deploy/runtime.json
 ```
 
-- **Stateless APIs & Trust Isolation**: Opt-in `--credential-headers default` (or custom header lists) hashes `Authorization: Bearer` / `X-API-Key` with a purpose-separated HMAC into `ScopeCredential` — isolating office NAT peers and tracking rotating IPs while strictly preventing unverified credentials from triggering CAEP/IdP session revocation.
-- **Declarative Fine-Grained Exemptions**: Define auditable `exemptions[]` in [rules/behaviors.json](rules/behaviors.json) (AND-matched on method, path/prefix, source CIDR at Edge, workload class, detector IDs, and optional RFC3339 expiry). Matched decisions emit `exemption_id` into the SIEM NDJSON audit log without forwarding raw IPs downstream or ever bypassing active blocks, `D03`, or `D06`.
-- **Enterprise Redis / Valkey**: Mount credentials via `--store-url-file` (zero `argv`/env exposure), tune `--store-pool-size` (1–128), configure private PKI / client mTLS (`--store-ca-file`, `--store-tls-cert`, `--store-tls-key`), isolate outages with a built-in fast-fail circuit breaker, and sync multi-replica blocks via an O(delta) versioned Redis journal (`1-RTT` idle polls with automatic 30s reconciliation).
-- **Kubernetes, Upstream mTLS & Zero-Drop Draining**: Dedicated read-only `--metrics-listen :9090` serves `/metrics`, `/healthz` (liveness), and `/readyz` (flips `503 draining` immediately on `SIGTERM` with configurable `--drain-delay` and `--shutdown-timeout`) while keeping the operator console strictly loopback-only. Shield supports private upstream CA & client mTLS (`--upstream-ca-file`, `--upstream-tls-cert`, `--upstream-tls-key`), `--preserve-host`, and low-cardinality upstream error classification (`trailglass_live_upstream_errors_total{reason="dns|connect|tls|timeout|canceled|other"}`). Import [deploy/grafana/trailglass-dashboard.json](deploy/grafana/trailglass-dashboard.json) (11 panels) and [deploy/prometheus/alerts.yml](deploy/prometheus/alerts.yml).
-- **Existing Gateways (Envoy / Nginx / Traefik / Go)**: Use `trailglass authorize` with full v5.1 `/v1/observe` parity (records, bytes, truncation, exemptions, pinned snapshots), the [Envoy Lua response observer](examples/envoy/ext_authz_observe.yaml), or the zero-dependency [Go HTTP middleware](examples/middleware-go/gateway.go).
-- **Deployment templates**: [Helm chart](charts/trailglass/values.yaml) · [Docker Compose + Valkey](examples/docker-compose/docker-compose.shield.yml) · [Hardened systemd unit](examples/systemd/trailglass.service) · [Envoy / Nginx / Traefik adapters](docs/integration.md#gateway-authorization).
+**Stage and review.** After representative shadow traffic, use a second shell as the service account with `trailglass` on its PATH. Keep one writer and use the same filesystem for staging and live rules. The explicit base directory preserves `exemptions[]`, MCP rules and existing thresholds outside the calibrated D10 record and page limits. Review legitimate exports and skipped or truncated routes before accepting any change.
 
-<details>
-<summary><b>CLI Reference & Passive Blast-Radius Replay</b></summary>
+```sh
+set -eu
+live=./tg-deploy/rules
+review=$(mktemp -d ./tg-deploy/review.XXXXXX)
+cp -R "$live" "$review/previous"
+cp -R "$review/previous" "$review/candidate"
+trailglass learn --rules-dir ./tg-deploy/rules \
+  --from-console http://127.0.0.1:8787 \
+  --output "$review/candidate/behaviors.json"
+diff -u "$review/previous/behaviors.json" "$review/candidate/behaviors.json" || test "$?" -eq 1
+trailglass rules list --rules-dir "$review/candidate"
+```
 
-### Passive Blast-Radius Replay
+**Publish only after approval.** Save the review directory and candidate SHA-256. In the same shell, set `SHIELD_PID` to the verified positive process ID of this Shield instance. Stop if the live files changed. The same-filesystem rename replaces one complete file atomically.
 
-Replay historical canonical, Nginx, Envoy, AWS ALB or Cloudflare logs offline to compare network vs session vs evidence-qualified containment before turning on enforcement:
+```sh
+: "${SHIELD_PID:?Set SHIELD_PID to the running Shield PID}"
+test "$SHIELD_PID" -gt 0
+diff -r "$review/previous" "$live"
+mv "$review/candidate/behaviors.json" "$live/behaviors.json"
+kill -HUP "$SHIELD_PID"
+```
+
+Check stderr and compare `rules_hash` at `/api/live/snapshot` with the candidate SHA-256. Exercise a normal request and a known over-budget fixture in shadow. Advance to `challenge` and then `enforce` only after the [rollout checks](docs/integration.md#safe-shadow-to-enforce-rollout-and-rollback) pass.
+
+**Roll back.** Switch the operator console to `shadow` immediately if legitimate requests are affected. Restore the reviewed backup and check its hash after reloading.
+
+```sh
+trailglass rules list --rules-dir "$review/previous"
+cp "$review/previous/behaviors.json" "$review/restore"
+mv "$review/restore" "$live/behaviors.json"
+kill -HUP "$SHIELD_PID"
+```
+
+Mode changes are local to a process. Repeat on each replica and reconcile any external actions separately. See [state and keys](docs/integration.md#select-state-and-keys), [Helm](charts/trailglass/values.yaml), [Compose with Valkey](examples/docker-compose/docker-compose.shield.yml) and [systemd](examples/systemd/trailglass.service).
+
+## Supply chain and distribution
+
+For the **v6.2.0 release**, use the [release assets](https://github.com/0xauditx/trailglass/releases) once published. The [installer](scripts/install.sh) checks the selected Linux or macOS archive against `SHA256SUMS` before extraction. For a manual install, use an empty directory and an authenticated GitHub CLI. This example targets Linux amd64.
+
+```sh
+set -eu
+archive=trailglass_6.2.0_linux_amd64.tar.gz
+sbom=trailglass_6.2.0.spdx.json
+gh release download v6.2.0 --repo 0xauditx/trailglass -p "$archive" -p "$sbom" -p SHA256SUMS
+gh attestation verify SHA256SUMS --repo 0xauditx/trailglass
+for asset in "$archive" "$sbom"; do
+  expected=$(awk -v file="$asset" '$2 == file {print $1}' SHA256SUMS)
+  test "${#expected}" -eq 64
+  printf '%s  %s\n' "$expected" "$asset" | sha256sum -c -
+done
+gh attestation verify "$archive" --repo 0xauditx/trailglass
+tar -xzf "$archive" trailglass
+mkdir -p "$HOME/.local/bin"
+install -m 0755 trailglass "$HOME/.local/bin/trailglass"
+```
+
+Review the **SPDX software bill of materials (SBOM)** for component inventory. Verify the GHCR image separately. The OCI chart version selects the chart package only. Check the [chart settings](docs/integration.md#kubernetes-with-helm) and confirm the rendered image matches the verified digest before installing.
+
+```sh
+set -eu
+gh attestation verify oci://ghcr.io/0xauditx/trailglass:6.2.0 --repo 0xauditx/trailglass
+helm install trailglass oci://ghcr.io/0xauditx/charts/trailglass --version 6.2.0
+```
+
+Stop on missing or failed verification. See [artifact verification](docs/integration.md#supply-chain-and-artifact-verification) and the [container startup change](CHANGELOG.md).
+
+## Passive Blast-Radius Replay
+
+Compare network, session and evidence-qualified containment strategies on a seeded synthetic dataset. To replay your own logs, follow the [passive replay guide](docs/integration.md#optional-passive-telemetry-and-replay).
 
 ```sh
 trailglass demo --seed 42 --no-serve
@@ -183,19 +189,20 @@ session                        3         2           1         0             6
 evidence_qualified             1         0           1         0             1
 ```
 
-### Commands
+<details>
+<summary>Command reference</summary>
 
 | Command | Purpose |
 |---|---|
 | `init` | Create a private deployment directory (`runtime.json`, `0600` `keys.json`, editable `rules/`) |
 | `doctor` | Pre-flight validator for config, rules, `0600` keys, Redis/Valkey ACL, TLS expiry and upstream decoy route probes |
-| `rules list` / `rules test` | Print active rule pack hash/limits or dry-test HTTP/JA4 metadata offline in `<1 ms` |
-| `learn` | Generate `rules.Compile`-validated D10 `route_overrides` from shadow `/api/live/profile` |
+| `rules list` / `rules test` | Print active rule pack hash/limits or dry-test HTTP/JA4 metadata offline |
+| `learn` | Generate validated D10 route overrides from a shadow profile using the deployed `--rules-dir` |
 | `shield` | Inline HTTP/TLS reverse proxy (`--tls-cert`/`--tls-key` with `SIGHUP` hot-reload, `--audit-log FILE\|-`, `--console-listen`) |
-| `authorize` | Inline gatekeeper for `envoy`, `nginx` or `traefik` with `/v1/observe` response accounting |
+| `authorize` | Authorize gateway requests and accept response facts from a separate `/v1/observe` reporter |
 | `remediate` | Async Cloudflare Rules Lists, Nginx `geo`/`map`, CAEP session revocation and Slack/Feishu/webhook dispatcher (`--dry-run` default) |
 | `eval` | Run local TLS verification suite (`--compare` for Shadow vs Challenge-Only vs Enforce, `--json`, `--output FILE`) |
-| `demo` | `--live` for interactive War-Room + Attack-Defense Simulator (`--no-serve` for CI burst), or `--seed 42` for passive replay |
+| `demo` | `--live` for the interactive operator console (`--no-serve` for CI burst), or `--seed 42` for passive replay |
 | `ingest` / `replay` / `serve` | Offline/streaming log ingestion (`canonical`, `nginx`, `envoy`, `nginx_combined`, `aws_alb`, `cloudflare_json`) and blast-radius replay |
 | `bench` | 300k-session synthetic core/end-to-end/saturation benchmark (`--profile`, `--sessions`, `--seed`) |
 | `marker mint` / `verify` | Signed cross-session flow markers (`pkg/marker`) |
@@ -207,6 +214,7 @@ Exit codes: `0` success, `2` invalid arguments/input, `3` failed verification, `
 
 ## Documentation & Resources
 
+- [Changelog](CHANGELOG.md) · [OpenAPI](schemas/openapi.yaml) · [Runtime configuration schema](schemas/runtime_config.schema.json) · [Behavior rules schema](schemas/behaviors.schema.json) · [Decision audit schema](schemas/decision_audit.schema.json)
 - [Deployment & operations guide](docs/integration.md) · [Architecture](docs/architecture.md) · [Threat model](docs/threat-model.md) · [Evaluation & benchmarks](docs/evaluation.md) · [Operational limits](docs/limitations.md)
-- [External-process real-client lab](benchmarks/real-world-lab/README.md) · [Grafana dashboard](deploy/grafana/trailglass-dashboard.json) · [Prometheus alerts](deploy/prometheus/alerts.yml)
+- [Load test](benchmarks/load-test/README.md) · [External-process client lab](benchmarks/real-world-lab/README.md) · [Grafana dashboard](deploy/grafana/trailglass-dashboard.json) · [Prometheus alerts](deploy/prometheus/alerts.yml)
 - [Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0 License](LICENSE)

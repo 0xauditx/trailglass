@@ -1,6 +1,6 @@
 # Contributing to Trailglass
 
-We welcome bug fixes, synthetic test cases and community rule packs. Trailglass is **100% defensive (blue team only)**. Keep contributions focused on passive observation, explainable evidence and reproducible simulation. Do not submit offensive payloads, evasion instructions or real traffic. Please use [private reporting](SECURITY.md) for vulnerabilities.
+We welcome bug fixes, synthetic test cases and community rule packs. Trailglass is **100% defensive (blue team only)**. Keep contributions focused on inline HTTP API and MCP protection, passive log replay, explainable evidence and reproducible simulation. Do not submit offensive payloads, evasion instructions or real traffic. Please use [private reporting](SECURITY.md) for vulnerabilities.
 
 ## Contribute a community rule pack
 

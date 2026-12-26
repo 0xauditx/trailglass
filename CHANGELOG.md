@@ -1,0 +1,157 @@
+# Changelog
+
+This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). It highlights user-visible changes and upgrade decisions. Release dates follow the repository’s Git tags.
+
+## v6.2.0 — Unreleased
+
+### Added
+
+- OpenAPI and JSON Schema contracts for the HTTP API, runtime configuration, behavior rules and decision audit events.
+- A Shield load-test harness, Redis integration checks, OCI Helm packages, an SPDX software bill of materials and provenance attestations for release archives and `SHA256SUMS`.
+- Command help via `trailglass <command> --help` and a warning when `learn` writes from embedded defaults to an existing file or a `behaviors.json` destination.
+- A [gateway capability matrix](README.md#gateway-capability-matrix) and a [rollout and rollback runbook](docs/integration.md#safe-shadow-to-enforce-rollout-and-rollback).
+
+### Changed
+
+- The Dockerfile default `CMD` changes from `["serve"]` to `["--help"]`. Starting the image without arguments prints help and exits.
+
+### Fixed
+
+- The [learning example](README.md#production-rollout) now loads the deployed rule packs, validates a staged candidate and retains a rollback copy. The previous example could replace local policy with embedded defaults.
+- Corrected stale architecture labels, demo links and the description of Envoy's byte-only response reporting.
+
+### Upgrade & Compatibility Notes
+
+- Set an explicit command in container deployments. Use `serve` to keep the previous passive receiver behavior, `shield` for the proxy or `authorize` for a gateway. Supply the corresponding runtime flags and check readiness before routing traffic.
+- Review the [distribution instructions](README.md#supply-chain-and-distribution) against the published assets before upgrading.
+
+## v6.1.0 — 2026-12-27
+
+### Added
+
+- Private upstream CAs, client mTLS, `--preserve-host`, classified upstream failure metrics and drain-aware `/readyz`.
+
+### Changed
+
+- Redis replicas read restriction changes from a bounded journal with periodic reconciliation. SSE inspection processes frames incrementally.
+
+### Fixed
+
+- Saturated inspection prefixes release their memory reservation while long-lived responses continue streaming.
+
+### Upgrade & Compatibility Notes
+
+- Use `/readyz` for traffic admission and `/healthz` for liveness. Allow time for both the drain delay and shutdown timeout before terminating a pod.
+
+## v6.0.0 — 2026-12-27
+
+### Added
+
+- D10 inspection of JSON-framed SSE for Streamable HTTP MCP, D11 `prompts/get` metering and ten external-process lab checks.
+
+### Changed
+
+- `doctor` checks audit output, metrics listeners, store TLS material and exemption expiry.
+
+### Upgrade & Compatibility Notes
+
+- Recheck MCP budgets in shadow. Plain-text SSE does not provide countable JSON records.
+
+## v5.1.0 — 2026-12-26
+
+### Added
+
+- GraphQL GET inspection, an Envoy Lua byte reporter and a Go middleware reporter for records and bytes.
+- Audit `exemption_id`, console baseline export and Grafana panels for store health, settlement errors and exemptions.
+
+### Changed
+
+- Gateway observations carry byte counts and inspection quality. Helm and `init` expose credential headers, custom paths, audit output and Redis TLS settings.
+
+### Upgrade & Compatibility Notes
+
+- Route observations to the authorizing process. Configure byte thresholds for the supplied Envoy reporter or provide a record counter.
+
+## v5.0.0 — 2026-12-26
+
+### Added
+
+- CSV and NDJSON inspection, byte budgets, custom collection keys, gzip POST inspection and configurable GraphQL and MCP paths.
+- MCP resource-read metering, session correlation, request-body rule tests, declarative exemptions and Redis pooling, mTLS and circuit breaking.
+
+### Changed
+
+- Learning skips routes with more than 20% truncated inspected responses by default and preserves byte policy during record calibration.
+
+### Upgrade & Compatibility Notes
+
+- Set `challenge_bytes` and `block_bytes` together. Review exemption scope and expiry before enabling a new pack.
+
+## v4.1.0 — 2026-12-26
+
+### Added
+
+- Opt-in credential scoping for stateless APIs, `--store-url-file`, a dedicated metrics listener and Helm secret references.
+
+### Fixed
+
+- D10 pins each request to a rule snapshot and uses window-bound, idempotent reservations. Observation queue loss no longer discards settlement.
+- Single-request block notifications are handled separately from persistent restrictions.
+
+### Upgrade & Compatibility Notes
+
+- Credential fingerprints help group usage. Only authenticated session bindings should authorize identity revocation.
+
+## v4.0.0 — 2026-12-26
+
+### Added
+
+- D11 HTTP MCP and JSON-RPC controls for tool calls, discovery and batches, plus an interactive console simulator.
+
+### Upgrade & Compatibility Notes
+
+- Check MCP paths and tool names against the application inventory. Keep tool authorization at the server.
+
+## v3.0.0 — 2026-12-26
+
+### Added
+
+- `rules list`, `rules test`, structured decision audit logs, Prometheus alerts and a Grafana dashboard.
+
+### Changed
+
+- `SIGHUP` also reloads Shield TLS certificates and reopens audit output.
+
+### Upgrade & Compatibility Notes
+
+- Grant the service access to replacement certificates and audit files. Verify the active rule hash after a reload.
+
+## v2.1.0 — 2026-12-26
+
+### Added
+
+- `init`, `doctor` and `learn`, checksum-verified binary installation and multi-architecture container distribution.
+
+### Changed
+
+- Shield normalizes `Accept-Encoding` on supported requests to favor inspectable responses.
+
+## v2.0.0 — 2026-12-26
+
+### Added
+
+- D08 path sweeps, D09 tool-family concurrency, D10 streaming JSON/gzip record budgets, GraphQL checks and reloadable JSON rule packs.
+
+### Upgrade & Compatibility Notes
+
+- Review pagination and export behavior before enforcing. A request already streaming can deliver more records than estimated.
+
+## v1.0.0 — 2026-12-26
+
+### Added
+
+- Inline HTTP/TLS `shield`, gateway `authorize`, scoped restrictions, challenges and opt-in `remediate` adapters.
+
+### Upgrade & Compatibility Notes
+
+- Live commands start in shadow by default. Passive replay plans remain review-only and cannot trigger external actions.
