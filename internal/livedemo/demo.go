@@ -3,6 +3,7 @@
 package livedemo
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -103,6 +104,7 @@ func run(ctx context.Context, addr string, out io.Writer) (err error) {
 			return err
 		}
 		defer ui.Close()
+		ui.HTTP.Handler = withMCPScenario(ui.HTTP.Handler)
 	}
 	origin, err := start(server(d.backend))
 	if err != nil {
@@ -212,6 +214,9 @@ func (d *demo) backend(w http.ResponseWriter, r *http.Request) {
 			panic(http.ErrAbortHandler)
 		}
 		return
+	case path == "/mcp" && r.Method == http.MethodPost:
+		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"content":[]}}`)
+		return
 	case path == "/graphql":
 		var request struct{ Query string }
 		if r.Method != "POST" || json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&request) != nil || request.Query == "" {
@@ -256,6 +261,47 @@ func (d *demo) backend(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	}
 	io.WriteString(w, `{"service":"local-demo"}`)
+}
+
+// The console has a closed set of scenario names. Route the demo-only MCP
+// payload through its existing JSON batch trigger, preserving the operator
+// checks, single-run lock, deadline and mode revision on that same handler.
+// Only this server can set the context key. Other bodies pass through intact.
+type mcpScenarioKey struct{}
+
+// Read only after the console has authenticated the local operator.
+type scenarioBody struct {
+	io.ReadCloser
+	payload *bytes.Reader
+	mcp     bool
+}
+
+func (b *scenarioBody) Read(p []byte) (int, error) {
+	if b.payload == nil {
+		data, err := io.ReadAll(b.ReadCloser)
+		if err != nil {
+			return 0, err
+		}
+		var compact bytes.Buffer
+		if json.Compact(&compact, data) == nil && compact.String() == `{"scenario":"mcp"}` {
+			b.mcp = true
+			data = []byte(`{"scenario":"graphql"}`)
+		}
+		b.payload = bytes.NewReader(data)
+	}
+	return b.payload.Read(p)
+}
+
+func withMCPScenario(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/demo/trigger" {
+			body := &scenarioBody{ReadCloser: http.MaxBytesReader(w, r.Body, 256)}
+			r = r.WithContext(context.WithValue(r.Context(), mcpScenarioKey{}, &body.mcp))
+			r.Body = body
+			r.ContentLength = -1
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (d *demo) webhook(w http.ResponseWriter, r *http.Request) {

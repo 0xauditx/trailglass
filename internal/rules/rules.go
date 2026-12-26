@@ -34,7 +34,23 @@ func (s *Snapshot) Version() string                 { return s.version }
 func (s *Snapshot) Hash() string                    { return s.hash }
 func (s *Snapshot) Profiles() []fingerprint.Profile { return slices.Clone(s.profiles) }
 func (s *Snapshot) Behaviors() Behaviors {
+	b := s.DetectorRules()
+	b.Exemptions = slices.Clone(s.behaviors.Exemptions)
+	for i := range b.Exemptions {
+		x := &b.Exemptions[i]
+		x.Methods = slices.Clone(x.Methods)
+		x.Paths = slices.Clone(x.Paths)
+		x.SourceCIDRs = slices.Clone(x.SourceCIDRs)
+		x.WorkloadClasses = slices.Clone(x.WorkloadClasses)
+		x.Detectors = slices.Clone(x.Detectors)
+	}
+	return b
+}
+
+// DetectorRules omits the edge-only predicates from per-request worker copies.
+func (s *Snapshot) DetectorRules() Behaviors {
 	b := s.behaviors
+	b.Exemptions = nil
 	b.ExfilBudget.SensitiveKeys = slices.Clone(b.ExfilBudget.SensitiveKeys)
 	b.ExfilBudget.RouteOverrides = slices.Clone(b.ExfilBudget.RouteOverrides)
 	return b

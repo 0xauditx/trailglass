@@ -320,10 +320,7 @@ func mcpRequest(t *testing.T, c *Coordinator, session, body string) RequestFacts
 	if err := r.Body.Close(); err != nil || !h.MCPDetected {
 		t.Fatal("MCP request inspection", err)
 	}
-	f.MCPDetected, f.MCPBatchSize, f.MCPTruncated = h.MCPDetected, h.MCPBatchSize, h.MCPTruncated
-	f.MCPToolCalls, f.MCPEnumCalls = h.MCPToolCalls, h.MCPEnumCalls
-	f.MCPToolNames, f.MCPToolCounts = h.MCPToolNames, h.MCPToolCounts
-	f.MCPOverflowBlocked, f.MCPOverflowSensitive = h.MCPOverflowBlocked, h.MCPOverflowSensitive
+	f.SetRequestSignals(h)
 	return f
 }
 

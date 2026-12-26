@@ -6,12 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"path"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
+	"github.com/0xauditx/trailglass/internal/event"
 	"github.com/0xauditx/trailglass/internal/fingerprint"
 )
 
@@ -27,13 +30,21 @@ func (w *Window) UnmarshalText(text []byte) error {
 }
 
 type Behaviors struct {
+	Exemptions     []Exemption    `json:"exemptions,omitempty"`
 	PathSweep      PathSweep      `json:"d08_path_sweep"`
 	MultiToolchain MultiToolchain `json:"d09_multi_toolchain"`
 	ExfilBudget    ExfilBudget    `json:"d10_exfil_budget"`
 	MCPGuard       MCPGuard       `json:"d11_mcp_guard"`
 }
 
+const (
+	defaultChallengeReads = 20
+	defaultBlockReads     = 40
+)
+
 type MCPGuard struct {
+	ChallengeResourceReads  int          `json:"challenge_resource_reads,omitempty"`
+	BlockResourceReads      int          `json:"block_resource_reads,omitempty"`
 	Window                  Window       `json:"window"`
 	MaxBatchSize            int          `json:"max_batch_size"`
 	ChallengeToolCalls      int          `json:"challenge_tool_calls"`
@@ -87,11 +98,12 @@ func (s *Snapshot) MatchMCPTool(name string) (bool, bool) {
 // An omitted D11 section gets defaults. An explicit section must be complete.
 func (g *MCPGuard) UnmarshalJSON(data []byte) error {
 	type guard MCPGuard
-	var v guard
+	v := guard{ChallengeResourceReads: defaultChallengeReads, BlockResourceReads: defaultBlockReads}
 	if err := decode(data, &v); err != nil {
 		return err
 	}
 	if v.Window == 0 || v.MaxBatchSize < 1 || v.MaxBatchSize > 1_000_000 ||
+		!ordered(v.ChallengeResourceReads, v.BlockResourceReads, 1_000_000) ||
 		!ordered(v.ChallengeToolCalls, v.BlockToolCalls, 1_000_000) ||
 		v.ChallengeEnumCalls < 1 || v.ChallengeEnumCalls > 1_000_000 ||
 		v.SensitiveToolBlockCalls < 1 || v.SensitiveToolBlockCalls > 1_000_000 ||
@@ -155,6 +167,7 @@ func (b *Behaviors) validate() error {
 	if b.MCPGuard.Window == 0 {
 		b.MCPGuard = MCPGuard{
 			Window: Window(time.Minute), MaxBatchSize: 10,
+			ChallengeResourceReads: defaultChallengeReads, BlockResourceReads: defaultBlockReads,
 			ChallengeToolCalls: 30, BlockToolCalls: 60, ChallengeEnumCalls: 6,
 			SensitiveTools:          ToolPatterns{[]string{"export", "dump", "shell", "exec", "sql", "delete", "admin", "secret", "token"}},
 			SensitiveToolBlockCalls: 5, BlockedTools: ToolPatterns{[]string{}},
@@ -190,7 +203,108 @@ func (b *Behaviors) validate() error {
 		}
 		routes[r.PathPrefix] = true
 	}
+	return validateExemptions(b.Exemptions)
+}
+
+type Exemption struct {
+	ID              string   `json:"id"`
+	Methods         []string `json:"methods,omitempty"`
+	Paths           []string `json:"paths,omitempty"`
+	SourceCIDRs     []string `json:"source_cidrs,omitempty"`
+	WorkloadClasses []string `json:"workload_classes,omitempty"`
+	Detectors       []string `json:"detectors"`
+	Reason          string   `json:"reason"`
+	ExpiresAt       string   `json:"expires_at,omitempty"`
+
+	prefixes []netip.Prefix
+	expiry   time.Time
+}
+
+func validateExemptions(entries []Exemption) error {
+	if len(entries) > 128 {
+		return errors.New("too many exemptions")
+	}
+	seen := make(map[string]bool)
+	for i := range entries {
+		x := &entries[i]
+		if !event.ValidRef(x.ID) || seen[x.ID] || strings.TrimSpace(x.Reason) == "" || utf8.RuneCountInString(x.Reason) > 256 || len(x.Detectors) == 0 {
+			return fmt.Errorf("invalid or duplicate exemption at index %d", i)
+		}
+		seen[x.ID] = true
+		for j, id := range x.Detectors {
+			switch id {
+			case "D01", "D02", "D04", "D05", "D07", "D08", "D09", "D10", "D11":
+			default:
+				return fmt.Errorf("invalid or protected detector in exemption %s", x.ID)
+			}
+			if slices.Contains(x.Detectors[:j], id) {
+				return fmt.Errorf("duplicate detector in exemption %s", x.ID)
+			}
+		}
+		for _, method := range x.Methods {
+			if method == "" || method[0] < 'A' || method[0] > 'Z' || strings.IndexFunc(method, func(r rune) bool { return !(r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') }) >= 0 {
+				return fmt.Errorf("invalid method in exemption %s", x.ID)
+			}
+		}
+		for _, p := range x.Paths {
+			base := strings.TrimSuffix(p, "/*")
+			if !validPath(p) || strings.Contains(base, "*") || base == "" {
+				return fmt.Errorf("invalid path in exemption %s", x.ID)
+			}
+		}
+		for _, w := range x.WorkloadClasses {
+			if !event.ValidRef(w) {
+				return fmt.Errorf("invalid workload class in exemption %s", x.ID)
+			}
+		}
+		scoped := len(x.Methods)+len(x.Paths)+len(x.WorkloadClasses) > 0
+		for _, raw := range x.SourceCIDRs {
+			prefix, err := netip.ParsePrefix(raw)
+			if err != nil {
+				return fmt.Errorf("invalid source CIDR in exemption %s", x.ID)
+			}
+			if prefix.Bits() == 0 && !scoped {
+				return fmt.Errorf("unrestricted source in exemption %s", x.ID)
+			}
+			x.prefixes = append(x.prefixes, prefix)
+		}
+		if !scoped && len(x.prefixes) == 0 {
+			return fmt.Errorf("missing scope in exemption %s", x.ID)
+		}
+		if x.ExpiresAt != "" {
+			expiry, err := time.Parse(time.RFC3339, x.ExpiresAt)
+			if err != nil {
+				return fmt.Errorf("invalid expiry in exemption %s", x.ID)
+			}
+			x.expiry = expiry
+		}
+	}
 	return nil
+}
+
+// MatchExemption applies the first matching rule in pack order. Only the
+// opaque ID and a caller-owned detector list leave the ingress matcher.
+func (s *Snapshot) MatchExemption(ip netip.Addr, method, requestPath, workload string, now time.Time) (string, []string) {
+	var checkedPath, cleanPath bool
+	for i := range s.behaviors.Exemptions {
+		x := &s.behaviors.Exemptions[i]
+		if x.ExpiresAt != "" && !now.Before(x.expiry) ||
+			len(x.Methods) > 0 && !slices.Contains(x.Methods, method) ||
+			len(x.WorkloadClasses) > 0 && !slices.Contains(x.WorkloadClasses, workload) ||
+			len(x.prefixes) > 0 && !slices.ContainsFunc(x.prefixes, func(p netip.Prefix) bool { return p.Contains(ip) }) {
+			continue
+		}
+		if len(x.Paths) > 0 && !checkedPath {
+			cleanPath, checkedPath = validPath(requestPath), true
+		}
+		if len(x.Paths) > 0 && (!cleanPath || !slices.ContainsFunc(x.Paths, func(p string) bool {
+			return p == requestPath || strings.HasSuffix(p, "/*") && strings.HasPrefix(requestPath, strings.TrimSuffix(p, "*"))
+		})) {
+			continue
+		}
+		return x.ID, slices.Clone(x.Detectors)
+	}
+	return "", nil
 }
 
 func validPath(s string) bool {

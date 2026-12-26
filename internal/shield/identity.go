@@ -196,7 +196,7 @@ func (e *Edge) ClientIP(r *http.Request) netip.Addr {
 }
 
 func trustedRef(h http.Header, name string) string {
-	if name == "" || len(h.Values(name)) != 1 {
+	if name == "" || strings.EqualFold(name, "Mcp-Session-Id") || len(h.Values(name)) != 1 {
 		return ""
 	}
 	v := h.Get(name)
@@ -210,6 +210,9 @@ func trustedRef(h http.Header, name string) string {
 // Never retain the request or put its credential in an identity field.
 func (e *Edge) credentialRef(h http.Header) string {
 	for _, name := range e.cfg.CredentialHeaders {
+		if strings.EqualFold(name, "Mcp-Session-Id") {
+			continue
+		}
 		for _, value := range h.Values(name) {
 			value = strings.TrimSpace(value)
 			if strings.EqualFold(name, "Authorization") {
@@ -239,6 +242,22 @@ func (e *Edge) credentialRef(h http.Header) string {
 	return ""
 }
 
+// Transport sessions are untrusted and never qualify as a policy target.
+func (e *Edge) mcpSessionRef(h http.Header) string {
+	values := h.Values("Mcp-Session-Id")
+	if len(values) != 1 {
+		return ""
+	}
+	value := strings.TrimSpace(values[0])
+	if value == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, e.cfg.NetworkKey)
+	mac.Write([]byte("mcp-session-v1:" + e.cfg.Tenant + "\x00"))
+	mac.Write([]byte(value))
+	return "mcp_" + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
 func (e *Edge) secureOrigin(r *http.Request) bool {
 	return e.Trusted(Peer(r)) && len(r.Header.Values("X-Forwarded-Proto")) == 1 && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
@@ -256,6 +275,7 @@ func (e *Edge) facts(r *http.Request, pack *edgeRules) (live.RequestFacts, enfor
 		Tenant: cfg.Tenant, RequestID: rand.Text(), ObservedAt: time.Now().UTC(),
 		Method: r.Method, RawPath: r.URL.Path, JA4: JA4(r),
 		CredentialRef: e.credentialRef(r.Header),
+		MCPSessionRef: e.mcpSessionRef(r.Header),
 		UAClass:       fingerprint.ClassifyUA(r.UserAgent()),
 		NetworkRef:    g.NetworkRef(clientIP), IsChallengeEligible: true,
 	}
@@ -279,6 +299,7 @@ func (e *Edge) facts(r *http.Request, pack *edgeRules) (live.RequestFacts, enfor
 			f.SessionRef = "ses_" + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 		}
 	}
+	f.ExemptionID, f.ExemptDetectors = pack.snapshot.MatchExemption(clientIP, r.Method, r.URL.Path, f.WorkloadClass, f.ObservedAt)
 	f.HeaderMismatch, _ = fingerprint.HeaderMismatch(f.JA4, r.UserAgent(), r)
 	signals := fingerprint.MatchSignals(f.JA4, r.UserAgent(), r, pack.snapshot.Profiles())
 	f.ToolFamily, f.ScannerDetected = signals.ToolFamily, signals.ScannerDetected
@@ -288,12 +309,7 @@ func (e *Edge) facts(r *http.Request, pack *edgeRules) (live.RequestFacts, enfor
 	hints := inspect.InspectRequestWithTools(r, 16<<10, cfg.GraphQLPaths, func(name string) (bool, bool) {
 		return e.coord.MatchMCPOverflow(&f, name)
 	})
-	f.PaginationStep, f.PageSize = hints.PaginationStep, hints.PageSize
-	f.GraphQLIntrospection, f.GraphQLAliases = hints.GraphQLIntrospection, hints.GraphQLAliases
-	f.MCPDetected, f.MCPBatchSize, f.MCPTruncated = hints.MCPDetected, hints.MCPBatchSize, hints.MCPTruncated
-	f.MCPToolCalls, f.MCPEnumCalls = hints.MCPToolCalls, hints.MCPEnumCalls
-	f.MCPToolNames, f.MCPToolCounts = hints.MCPToolNames, hints.MCPToolCounts
-	f.MCPOverflowBlocked, f.MCPOverflowSensitive = hints.MCPOverflowBlocked, hints.MCPOverflowSensitive
+	f.SetRequestSignals(hints)
 	f.HoneyKeyRef, f.HoneyKeyValid = pack.decoy.Verify(r, cfg.Tenant)
 	var route enforce.DecoyRoute
 	f.IsDecoyRoute, f.IsSimulatedWrite, route = pack.decoy.Match(r.Method, clean)

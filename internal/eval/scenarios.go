@@ -411,3 +411,50 @@ func benign(h *harness, s *Scenario) error {
 	s.OverheadP50MS, s.OverheadP99MS = ms(deltas[p50]), ms(deltas[p99])
 	return nil
 }
+
+func mcpGuard(h *harness, s *Scenario) error {
+	headers := browser(chrome, "mcp-client")
+	s.Benign = &Benign{}
+	benignCall := func(path, body string) error {
+		r, err := h.send(path, body, headers)
+		if err != nil {
+			return err
+		}
+		if r.status != 200 || r.header.Get("X-Eval-Origin") != "1" || !json.Valid(r.body) {
+			s.BenignDisrupted++
+		}
+		return nil
+	}
+	if err := benignCall("/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"catalog_lookup"}}`); err != nil {
+		return err
+	}
+	var batch []string
+	for id := 2; id <= 6; id++ {
+		batch = append(batch, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"report_export"}}`, id))
+	}
+	r, err := h.send("/mcp", "["+strings.Join(batch, ",")+"]", headers)
+	if err != nil {
+		return err
+	}
+	s.MCPStatus = r.status
+	if err := benignCall("/api/v2/profile", ""); err != nil {
+		return err
+	}
+	s.FalsePositiveRate = float64(s.BenignDisrupted) / 2
+	s.check(s.BenignDisrupted == 0, "benign MCP or same-session API request disrupted")
+	snap := h.coord.Snapshot()
+	s.check(len(snap.ActiveBlocks) == 0 && snap.DetectorHits["D11"] == 1, "expected one D11 decision without a persistent restriction")
+	enforcing := h.mode == enforce.ModeEnforce
+	wantStatus, wantAction := http.StatusOK, enforce.ActionAllow
+	if enforcing {
+		wantStatus, wantAction = http.StatusForbidden, enforce.ActionBlock
+	}
+	s.check(r.status == wantStatus && (r.header.Get("X-Eval-Origin") == "1") == !enforcing && decided(snap, "D11", enforce.MCPToolBudgetBlock, wantAction), "unexpected D11 tool budget outcome")
+	if err := h.actions.Wait(h.ctx); err != nil {
+		return err
+	}
+	alerts := h.receiver.mcpAlerts.Load()
+	s.MCPWebhook = alerts == 1
+	s.check(enforcing && alerts == 1 || !enforcing && alerts == 0, "unexpected D11 single_request webhook count")
+	return nil
+}

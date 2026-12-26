@@ -190,7 +190,11 @@ func (w *worker) track(tenant, scopeKey, template, id, denial string, now time.T
 }
 
 func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, used int64, now time.Time) {
-	client := RequestFacts{JA4: r.ja4, Tenant: r.Tenant, SessionRef: r.SessionRef, CredentialRef: r.CredentialRef, NetworkRef: r.NetworkRef, fingerprint: r.FingerprintRef}
+	client := RequestFacts{
+		ExemptionID: r.ExemptionID, ExemptDetectors: r.ExemptDetectors,
+		Tenant: r.Tenant, SessionRef: r.SessionRef, CredentialRef: r.CredentialRef,
+		JA4: r.ja4, NetworkRef: r.NetworkRef, fingerprint: r.FingerprintRef,
+	}
 	if r.TrustedViolation && event.ValidRef(r.PolicyViolationRef) {
 		v := baseEvent(r.Tenant, client.engineRef(), r.RequestID, event.Violation, now)
 		v.PolicyRef = r.PolicyViolationRef
@@ -199,8 +203,13 @@ func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, used int64, now 
 	if r.Status == 0 {
 		return
 	}
-	if r.RouteGroup != "" {
-		v := baseEvent(r.Tenant, client.engineRef(), r.RequestID, event.Request, now)
+	// D01 consumes request history. Preserve independently configured D03 tripwires.
+	kind := event.Request
+	if client.exempts("D01") {
+		kind = event.Tripwire
+	}
+	if r.RouteGroup != "" && (kind == event.Request || slices.Contains(w.c.opt.Engine.D03.Routes, r.RouteGroup)) {
+		v := baseEvent(r.Tenant, client.engineRef(), r.RequestID, kind, now)
 		v.TrustLevel = "observed"
 		v.Method, v.Status, v.RouteGroup, v.WorkloadClass, v.NetworkRef, v.ActorRef = r.Method, r.Status, r.RouteGroup, r.WorkloadClass, r.NetworkRef, r.ActorRef
 		if v.Method == "" {
@@ -214,16 +223,19 @@ func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, used int64, now 
 	if w.c.exempt(client) {
 		return
 	}
-	cfg := pack.Behaviors()
+	cfg := pack.DetectorRules()
 	w.profile.observe(r, client.ScopeKey(), now, time.Duration(cfg.ExfilBudget.Window), w.c.seed)
-	if w.pathSweep(client, r.PathHash, r.Status, now, cfg.PathSweep) == enforce.PathSweepBlock {
+	if !client.exempts("D08") && w.pathSweep(client, r.PathHash, r.Status, now, cfg.PathSweep) == enforce.PathSweepBlock {
 		w.responseBlock(client, enforce.PathSweepBlock)
 	}
-	if r.RecordCount > 0 || used > 0 {
+	if !client.exempts("D10") && (r.RecordCount > 0 || used > 0) {
 		client.RouteTemplate = r.RouteTemplate
 		if w.exfil(client, r.RecordCount, used, now, cfg.ExfilBudget) == enforce.ExfilBlock {
 			w.responseBlock(client, enforce.ExfilBlock)
 		}
+	}
+	if client.exempts("D05") {
+		return
 	}
 	denial := ""
 	if r.Status == 401 || r.Status == 403 {
@@ -241,7 +253,7 @@ func (w *worker) decide(r RequestFacts, now time.Time) Decision {
 	if r.HoneyKeyValid {
 		w.marker(r, r.HoneyKeyRef, false, now)
 	}
-	if r.MarkerValid {
+	if r.MarkerValid && !r.exempts("D02") {
 		w.marker(r, r.MarkerRef, false, now)
 	}
 	d := c.base(r)
@@ -259,13 +271,16 @@ func (w *worker) decide(r RequestFacts, now time.Time) Decision {
 	} else {
 		reason := ""
 		sig, ok := w.signals.Get(state.Key{Tenant: r.Tenant, ID: r.ScopeKey()})
-		if ok {
+		if ok && (sig.reason != enforce.Progression || !r.exempts("D01")) {
 			reason = sig.reason
 			d.EvidenceRefs = []string{sig.ref}
 			d.ExpiresAt = sig.until
 		}
 		if reason != enforce.Violation && r.WorkloadClass != "authorized_batch" && !c.exempt(r) {
-			s := w.track(r.Tenant, r.ScopeKey(), r.RouteTemplate, r.ObjectID, "", now)
+			var s *sweep
+			if !r.exempts("D05") {
+				s = w.track(r.Tenant, r.ScopeKey(), r.RouteTemplate, r.ObjectID, "", now)
+			}
 			if s != nil {
 				limit := c.opt.SweepThreshold
 				switch {
@@ -277,10 +292,10 @@ func (w *worker) decide(r RequestFacts, now time.Time) Decision {
 			}
 			reason = w.behavior(r, now, reason)
 		}
-		if reason == "" && r.HeaderMismatch {
+		if reason == "" && r.HeaderMismatch && !r.exempts("D07") {
 			reason = enforce.Mismatch
 		}
-		if reason == "" && r.MarkerValid {
+		if reason == "" && r.MarkerValid && !r.exempts("D02") {
 			reason = "marker_observed"
 			d.EvidenceRefs = []string{r.MarkerRef}
 		}
@@ -290,7 +305,7 @@ func (w *worker) decide(r RequestFacts, now time.Time) Decision {
 		d.IssuedMarkerRef = r.IssuedMarkerRef
 		w.marker(r, r.IssuedMarkerRef, true, now)
 	}
-	if r.HeaderMismatch && d.DetectorID != "D07" {
+	if r.HeaderMismatch && !r.exempts("D07") && d.DetectorID != "D07" {
 		d.ReasonCodes = append(d.ReasonCodes, enforce.Mismatch)
 	}
 	return d

@@ -87,7 +87,7 @@ type routeWindow struct {
 	records volume
 }
 type mcpWindow struct {
-	toolCalls, sensitiveCalls, enumCalls volume
+	toolCalls, sensitiveCalls, enumCalls, resourceReads volume
 }
 
 func (w *worker) initWindows(limit int, share float64) {
@@ -97,10 +97,14 @@ func (w *worker) initWindows(limit int, share float64) {
 	w.c.mcp[w] = state.NewCache(limit, share, func(state.Key, *mcpWindow, state.Removal) {})
 }
 
-func (w *worker) mcpGuard(r RequestFacts, now time.Time, g rules.MCPGuard) string {
-	if !r.MCPDetected {
-		return ""
-	}
+// MCPUsage represents a single RPC envelope or its sliding-window totals.
+type MCPUsage struct {
+	BatchSize                                           int
+	BlockedTool                                         bool
+	ToolCalls, SensitiveCalls, EnumCalls, ResourceReads int64
+}
+
+func (r RequestFacts) MCPUsage(g rules.MCPGuard) MCPUsage {
 	blocked, sensitive := r.MCPOverflowBlocked, r.MCPOverflowSensitive
 	for i, name := range r.MCPToolNames {
 		deny, match := g.MatchTool(name)
@@ -113,9 +117,46 @@ func (w *worker) mcpGuard(r RequestFacts, now time.Time, g rules.MCPGuard) strin
 			sensitive += n
 		}
 	}
-	calls, risky, enums := int64(r.MCPToolCalls), int64(sensitive), int64(r.MCPEnumCalls)
-	k := state.Key{Tenant: r.Tenant, ID: r.ScopeKey()}
-	if k.ID != "" && (calls > 0 || enums > 0) {
+	return MCPUsage{
+		BatchSize: r.MCPBatchSize, BlockedTool: blocked, ToolCalls: int64(r.MCPToolCalls),
+		SensitiveCalls: int64(sensitive), EnumCalls: int64(r.MCPEnumCalls), ResourceReads: int64(r.MCPResourceReads),
+	}
+}
+
+func (u MCPUsage) Reason(g rules.MCPGuard) string {
+	switch {
+	case u.BatchSize > 2*g.MaxBatchSize:
+		return enforce.MCPBatchBlock
+	case u.BlockedTool || u.ToolCalls >= int64(g.BlockToolCalls) ||
+		u.SensitiveCalls >= int64(g.SensitiveToolBlockCalls) || u.ResourceReads >= int64(g.BlockResourceReads):
+		return enforce.MCPToolBudgetBlock
+	case u.BatchSize > g.MaxBatchSize || u.ToolCalls >= int64(g.ChallengeToolCalls) ||
+		u.EnumCalls >= int64(g.ChallengeEnumCalls) || u.ResourceReads >= int64(g.ChallengeResourceReads):
+		return enforce.MCPAbuseChallenge
+	}
+	return ""
+}
+
+func (w *worker) mcpGuard(r RequestFacts, now time.Time, g rules.MCPGuard) string {
+	if !r.MCPDetected {
+		return ""
+	}
+	usage := r.MCPUsage(g)
+	if usage.ToolCalls == 0 && usage.EnumCalls == 0 && usage.ResourceReads == 0 {
+		return usage.Reason(g)
+	}
+	// Keep the original fingerprint budget even if the transport ID changes.
+	// Meter the same increments independently, never summing the two windows.
+	keys := [2]string{r.ScopeKey()}
+	if r.SessionRef == "" && r.CredentialRef == "" && r.MCPSessionRef != "" {
+		keys[1] = "mcp." + r.MCPSessionRef
+	}
+	sensitive := int(usage.SensitiveCalls)
+	for _, id := range keys {
+		if id == "" {
+			continue
+		}
+		k := state.Key{Tenant: r.Tenant, ID: id}
 		cache := w.c.mcp[w]
 		v, ok := cache.Get(k)
 		if !ok {
@@ -123,20 +164,13 @@ func (w *worker) mcpGuard(r RequestFacts, now time.Time, g rules.MCPGuard) strin
 		}
 		window := time.Duration(g.Window)
 		cut := now.Add(-window)
-		calls = v.toolCalls.count(r.MCPToolCalls, g.BlockToolCalls, now, cut)
-		risky = v.sensitiveCalls.count(sensitive, g.SensitiveToolBlockCalls, now, cut)
-		enums = v.enumCalls.count(r.MCPEnumCalls, g.ChallengeEnumCalls, now, cut)
+		usage.ToolCalls = max(usage.ToolCalls, v.toolCalls.count(r.MCPToolCalls, g.BlockToolCalls, now, cut))
+		usage.SensitiveCalls = max(usage.SensitiveCalls, v.sensitiveCalls.count(sensitive, g.SensitiveToolBlockCalls, now, cut))
+		usage.EnumCalls = max(usage.EnumCalls, v.enumCalls.count(r.MCPEnumCalls, g.ChallengeEnumCalls, now, cut))
+		usage.ResourceReads = max(usage.ResourceReads, v.resourceReads.count(r.MCPResourceReads, g.BlockResourceReads, now, cut))
 		cache.Put(k, v, now.Add(window))
 	}
-	switch {
-	case r.MCPBatchSize > 2*g.MaxBatchSize:
-		return enforce.MCPBatchBlock
-	case blocked || calls >= int64(g.BlockToolCalls) || risky >= int64(g.SensitiveToolBlockCalls):
-		return enforce.MCPToolBudgetBlock
-	case r.MCPBatchSize > g.MaxBatchSize || calls >= int64(g.ChallengeToolCalls) || enums >= int64(g.ChallengeEnumCalls):
-		return enforce.MCPAbuseChallenge
-	}
-	return ""
+	return usage.Reason(g)
 }
 
 func (w *worker) pathSweep(r RequestFacts, hash uint64, status int, now time.Time, p rules.PathSweep) string {
@@ -218,11 +252,21 @@ func limitsFor(route string, e rules.ExfilBudget) rules.Limits {
 	return limits
 }
 
-func (w *worker) exfil(r RequestFacts, records int, used int64, now time.Time, e rules.ExfilBudget) string {
+func (r RequestFacts) GraphQLReason(e rules.ExfilBudget) string {
 	if r.GraphQLIntrospection && e.GraphQLBlockIntrospection || r.GraphQLAliases > 2*e.GraphQLMaxAliases {
 		return enforce.GraphQLBlock
 	}
-	graphql := r.GraphQLIntrospection || r.GraphQLAliases > e.GraphQLMaxAliases
+	if r.GraphQLIntrospection || r.GraphQLAliases > e.GraphQLMaxAliases {
+		return enforce.GraphQLAbuse
+	}
+	return ""
+}
+
+func (w *worker) exfil(r RequestFacts, records int, used int64, now time.Time, e rules.ExfilBudget) string {
+	graphql := r.GraphQLReason(e)
+	if graphql == enforce.GraphQLBlock {
+		return graphql
+	}
 	if r.ScopeKey() != "" && r.RouteTemplate != "" {
 		k := state.Key{Tenant: r.Tenant, ID: evidence.ID(r.ScopeKey(), r.RouteTemplate)}
 		v, ok := w.routes.Get(k)
@@ -239,23 +283,27 @@ func (w *worker) exfil(r RequestFacts, records int, used int64, now time.Time, e
 			switch {
 			case pages >= l.BlockPages || max(total, used) >= int64(l.BlockRecords):
 				return enforce.ExfilBlock
-			case !graphql && (pages >= l.ChallengePages || max(total, used) >= int64(l.ChallengeRecords)):
+			case graphql == "" && (pages >= l.ChallengePages || max(total, used) >= int64(l.ChallengeRecords)):
 				return enforce.ExfilChallenge
 			}
 		}
 	}
-	if graphql {
-		return enforce.GraphQLAbuse
-	}
-	return ""
+	return graphql
 }
 
 func (w *worker) behavior(r RequestFacts, now time.Time, prior string) string {
-	b := r.pack.Behaviors()
-	paths := w.pathSweep(r, r.PathHash, 0, now, b.PathSweep)
-	tools := w.tools(r, now, b.MultiToolchain)
-	api := w.exfil(r, 0, 0, now, b.ExfilBudget)
-	mcp := w.mcpGuard(r, now, b.MCPGuard)
+	b := r.pack.DetectorRules()
+	var paths, api, mcp string
+	if !r.exempts("D08") {
+		paths = w.pathSweep(r, r.PathHash, 0, now, b.PathSweep)
+	}
+	tools := !r.exempts("D09") && w.tools(r, now, b.MultiToolchain)
+	if !r.exempts("D10") {
+		api = w.exfil(r, 0, 0, now, b.ExfilBudget)
+	}
+	if !r.exempts("D11") {
+		mcp = w.mcpGuard(r, now, b.MCPGuard)
+	}
 	switch {
 	case prior == enforce.DeniedSweep:
 		return prior
@@ -283,7 +331,7 @@ func (c *Coordinator) reserve(parent context.Context, r RequestFacts, d *Decisio
 	if r.ScopeKey() == "" || r.RouteTemplate == "" || (r.Method != "GET" && r.Method != "POST") {
 		return
 	}
-	e := r.pack.Behaviors().ExfilBudget
+	e := r.pack.DetectorRules().ExfilBudget
 	api := strings.HasPrefix(r.RouteGroup, "api_") || strings.HasPrefix(r.RouteTemplate, "/api/") || strings.Contains(strings.ToLower(r.RouteTemplate), "graphql") || r.PaginationStep != "" || r.GraphQLRoute
 	if !api {
 		for _, o := range e.RouteOverrides {

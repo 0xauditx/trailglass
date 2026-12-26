@@ -60,7 +60,7 @@ func (a *decisionAudit) Add(d Decision) {
 
 type Coordinator struct {
 	responses, recordsInspected, sensitiveHits atomic.Uint64
-	settlementErrors                           atomic.Uint64
+	settlementErrors, exemptionHits            atomic.Uint64
 	ledger                                     store.BudgetLedger
 	skipped                                    [len(skipReasons)]atomic.Uint64
 	duration                                   [len(durationBounds) + 1]atomic.Uint64
@@ -307,6 +307,7 @@ func (c *Coordinator) Observe(r ResponseFacts) {
 // ObserveWithRules completes admission accounting before the non-blocking
 // handoff. A full shard can discard profiling, never the settlement.
 func (c *Coordinator) ObserveWithRules(r ResponseFacts, pack *rules.Snapshot) {
+	r.ExemptDetectors = slices.Clone(r.ExemptDetectors)
 	used := c.settleBudget(r)
 	// Inspection has completed even if the observation queue is saturated.
 	if r.Status != 0 {
@@ -382,6 +383,11 @@ func (c *Coordinator) active(r RequestFacts) (enforce.Block, bool) {
 		}
 	}
 	return enforce.Block{}, false
+}
+
+// Declarative exemptions never participate in active restriction lookup.
+func (r RequestFacts) exempts(detector string) bool {
+	return detector != "D03" && detector != "D06" && slices.Contains(r.ExemptDetectors, detector)
 }
 
 func (c *Coordinator) exempt(r RequestFacts) bool {
@@ -478,9 +484,12 @@ func (c *Coordinator) Decide(ctx context.Context, r RequestFacts) Decision {
 	if r.pack == nil {
 		r.pack = c.Rules()
 	}
+	if r.ExemptionID != "" && len(r.ExemptDetectors) > 0 {
+		c.exemptionHits.Add(1)
+	}
 	d := c.dispatch(ctx, r)
 	var lease store.BudgetLease
-	if c.opt.Budgets != nil && d.Action == enforce.ActionAllow && !d.Degraded && r.WorkloadClass != "authorized_batch" && !c.exempt(r) {
+	if c.opt.Budgets != nil && !r.exempts("D10") && d.Action == enforce.ActionAllow && !d.Degraded && r.WorkloadClass != "authorized_batch" && !c.exempt(r) {
 		c.reserve(context.WithValue(ctx, admissionKey{}, &lease), r, &d)
 		if lease.ID != "" && d.ReservedCost == 0 {
 			// A shared-usage warning challenged this request after admission.
@@ -523,6 +532,7 @@ func (c *Coordinator) dispatch(ctx context.Context, r RequestFacts) Decision {
 	}
 	r.RawPath = ""
 	// A shard may finish after the caller's deadline.
+	r.ExemptDetectors = slices.Clone(r.ExemptDetectors)
 	r.MCPToolNames = slices.Clone(r.MCPToolNames)
 	r.MCPToolCounts = slices.Clone(r.MCPToolCounts)
 	if ctx.Err() != nil || !event.ValidRef(r.Tenant) {
@@ -579,6 +589,7 @@ func (c *Coordinator) Snapshot() LiveSnapshot {
 	for i, reason := range skipReasons {
 		s.D10ResponsesSkipped[reason] = c.skipped[i].Load()
 	}
+	s.Counters["exemption_hits"] = c.exemptionHits.Load()
 	s.Counters["d10_settlement_errors"] = c.settlementErrors.Load()
 	s.Counters["d10_responses"] = c.responses.Load()
 	s.Counters["d10_sensitive_key_hits"] = c.sensitiveHits.Load()

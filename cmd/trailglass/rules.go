@@ -2,15 +2,18 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path"
 	"strings"
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/fingerprint"
+	"github.com/0xauditx/trailglass/internal/inspect"
 	"github.com/0xauditx/trailglass/internal/live"
 	"github.com/0xauditx/trailglass/internal/rules"
 	"github.com/0xauditx/trailglass/internal/store"
@@ -19,6 +22,7 @@ import (
 type ruleInput struct {
 	method, path, ua, ja4 string
 	headers               http.Header
+	body, bodyFile        *string
 	writes                bool
 }
 
@@ -54,6 +58,8 @@ func rulesCommand(args []string, out io.Writer) error {
 		f.StringVar(&in.path, "path", "/api/v1/internal/tokens", "request path")
 		f.StringVar(&in.ua, "ua", "", "User-Agent")
 		f.StringVar(&in.ja4, "ja4", "unknown", "JA4 fingerprint")
+		f.Func("body", "inline POST body (max 64 KiB)", func(v string) error { in.body = &v; return nil })
+		f.Func("body-file", "POST body file (max 64 KiB, no stdin)", func(v string) error { in.bodyFile = &v; return nil })
 		f.Func("header", "request header (Key: Value), repeatable", in.addHeader)
 		f.BoolVar(&in.writes, "enable-simulated-writes", false, "include simulated write decoys")
 	}
@@ -67,7 +73,38 @@ func rulesCommand(args []string, out io.Writer) error {
 	if args[0] == "list" {
 		return listRules(out, pack, *asJSON)
 	}
+	if in.bodyFile != nil {
+		if in.body != nil || *in.bodyFile == "-" {
+			return invalid
+		}
+		body, err := readRuleBody(*in.bodyFile)
+		if err != nil {
+			return err
+		}
+		in.body = &body
+	}
+	if in.body != nil && (in.method != http.MethodPost || len(*in.body) > maxRuleBody) {
+		return invalid
+	}
 	return testRules(out, pack, in, *asJSON)
+}
+
+const maxRuleBody = 64 << 10
+
+func readRuleBody(name string) (string, error) {
+	info, err := os.Stat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxRuleBody {
+		return "", fmt.Errorf("%w: expected a regular body file up to 64 KiB", invalid)
+	}
+	file, err := os.Open(name)
+	if err != nil {
+		return "", fmt.Errorf("%w: cannot open body file", invalid)
+	}
+	data, readErr := io.ReadAll(io.LimitReader(file, maxRuleBody+1))
+	if errors.Join(readErr, file.Close()) != nil || len(data) > maxRuleBody {
+		return "", fmt.Errorf("%w: cannot read body file within 64 KiB", invalid)
+	}
+	return string(data), nil
 }
 
 func listRules(out io.Writer, pack *rules.Snapshot, asJSON bool) error {
@@ -120,8 +157,8 @@ func listRules(out io.Writer, pack *rules.Snapshot, asJSON bool) error {
 	for _, override := range e.RouteOverrides {
 		fmt.Fprintf(&buf, "      %s  %s\n", override.PathPrefix, formatLimits(override.Limits))
 	}
-	fmt.Fprintf(&buf, "  D11 MCP guard  %s  max_batch_size=%d  batch_block_above=%d  challenge_tool_calls=%d  block_tool_calls=%d  challenge_enum_calls=%d  sensitive_tool_block_calls=%d\n",
-		time.Duration(g.Window), g.MaxBatchSize, 2*g.MaxBatchSize, g.ChallengeToolCalls, g.BlockToolCalls, g.ChallengeEnumCalls, g.SensitiveToolBlockCalls)
+	fmt.Fprintf(&buf, "  D11 MCP guard  %s  max_batch_size=%d  batch_block_above=%d  challenge_tool_calls=%d  block_tool_calls=%d  challenge_enum_calls=%d  challenge_resource_reads=%d  block_resource_reads=%d  sensitive_tool_block_calls=%d\n",
+		time.Duration(g.Window), g.MaxBatchSize, 2*g.MaxBatchSize, g.ChallengeToolCalls, g.BlockToolCalls, g.ChallengeEnumCalls, g.ChallengeResourceReads, g.BlockResourceReads, g.SensitiveToolBlockCalls)
 	fmt.Fprintln(&buf, "\nDecoy routes")
 	for _, d := range decoys {
 		fmt.Fprintf(&buf, "  %-9s %-30s %d  %s  simulated_write=%t\n", strings.Join(d.Methods, ","), d.Path, d.StatusCode, d.TemplateKind, d.SimulatedWrite)
@@ -138,7 +175,11 @@ func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) e
 	if in.method == "" || !strings.HasPrefix(in.path, "/") || strings.ContainsAny(in.path, "# ") || in.ja4 != "unknown" && !fingerprint.ParseJA4(in.ja4).Valid {
 		return invalid
 	}
-	req, err := http.NewRequest(in.method, in.path, nil)
+	var body io.Reader
+	if in.body != nil {
+		body = strings.NewReader(*in.body)
+	}
+	req, err := http.NewRequest(in.method, in.path, body)
 	if err != nil {
 		return invalid
 	}
@@ -157,18 +198,51 @@ func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) e
 		return invalid
 	}
 	matched, write, route := decoy.Match(req.Method, path.Clean(req.URL.Path))
-	limits := live.EffectiveLimits(req.URL.Path, pack.Behaviors().ExfilBudget)
+	b := pack.DetectorRules()
+	limits := live.EffectiveLimits(req.URL.Path, b.ExfilBudget)
+	var facts live.RequestFacts
+	var usage live.MCPUsage
+	var graphqlReason, mcpReason string
+	var graphqlAction, mcpAction enforce.Action
+	if in.body != nil {
+		// Mirror the live inspection limit, even for larger CLI inputs.
+		facts.SetRequestSignals(inspect.InspectRequestWithTools(req, 16<<10, nil, pack.MatchMCPTool))
+		if err := req.Body.Close(); err != nil {
+			return err
+		}
+		usage = facts.MCPUsage(b.MCPGuard)
+		graphqlReason = facts.GraphQLReason(b.ExfilBudget)
+		mcpReason = usage.Reason(b.MCPGuard)
+		graphqlAction, _ = enforce.Resolve(enforce.ModeEnforce, graphqlReason, true, false)
+		mcpAction, _ = enforce.Resolve(enforce.ModeEnforce, mcpReason, true, false)
+	}
 	if asJSON {
-		return json.NewEncoder(out).Encode(map[string]any{
+		report := map[string]any{
 			"version": pack.Version(), "sha256": pack.Hash(),
 			"matched_profiles": append([]string{}, signals.MatchedProfileIDs...), "tool_family": signals.ToolFamily,
 			"scanner_detected": signals.ScannerDetected, "ja4_c": signals.JA4C, "stack_mismatch": signals.StackMismatch,
 			"proxy_mitm_suspected": signals.ProxyMITMSuspected, "header_mismatch": mismatch,
 			"reasons": append(append([]string{}, signals.Reasons...), reasons...),
 			"decoy":   matched, "decoy_template": route.TemplateKind, "simulated_write": write, "d10_limits": limits,
-		})
+		}
+		if in.body != nil {
+			report["d10_graphql"] = map[string]any{
+				"aliases": facts.GraphQLAliases, "introspection": facts.GraphQLIntrospection, "action": graphqlAction, "reason": graphqlReason,
+			}
+			report["d11_mcp"] = map[string]any{
+				"detected": facts.MCPDetected, "batch_size": usage.BatchSize, "tool_calls": usage.ToolCalls, "resource_reads": usage.ResourceReads,
+				"enum_calls": usage.EnumCalls, "sensitive_tool_calls": usage.SensitiveCalls, "blocked_tool": usage.BlockedTool,
+				"truncated": facts.MCPTruncated, "action": mcpAction, "reason": mcpReason,
+			}
+		}
+		return json.NewEncoder(out).Encode(report)
 	}
 	_, err = fmt.Fprintf(out, "Matched profiles %v\nTool family %s  scanner=%t\nJA4_c=%s  contradiction=%t  proxy_mitm_suspected=%t\nHeader mismatch=%t  reasons=%v\nDecoy=%t  simulated_write=%t  template=%s\nD10  %s\n",
 		signals.MatchedProfileIDs, signals.ToolFamily, signals.ScannerDetected, signals.JA4C, signals.StackMismatch, signals.ProxyMITMSuspected, mismatch, append(signals.Reasons, reasons...), matched, write, route.TemplateKind, formatLimits(limits))
+	if err != nil || in.body == nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "Single request (enforce, empty windows)\nD10 GraphQL  aliases=%d  introspection=%t  action=%s  reason=%s\nD11 MCP  detected=%t  batch_size=%d  tool_calls=%d  resource_reads=%d  enum_calls=%d  sensitive_tool_calls=%d  blocked_tool=%t  truncated=%t  action=%s  reason=%s\n",
+		facts.GraphQLAliases, facts.GraphQLIntrospection, graphqlAction, graphqlReason, facts.MCPDetected, usage.BatchSize, usage.ToolCalls, usage.ResourceReads, usage.EnumCalls, usage.SensitiveCalls, usage.BlockedTool, facts.MCPTruncated, mcpAction, mcpReason)
 	return err
 }

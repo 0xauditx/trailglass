@@ -16,7 +16,7 @@ func TestRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(report.Scenarios) != 6 {
+	if len(report.Scenarios) != 7 {
 		t.Fatalf("got %d scenarios", len(report.Scenarios))
 	}
 	for _, s := range report.Scenarios {
@@ -76,7 +76,7 @@ func TestRunCompare(t *testing.T) {
 		t.Fatal("enforce gate failed", report.Enforce.Scenarios)
 	}
 	for mode, r := range map[string]Report{"shadow": report.Shadow, "challenge": report.Challenge, "enforce": report.Enforce} {
-		if len(r.Scenarios) != 6 {
+		if len(r.Scenarios) != 7 {
 			t.Fatalf("%s: got %d scenarios", mode, len(r.Scenarios))
 		}
 		for _, s := range r.Scenarios {
@@ -90,6 +90,14 @@ func TestRunCompare(t *testing.T) {
 			delivered, replay = 500, 0
 		} else if mode == "shadow" {
 			challenged = 0
+		}
+		m := r.Scenarios[6]
+		wantStatus := 200
+		if mode == "enforce" {
+			wantStatus = 403
+		}
+		if m.ID != "S7" || m.Name != "D11 MCP Guard" || m.Benign == nil || m.BenignDisrupted != 0 || m.FalsePositiveRate != 0 || m.RequestsSent != 3 || m.OriginHits != 2+replay || m.Blocked != 1-replay || m.MCPStatus != wantStatus || m.MCPWebhook != (mode == "enforce") || m.RemediationDrops != 0 {
+			t.Errorf("%s MCP: %+v", mode, m)
 		}
 		if p.OriginRecords != delivered || p.RecordsDelivered != delivered || p.RecordsPrevented != 1000-delivered || p.Challenged != challenged || p.Blocked != (1000-delivered)/50 || p.ResponseWebhook != (mode == "enforce") {
 			t.Errorf("%s pagination: %+v", mode, p)
