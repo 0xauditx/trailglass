@@ -304,6 +304,16 @@ def verify_enterprise(port, metrics, origin):
     verify("gzip POST MCP · normal / batch", "node", "mcp-post",
            [("/mcp", json.dumps(rpc), 200), ("/mcp", json.dumps(batch), 403)],
            '{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}', detector="D11")
+    sse_call = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "read_catalog"}})
+    sse_body = ("event: message\n"
+                'data: {"jsonrpc":"2.0","id":2,"result":{"items":['
+                '{"id":1,"email":"demo1@example.invalid"},'
+                '{"id":2,"email":"demo2@example.invalid"},'
+                '{"id":3,"email":"demo3@example.invalid"}]}}\n\n'
+                "data: [DONE]\n\n")
+    verify("Streamable HTTP MCP SSE", "python3", "mcp-sse",
+           [("/mcp", sse_call, 200), ("/mcp", sse_call, 200), ("/mcp", sse_call, 403)],
+           sse_body, records=6, detector="d10_exfil_blocks")
     verify("GET GraphQL · normal / aliases", "curl", "gql-get",
            [("/graphql?" + urlencode({"query": query}), "", code)
             for query, code in [(DASHBOARD_QUERY, 200), (aliases, 403)]], dashboard, detector="D10")

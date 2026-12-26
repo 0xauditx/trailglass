@@ -32,6 +32,7 @@ The runner starts one synthetic origin, resets counters before each mode and run
 |---|---|
 | Shared NAT | curl uses the same URL and 127.0.0.1 address without sessions or cookies. After three two-record responses, `key-drain` receives 403. Only the synthetic API key changes and `key-clean` receives 200 twice. |
 | gzip POST | Python sends GraphQL and Node sends MCP. Each client checks a normal gzip response after decompression. The three-alias query and three-call batch each receive 403. |
+| Streamable HTTP MCP SSE | Python sends gzip `POST /mcp` `tools/call` and receives `text/event-stream` JSON-RPC frames (`data: {...}\n\n` + `data: [DONE]`). D10 inspects streamed frames without delaying delivery, counts six rows across two calls, and blocks the third call with 403 before reaching the origin. |
 | GraphQL GET | curl sends URL-encoded queries. The dashboard returns 200 and the three-alias query returns 403. |
 | CSV and NDJSON | Each response streams three records without a content length. D10 counts six rows across two responses, excluding the CSV header. The next request receives 403 before reaching the origin. |
 | Declarative exemption | Only GET requests to `/api/v1/scheduled-export` labeled `scheduled_job` are exempt from D10. Three requests deliver nine rows. With the same key and no workload label, the third request receives 403. |

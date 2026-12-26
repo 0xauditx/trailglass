@@ -1,4 +1,4 @@
-# Trailglass v4.0 architecture
+# Trailglass v6.0 architecture
 
 The [CLI](../cmd/trailglass/realtime.go) runs either an inline reverse proxy (`shield`) or a private gateway decision service (`authorize`). Both use the same policy engine. Only the proxy sees the origin response stream directly.
 
@@ -32,7 +32,7 @@ The [CLI](../cmd/trailglass/realtime.go) runs either an inline reverse proxy (`s
 
 ## Request admission
 
-1. [Rules](../internal/rules/rules.go) compile embedded JSON plus whole-file overrides. A request reads the active snapshot for profile and decoy matching. `SIGHUP` validates the replacement before publication without stopping the listeners. Failed reloads retain the previous rules. Response processing can see a newer snapshot than admission.
+1. [Rules](../internal/rules/rules.go) compile embedded JSON plus whole-file overrides. Each request pins the active snapshot at admission and carries it through response settlement so `SIGHUP` rule reloads never cause split-brain budgets. Failed reloads retain the previous rules.
 2. [The edge](../internal/shield/identity.go) scopes references by tenant, extracts trusted identity, hashes cleaned paths and normalizes route templates. It records the observed client address in a bounded, process-local `IPResolver`. Native TLS supplies JA4. D07 correlates its `JA4_c` component with HTTP claims.
 3. The [coordinator](../internal/live/coordinator.go) routes requests and observations through a tenant worker. Sessions and anonymous network-plus-fingerprint targets occupy separate namespaces. D05 tracks objects and denials, D06 verifies synthetic credentials, D08 counts distinct paths and errors, and D09 counts tool families by network. [Policy](../internal/enforce/policy.go) resolves the proposed and actual actions for the current mode.
 4. Only allowed requests proceed. A gateway receives a decision and correlation headers. Shield forwards the request itself. The operator console reads bounded snapshots and uses revision checks to serialize changes.

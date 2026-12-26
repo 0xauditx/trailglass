@@ -93,7 +93,7 @@ S7  D11 MCP Guard               3    3    0    0     3    3    0    0     3    2
 Measured on local loopback evaluation harness only; validate in shadow mode on production traffic before enforcing.
 ```
 
-In the separate external-process lab ([benchmarks/real-world-lab/](benchmarks/real-world-lab/README.md)), **42/42 real `curl`, `python3` and `node` requests** sharing `127.0.0.1` (18 browser-header SPA + 6 trusted CI + 18 native default-UA developer CLI requests) pass **100.0% with 0 HTTP 429s and 0 HTTP 403s** under Unprotected, Challenge-Only and Trailglass Enforce (`~0.5 ms` median proxy delta). See [docs/evaluation.md](docs/evaluation.md) for methodology and synthetic boundaries.
+In the separate external-process lab ([benchmarks/real-world-lab/](benchmarks/real-world-lab/README.md)), **42/42 real `curl`, `python3` and `node` requests** sharing `127.0.0.1` (18 browser-header SPA + 6 trusted CI + 18 native default-UA developer CLI requests) pass **100.0% with 0 HTTP 429s and 0 HTTP 403s** under Unprotected, Challenge-Only and Trailglass Enforce (`~0.5 ms` median proxy delta). Run `python3 benchmarks/real-world-lab/run_lab.py --enterprise` to verify 10 additional live external-process enterprise checks (shared-NAT `X-API-Key` isolation, gzip POST GraphQL/MCP, Streamable HTTP MCP SSE, GraphQL GET, CSV/NDJSON streaming D10 cutoff, and declarative exemptions). See [docs/evaluation.md](docs/evaluation.md) for methodology and synthetic boundaries.
 
 </details>
 
@@ -112,8 +112,8 @@ In the separate external-process lab ([benchmarks/real-world-lab/](benchmarks/re
 | **D07 · JA4_c Stack Contradiction** | Browser User-Agent claims contradicting TLS `JA4_c` profiles (Go/Python/curl/`go-mitmproxy`-style stacks) or missing browser headers. | Corroboration only — never blocks standalone. |
 | **D08 · Path Sweep & Error Velocity** | High-cardinality cleaned paths + origin `4xx`/`500` bursts with automatic `429` discounting. | Needs no URL dictionary; self-throttled `429`s never feed the error counter. |
 | **D09 · Multi-Toolchain Concurrency** | Known scanner/agent (`nuclei`, `ffuf`, `sqlmap`, `artex`, `norma`) mixed with a browser/tool behind one exit, or ≥4 distinct non-browser tool families in 5 min. | Challenge-only; normal developer office NATs (`Chrome` + `Firefox` + `curl` + `python3` + `node`) are **not** challenged. |
-| **D10 · Streaming Exfil & GraphQL Breaker** | Streaming JSON, `text/csv`, `application/x-ndjson`, and gzip record/byte counting (custom `collection_keys`, optional `challenge_bytes`/`block_bytes`, bounded gzip POST + GraphQL `GET` query inspection, `Accept-Encoding` `br`/`zstd` normalized to `gzip`), pagination velocity, GraphQL introspection & alias bombs. | Window-bound idempotent budget leases pinned to the request rule snapshot across `SIGHUP`; settles outside the droppable telemetry queue; `64 KiB` raw / `256 KiB` gzip prefix cap (`16 MiB` global limiter). |
-| **D11 · MCP / JSON-RPC 2.0 Guard** | Tool-level governance for HTTP MCP / JSON-RPC 2.0 endpoints (`/mcp`, `/rpc`, `/jsonrpc`, `/messages`, custom `--mcp-paths`, or `MCP-Protocol-Version` headers, including gzip POST): batch-array bombs, `tools/list` recon bursts, `resources/read` metering, runaway `tools/call` loops, sensitive-tool budgets, explicit `blocked_tools`, and auxiliary `Mcp-Session-Id` HMAC tracking. | Bounded `16 KiB` body peek preserving exact POST bytes; per-RPC enforcement without session-wide bans; single-request D11 webhook alerts; never logs raw tool parameters or emits high-cardinality tool labels. |
+| **D10 · Streaming Exfil & GraphQL Breaker** | Streaming JSON, `text/csv`, `application/x-ndjson`, **Streamable HTTP / SSE (`text/event-stream` JSON/JSON-RPC frames for MCP `2025-03-26`)**, and gzip record/byte counting (custom `collection_keys`, optional `challenge_bytes`/`block_bytes`, bounded gzip POST + GraphQL `GET` query inspection, `Accept-Encoding` `br`/`zstd` normalized to `gzip`), pagination velocity, GraphQL introspection & alias bombs. | Window-bound idempotent budget leases pinned to the request rule snapshot across `SIGHUP`; settles outside the droppable telemetry queue; zero-delay chunk forwarding on SSE; `64 KiB` raw / `256 KiB` gzip prefix cap (`16 MiB` global limiter). |
+| **D11 · MCP / JSON-RPC 2.0 Guard** | Tool-level governance for HTTP MCP / JSON-RPC 2.0 endpoints (`/mcp`, `/rpc`, `/jsonrpc`, `/messages`, custom `--mcp-paths`, or `MCP-Protocol-Version` headers, including gzip POST and Streamable HTTP SSE): batch-array bombs, `tools/list` recon bursts, `resources/read` & `prompts/get` metering, runaway `tools/call` loops, sensitive-tool budgets, explicit `blocked_tools`, and auxiliary `Mcp-Session-Id` HMAC tracking. | Bounded `16 KiB` body peek preserving exact POST bytes; per-RPC enforcement without session-wide bans; single-request D11 webhook alerts; never logs raw tool parameters or emits high-cardinality tool labels. |
 
 ## MCP / JSON-RPC 2.0 Guard (D11)
 
@@ -137,7 +137,7 @@ Go from zero to production in five commands — **zero restart required** when r
 # 1. Generate runtime.json, 0600 versioned keys.json, and editable rules/
 trailglass init --upstream http://127.0.0.1:9000 --out ./tg-deploy
 
-# 2. Pre-flight check: config, keys, Redis ACL/mTLS, TLS expiry & upstream decoy non-collision
+# 2. Pre-flight check: config, rules, keys, Redis ACL/mTLS/CA, audit_log, metrics_listen, exemption expiry & upstream decoy probes
 trailglass doctor --runtime-config ./tg-deploy/runtime.json
 
 # 3. Run in shadow mode with secret-file Redis, read-only metrics listener & SIEM audit log

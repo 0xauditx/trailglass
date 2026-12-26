@@ -1,4 +1,4 @@
-# Deploy Trailglass v5.1
+# Deploy Trailglass v6.0
 
 Choose `shield` for inline response inspection or `authorize` to keep your existing gateway in the request path. Start with one tenant and an isolated origin. Commands assume the repository root and the [quickstart](../README.md#quickstart) build on PATH.
 

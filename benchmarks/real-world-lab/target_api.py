@@ -109,6 +109,22 @@ class Handler(BaseHTTPRequestHandler):
             if post and url.path == "/mcp":
                 if compressed and query == {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}:
                     return self.reply({"jsonrpc": "2.0", "id": 1, "result": {"tools": []}}, compress=True)
+                if compressed and query == {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "read_catalog"}}:
+                    sse = ("event: message\n"
+                           'data: {"jsonrpc":"2.0","id":2,"result":{"items":['
+                           '{"id":1,"email":"demo1@example.invalid"},'
+                           '{"id":2,"email":"demo2@example.invalid"},'
+                           '{"id":3,"email":"demo3@example.invalid"}]}}\n\n'
+                           "data: [DONE]\n\n").encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Content-Encoding", "gzip")
+                    gz = gzip.compress(sse, mtime=0)
+                    self.send_header("Content-Length", str(len(gz)))
+                    self.end_headers()
+                    self.wfile.write(gz)
+                    self.server.records += 3
+                    return
                 return self.reply({"error": "Unsupported operation"}, 400)
             if not post:
                 if url.path in ("/api/v1/export.csv", "/api/v1/stream.ndjson", SCHEDULED):

@@ -48,3 +48,7 @@ jobs:
           ./trailglass eval
           ./trailglass eval --compare
           ./trailglass bench --profile core --sessions 30000 --seed 42
+      - name: External-process real-client lab (W6 + Enterprise)
+        run: |
+          python3 benchmarks/real-world-lab/run_lab.py --binary ./trailglass
+          python3 benchmarks/real-world-lab/run_lab.py --binary ./trailglass --enterprise

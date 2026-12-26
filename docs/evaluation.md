@@ -1,6 +1,6 @@
-# Evaluating Trailglass v3.0
+# Evaluating Trailglass v6.0
 
-Use `eval` (and `eval --compare`) for live enforcement across modes, `benchmarks/real-world-lab/` for separate OS-process HTTP clients (`curl`, `python3`, `node`), `demo --live` for the 10-scenario HTTP operator workflow and `bench` for offline event processing. All use synthetic traffic. Production false-positive rates, sustained proxy throughput and vendor delivery guarantees remain unmeasured.
+Use `eval` (and `eval --compare`) for live 7-scenario TLS enforcement across modes (including `S7 D11 MCP Guard`), `benchmarks/real-world-lab/` for separate OS-process HTTP clients (`curl`, `python3`, `node`) covering both the W6 benign baseline and `--enterprise` verification, `demo --live` for the interactive HTTP operator workflow and `bench` for offline event processing. All use synthetic traffic. Production false-positive rates, sustained proxy throughput and vendor delivery guarantees remain unmeasured.
 
 ## TLS loopback evaluation
 
@@ -30,16 +30,19 @@ S5  D06/D02 Decoy               2    1    0    0     2    1    0    0     2    0
 S6  Office NAT + CI            27   27    0    0    27   27    0    0    27   27    0    0
     Benign disrupted                      0 / 27               0 / 27               0 / 27
     P50 / overhead (ms)           0.285 / +0.130       0.267 / +0.145       0.321 / +0.183
-6/6 enforce passed · Hits include replay · Sent includes PoW verification
+S7  D11 MCP Guard               3    3    0    0     3    3    0    0     3    2    0    1
+    Sensitive batch / D11    200 / webhook=false  200 / webhook=false   403 / webhook=true
+7/7 enforce passed · Hits include replay · Sent includes PoW verification
 Measured on local loopback evaluation harness only; validate in shadow mode on production traffic before enforcing.
 ```
 
-## External-process benign client lab (`curl`, `python3`, `node`)
+## External-process client lab (`curl`, `python3`, `node`)
 
-To verify zero false positives and real OS-process proxy overhead outside Go's in-process HTTP client, run [benchmarks/real-world-lab/run_lab.py](../benchmarks/real-world-lab/run_lab.py). Each mode executes 42 real external-process requests sharing `127.0.0.1` across 18 browser-header SPA requests, 6 trusted CI requests and 18 native developer CLI requests (`curl`, `python3` urllib and `node` http with default User-Agents):
+To verify zero false positives and live enterprise enforcement outside Go's in-process HTTP client, run [benchmarks/real-world-lab/run_lab.py](../benchmarks/real-world-lab/run_lab.py). The default W6 run executes 42 real external-process requests per mode sharing `127.0.0.1` across 18 browser-header SPA requests, 6 trusted CI requests and 18 native developer CLI requests (`curl`, `python3` urllib and `node` http with default User-Agents). Pass `--enterprise` to run 10 live enforcement checks (shared-NAT `X-API-Key` isolation, gzip POST GraphQL/MCP, Streamable HTTP MCP SSE, GraphQL GET, CSV/NDJSON streaming D10 cutoff, and declarative exemptions):
 
 ```sh
 python3 benchmarks/real-world-lab/run_lab.py --binary build/trailglass
+python3 benchmarks/real-world-lab/run_lab.py --binary build/trailglass --enterprise
 ```
 
 See [benchmarks/real-world-lab/report.example.md](../benchmarks/real-world-lab/report.example.md) for the recorded table (**42/42 valid, 100.0% success, 0 HTTP 429, 0 HTTP 403** across Unprotected, Challenge-Only and Trailglass Enforce).
