@@ -17,6 +17,7 @@ static_resources:
                   virtual_hosts:
                     - name: api
                       domains: ["*"]
+                      response_headers_to_remove: [x-trailglass-request, x-trailglass-session, x-trailglass-credential, x-trailglass-fingerprint]
                       routes:
                         - match: { path: /__trailglass/pow/verify }
                           route: { cluster: trailglass }
@@ -29,17 +30,24 @@ static_resources:
                               append_action: OVERWRITE_IF_EXISTS_OR_ADD
                         - match: { prefix: / }
                           route: { cluster: origin }
-                          request_headers_to_remove: [x-trailglass-auth]
+                          request_headers_to_remove: [x-trailglass-auth, x-trailglass-request, x-trailglass-session, x-trailglass-credential, x-trailglass-fingerprint]
                 http_filters:
                   - name: envoy.filters.http.ext_authz
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
                       transport_api_version: V3
                       failure_mode_allow: false
+                      with_request_body:
+                        max_request_bytes: 16385
+                        allow_partial_message: true
                       allowed_headers:
                         patterns:
                           - { exact: authorization }
                           - { exact: cookie }
+                          - { exact: content-type }
+                          - { exact: mcp-protocol-version }
+                          - { exact: mcp-session-id }
+                          - { exact: content-encoding }
                           - { exact: x-api-key }
                           - { exact: user-agent }
                           - { exact: x-forwarded-for }
@@ -54,6 +62,13 @@ static_resources:
                           headers_to_add:
                             - { key: x-trailglass-auth, value: "Bearer <GATEWAY_TOKEN>" }
                         authorization_response:
+                          # Keep correlation data in the stream, off both HTTP hops.
+                          dynamic_metadata_from_headers:
+                            patterns:
+                              - { exact: x-trailglass-request }
+                              - { exact: x-trailglass-session }
+                              - { exact: x-trailglass-credential }
+                              - { exact: x-trailglass-fingerprint }
                           allowed_client_headers:
                             patterns:
                               - { exact: x-trailglass-challenge }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,8 +49,21 @@ func TestRulesTestBody(t *testing.T) {
 		if err := os.WriteFile(file, []byte(tc.body), 0600); err != nil {
 			t.Fatal(err)
 		}
-		for _, option := range [][]string{{"--body", tc.body}, {"--body-file", file}} {
-			args := append([]string{"test", "--rules-dir", dir, "--method", "POST", "--path", tc.path, "--header", "Content-Type: application/json"}, option...)
+		options := [][]string{
+			{"--method", "POST", "--path", tc.path, "--header", "Content-Type: application/json", "--body", tc.body},
+			{"--method", "POST", "--path", tc.path, "--header", "Content-Type: application/json", "--body-file", file},
+		}
+		if tc.path == "/graphql" {
+			var envelope struct{ Query string }
+			if err := json.Unmarshal([]byte(tc.body), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			for _, q := range []string{envelope.Query, url.QueryEscape(envelope.Query)} {
+				options = append(options, []string{"--method", "GET", "--path", tc.path + "?query=" + q})
+			}
+		}
+		for _, option := range options {
+			args := append([]string{"test", "--rules-dir", dir}, option...)
 			for _, asJSON := range []bool{false, true} {
 				var out bytes.Buffer
 				if asJSON {
@@ -62,7 +76,7 @@ func TestRulesTestBody(t *testing.T) {
 					t.Fatal("body leaked")
 				}
 				if !asJSON {
-					if !strings.Contains(out.String(), "D11 MCP") || !strings.Contains(out.String(), "D10 GraphQL") || !strings.Contains(out.String(), "action="+tc.want["action"].(string)) {
+					if strings.Contains(out.String(), "D11 MCP") != (option[1] == "POST") || !strings.Contains(out.String(), "D10 GraphQL") || !strings.Contains(out.String(), "action="+tc.want["action"].(string)) {
 						t.Fatal(out.String())
 					}
 					continue

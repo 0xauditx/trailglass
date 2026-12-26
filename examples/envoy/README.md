@@ -29,3 +29,13 @@ trailglass replay --strict --input examples/config/review.jsonl \
 ```
 
 This is review JSON. It contains no deployable RBAC configuration. See the [integration guide](../../docs/integration.md) for the trust boundary.
+
+## Inline authorization and response bytes
+
+Use [ext_authz.yaml](ext_authz.yaml) as the local v3 bootstrap. Insert the list item from [ext_authz_observe.yaml](ext_authz_observe.yaml) into `http_filters` immediately **after** `envoy.filters.http.ext_authz` and **before** the router. Use an Envoy build with the Lua filter and `dynamic_metadata_from_headers`. Render all token placeholders from the same secret into a protected copy. Validate the merged bootstrap with `envoy --mode validate -c bootstrap.yaml` before loading it.
+
+Keep the `trailglass` cluster pointed at one local Trailglass instance with the Envoy peer configured as trusted. Both calls must reach that instance because pending reservations live in memory. The request filter buffers up to 16 KiB plus one lookahead byte for POST inspection. Scope it to the API routes that need this buffering.
+
+The authorization response supplies `X-Trailglass-Request` and one of `X-Trailglass-Session`, `X-Trailglass-Credential` or `X-Trailglass-Fingerprint`. Envoy forwards them to Lua as per-stream metadata. Keep them out of client responses, origin headers and access logs. The filter counts response chunks without buffering the export, then asynchronously posts the status and observed bytes to `/v1/observe` with a 500 ms timeout. It sends no body content.
+
+This example reports `skipped_reason=other` because it does no record parsing. Use one reporter per request. Use Shield or the [Go middleware](../middleware-go/gateway.go) for record and sensitive-field budgets. Aborted or long-lived streams may never report. Monitor cluster errors and timeouts because the asynchronous Lua call does not inspect the 202 acknowledgement.

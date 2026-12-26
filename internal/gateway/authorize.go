@@ -17,9 +17,14 @@ import (
 	"github.com/0xauditx/trailglass/internal/state"
 )
 
+type pendingRequest struct {
+	facts live.ResponseFacts
+	pack  *rules.Snapshot
+}
+
 type Server struct {
 	pendingMu         sync.Mutex
-	pending           *state.Cache[live.ResponseFacts]
+	pending           *state.Cache[pendingRequest]
 	HTTP              *http.Server
 	edge              *shield.Edge
 	coord             *live.Coordinator
@@ -46,7 +51,7 @@ func New(addr, adapter string, token []byte, cfg shield.Config, c *live.Coordina
 	}
 	s := &Server{edge: edge, coord: c, adapter: adapter, tenant: cfg.Tenant, auth: len(token) > 0, digest: sha256.Sum256(token)}
 	s.credentialHeaders = len(cfg.CredentialHeaders) > 0
-	s.pending = state.NewCache(65536, 1, func(state.Key, live.ResponseFacts, state.Removal) {})
+	s.pending = state.NewCache(65536, 1, func(state.Key, pendingRequest, state.Removal) {})
 	s.HTTP = &http.Server{Addr: addr, Handler: s, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
 	return s, nil
 }
@@ -93,11 +98,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
-		if f, allowed := s.edge.Authorize(w, req, status, true); allowed {
-			if f.ReservedCost > 0 {
+		if f, allowed, pack := s.edge.AuthorizeWithRules(w, req, status, true); allowed {
+			if f.ReservedCost > 0 || f.ExemptionID != "" {
+				// The budget ledger accepts late settlements across one rollover.
+				ttl := 2 * f.BudgetWindow
+				if ttl == 0 {
+					ttl = 2 * time.Minute
+				}
 				s.pendingMu.Lock()
-				s.pending.Advance(time.Now())
-				s.pending.Put(state.Key{Tenant: s.tenant, ID: f.RequestID}, f.Response(), time.Now().Add(f.BudgetWindow))
+				now := time.Now()
+				s.pending.Advance(now)
+				s.pending.Put(state.Key{Tenant: s.tenant, ID: f.RequestID}, pendingRequest{facts: f.Response(), pack: pack}, now.Add(ttl))
 				s.pendingMu.Unlock()
 			}
 			w.WriteHeader(200)
