@@ -72,18 +72,18 @@ type Dispatcher struct {
 	dropped         atomic.Uint64
 }
 
-func valid(r Receipt) bool {
+func validRef(s string) bool {
+	return event.ValidRef(s) && !strings.HasPrefix(s, "tg_hk_")
+}
+
+func validReferences(r Receipt) bool {
 	switch r.Scope {
 	case enforce.Network, enforce.FingerprintNet, enforce.Session, enforce.HoneyKey:
 	default:
 		return false
 	}
-	for _, v := range []string{r.DecisionID, r.TenantRef, r.TargetRef, r.Adapter} {
-		if !event.ValidRef(v) || strings.HasPrefix(v, "tg_hk_") {
-			return false
-		}
-	}
-	return r.DetectorID == "" || event.ValidRef(r.DetectorID)
+	return validRef(r.DecisionID) && validRef(r.TenantRef) && validRef(r.TargetRef) &&
+		(r.DetectorID == "" || event.ValidRef(r.DetectorID))
 }
 
 func actionID(r Receipt) string {
@@ -200,7 +200,14 @@ func (d *Dispatcher) enqueue(x *action) bool {
 
 // Submit only admits work. Disk sync and remote calls run on bounded workers.
 func (d *Dispatcher) Submit(v enforce.DecisionRecord) error {
-	if v.Action != enforce.ActionBlock || v.Degraded {
+	switch v.Action {
+	case enforce.ActionAllow, enforce.ActionChallenge, enforce.ActionDecoyIsolate:
+		return nil
+	case enforce.ActionBlock:
+	default:
+		return errors.New("invalid decision action")
+	}
+	if v.Degraded {
 		return nil
 	}
 	d.mu.Lock()
@@ -209,22 +216,25 @@ func (d *Dispatcher) Submit(v enforce.DecisionRecord) error {
 		return errors.New("dispatcher closed")
 	}
 	now := time.Now().UTC()
-	if !v.ExpiresAt.After(now) {
-		return errors.New("expired or missing decision TTL")
+	if !v.ExpiresAt.IsZero() && !v.ExpiresAt.After(now) {
+		return errors.New("expired decision TTL")
 	}
+	base := Receipt{
+		TenantRef: v.TenantRef, DecisionID: v.DecisionID, TargetRef: v.TargetRef,
+		Scope: v.Scope, DetectorID: v.DetectorID, Action: v.Action, Operation: "apply",
+		State: "pending", CreatedAt: now, UpdatedAt: now, ExpiresAt: v.ExpiresAt,
+	}
+	if !validReferences(base) {
+		return errors.New("invalid remediation reference")
+	}
+	persistent := base.persistent()
 	batch := make([]Receipt, 0, len(d.adapters))
 	for name, a := range d.adapters {
-		if !a.accepts(v) {
+		if (!persistent && !a.notifyOnly) || !a.accepts(v) {
 			continue
 		}
-		r := Receipt{
-			TenantRef: v.TenantRef, DecisionID: v.DecisionID, TargetRef: v.TargetRef,
-			Scope: v.Scope, DetectorID: v.DetectorID, Adapter: name, Operation: "apply",
-			State: "pending", Reversible: a.reversible, CreatedAt: now, UpdatedAt: now, ExpiresAt: v.ExpiresAt,
-		}
-		if !valid(r) {
-			return errors.New("invalid remediation reference")
-		}
+		r := base
+		r.Adapter, r.Reversible = name, a.reversible
 		r.ActionID = actionID(r)
 		if d.actions[r.ActionID] != nil {
 			continue
@@ -287,7 +297,7 @@ func (d *Dispatcher) sweep() {
 			continue
 		}
 		r := x.r
-		expired := !now.Before(r.ExpiresAt)
+		expired := !r.ExpiresAt.IsZero() && !now.Before(r.ExpiresAt)
 		if r.needsRetry() && !x.restore {
 			if !now.Before(r.UpdatedAt.Add(d.cooldown)) {
 				x.restore = true
@@ -297,7 +307,7 @@ func (d *Dispatcher) sweep() {
 		}
 		if x.restore || r.Reversible && r.State == "applied" && (expired || x.cancel) {
 			d.enqueue(x)
-		} else if expired {
+		} else if expired || (r.ExpiresAt.IsZero() && (r.State == "applied" || r.State == "canceled")) {
 			delete(d.actions, id)
 			if key := activeKey(r); d.active[key] == x {
 				delete(d.active, key)
@@ -342,7 +352,7 @@ func (d *Dispatcher) execute(x *action, r Receipt, restore bool) Receipt {
 	d.mu.Lock()
 	cancel := x.cancel
 	d.mu.Unlock()
-	expired := !time.Now().Before(r.ExpiresAt)
+	expired := !r.ExpiresAt.IsZero() && !time.Now().Before(r.ExpiresAt)
 	revoke := r.Operation == "revoke" || r.State == "applied" && (cancel || expired)
 	r.UpdatedAt = time.Now().UTC()
 	r.LastError = ""
@@ -388,7 +398,7 @@ func (d *Dispatcher) execute(x *action, r Receipt, restore bool) Receipt {
 			r.LastError = "circuit open"
 		default:
 			deadline := time.Now().Add(10 * time.Second)
-			if !revoke && !restore && r.ExpiresAt.Before(deadline) {
+			if !revoke && !restore && !r.ExpiresAt.IsZero() && r.ExpiresAt.Before(deadline) {
 				deadline = r.ExpiresAt
 			}
 			ctx, stop := context.WithDeadline(d.ctx, deadline)

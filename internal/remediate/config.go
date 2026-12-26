@@ -80,6 +80,7 @@ func request(ctx context.Context, client *http.Client, method, raw string, body 
 
 type adapter struct {
 	name        string
+	notifyOnly  bool
 	reversible  bool
 	accepts     func(enforce.DecisionRecord) bool
 	recoverable func(Receipt) bool
