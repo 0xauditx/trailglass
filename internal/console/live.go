@@ -52,6 +52,7 @@ type DemoRunResult struct {
 }
 
 type LiveOptions struct {
+	Ready                func() bool
 	Tenant               string
 	Token                []byte
 	Demo                 bool
@@ -95,14 +96,26 @@ type liveView struct {
 	KnownBenignDisrupted *uint64             `json:"known_benign_disrupted,omitempty"`
 }
 
+func writeReadiness(w http.ResponseWriter, ready func() bool) {
+	if ready != nil && !ready() {
+		http.Error(w, "draining", http.StatusServiceUnavailable)
+		return
+	}
+	fmt.Fprintln(w, "ok")
+}
+
 // MetricsServer exposes only aggregate counters and health, including on
 // non-loopback interfaces. It has no operator routes or console event stream.
-func MetricsServer(addr string, c *live.Coordinator, remediationDrops func() uint64) (*http.Server, error) {
+func MetricsServer(addr string, c *live.Coordinator, remediationDrops func() uint64, readiness ...func() bool) (*http.Server, error) {
 	if _, port, err := net.SplitHostPort(addr); err != nil || port == "" || c == nil {
 		return nil, errors.New("metrics require a listener address and coordinator")
 	}
+	var ready func() bool
+	if len(readiness) > 0 {
+		ready = readiness[0]
+	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/metrics" && r.URL.Path != "/healthz" {
+		if r.URL.Path != "/metrics" && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" {
 			http.NotFound(w, r)
 			return
 		}
@@ -112,6 +125,10 @@ func MetricsServer(addr string, c *live.Coordinator, remediationDrops func() uin
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
+		if r.URL.Path == "/readyz" {
+			writeReadiness(w, ready)
+			return
+		}
 		if r.URL.Path == "/healthz" {
 			fmt.Fprintln(w, "ok")
 			return
@@ -187,6 +204,7 @@ func NewLive(addr string, c *live.Coordinator, opts LiveOptions) (*LiveServer, e
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
 		writeMetrics(w, s.coord.Snapshot(), s.remediationDrops())
 	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) { writeReadiness(w, opts.Ready) })
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
 	s.HTTP = &http.Server{Addr: addr, Handler: localOnly(mux), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	if opts.Demo && opts.DemoTrigger != nil {
@@ -380,6 +398,10 @@ func writeMetrics(w http.ResponseWriter, v live.LiveSnapshot, remediationDrops u
 	fmt.Fprintln(w, "# TYPE trailglass_live_detector_hits_total counter")
 	for _, id := range slices.Sorted(maps.Keys(v.DetectorHits)) {
 		fmt.Fprintf(w, "trailglass_live_detector_hits_total{detector=%q} %d\n", id, v.DetectorHits[id])
+	}
+	fmt.Fprintln(w, "# TYPE trailglass_live_upstream_errors_total counter")
+	for _, reason := range slices.Sorted(maps.Keys(v.UpstreamErrors)) {
+		fmt.Fprintf(w, "trailglass_live_upstream_errors_total{reason=%q} %d\n", reason, v.UpstreamErrors[reason])
 	}
 	fmt.Fprintln(w, "# TYPE trailglass_live_d10_responses_skipped_total counter")
 	for _, reason := range slices.Sorted(maps.Keys(v.D10ResponsesSkipped)) {

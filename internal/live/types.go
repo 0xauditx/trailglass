@@ -113,6 +113,7 @@ type DurationBucket struct {
 }
 
 type LiveSnapshot struct {
+	UpstreamErrors      map[string]uint64 `json:"upstream_errors"`
 	DetectorHits        map[string]uint64 `json:"detector_hits"`
 	D10ResponsesSkipped map[string]uint64 `json:"d10_responses_skipped"`
 	DecideDuration      []DurationBucket  `json:"decide_duration_seconds_bucket"`

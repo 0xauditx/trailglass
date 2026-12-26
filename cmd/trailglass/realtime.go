@@ -36,6 +36,10 @@ func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, 
 		listen = "127.0.0.1:8080"
 		f.BoolVar(&r.NormalizeAcceptEncoding, "normalize-accept-encoding", r.NormalizeAcceptEncoding, "negotiate inspectable gzip or identity responses")
 		f.StringVar(&r.Upstream, "upstream", "", "HTTP(S) origin")
+		f.StringVar(&r.UpstreamCAFile, "upstream-ca-file", "", "PEM root CA bundle for the HTTPS origin")
+		f.StringVar(&r.UpstreamTLSCert, "upstream-tls-cert", "", "HTTPS origin client certificate file")
+		f.StringVar(&r.UpstreamTLSKey, "upstream-tls-key", "", "HTTPS origin client private key file")
+		f.BoolVar(&r.PreserveHost, "preserve-host", false, "forward the incoming Host to the origin")
 		f.StringVar(&r.ConsoleListen, "console-listen", "", "optional loopback war-room listener (127.0.0.1:8787)")
 		f.StringVar(&r.OperatorTokenFile, "operator-token-file", "", "protected console token file")
 	} else {
@@ -45,7 +49,9 @@ func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, 
 	file := f.String("runtime-config", "", "runtime JSON configuration")
 	networkKey := f.String("network-key-file", "", "optional stable network HMAC key")
 	f.StringVar(&r.Listen, "listen", listen, "HTTP listener")
-	f.StringVar(&r.MetricsListen, "metrics-listen", "", "optional read-only HTTP listener for /metrics and /healthz")
+	f.IntVar(&r.DrainDelaySeconds, "drain-delay", r.DrainDelaySeconds, "seconds to serve after readiness fails (0..300)")
+	f.IntVar(&r.ShutdownTimeoutSeconds, "shutdown-timeout", r.ShutdownTimeoutSeconds, "graceful shutdown timeout in seconds (1..300)")
+	f.StringVar(&r.MetricsListen, "metrics-listen", "", "optional read-only HTTP listener for /metrics, /healthz and /readyz")
 	f.StringVar(&r.TLSCert, "tls-cert", "", "TLS certificate file")
 	f.StringVar(&r.TLSKey, "tls-key", "", "TLS private key file")
 	f.BoolVar(&r.FailOpen, "fail-open", r.FailOpen, "allow on coordinator overload except verified restrictions")
@@ -115,7 +121,7 @@ func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, 
 			return r, "", err
 		}
 	}
-	if !r.ValidStoreSource() {
+	if !r.ValidStoreSource() || !r.ValidUpstreamTLS() || !r.ValidShutdown() {
 		return r, "", invalid
 	}
 	return r, *networkKey, nil
@@ -174,6 +180,7 @@ func openRealtimeStore(ctx context.Context, r config.RuntimeConfig) (realtimeSto
 
 func edgeConfig(r config.RuntimeConfig) (shield.Config, error) {
 	cfg := shield.Config{
+		UpstreamCAFile: r.UpstreamCAFile, UpstreamTLSCert: r.UpstreamTLSCert, UpstreamTLSKey: r.UpstreamTLSKey, PreserveHost: r.PreserveHost,
 		DisableAcceptEncodingNormalization: !r.NormalizeAcceptEncoding,
 		Tenant:                             r.Tenant, SessionCookie: r.SessionCookie, SessionHeader: r.SessionHeader,
 		CredentialHeaders: r.CredentialHeaders, ActorHeader: r.ActorHeader, WorkloadHeader: r.WorkloadHeader, Templates: r.RouteTemplates,
@@ -278,6 +285,10 @@ func realtime(command string, args []string) (err error) {
 		return invalid
 	}
 	defer c.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// Both probes see cancellation immediately, even during a SIGHUP reload.
+	ready := func() bool { return ctx.Err() == nil }
 	var publish func(*rules.Snapshot) bool
 	var mainServer, review, metrics *http.Server
 	if r.MetricsListen != "" {
@@ -285,7 +296,7 @@ func realtime(command string, args []string) (err error) {
 		if dispatcher != nil {
 			dropped = dispatcher.Dropped
 		}
-		metrics, err = console.MetricsServer(r.MetricsListen, c, dropped)
+		metrics, err = console.MetricsServer(r.MetricsListen, c, dropped, ready)
 		if err != nil {
 			return invalid
 		}
@@ -299,7 +310,7 @@ func realtime(command string, args []string) (err error) {
 		publish = proxy.SetRules
 		mainServer = shield.Server(r.Listen, proxy)
 		if r.ConsoleListen != "" {
-			options := console.LiveOptions{Tenant: cfg.Tenant}
+			options := console.LiveOptions{Tenant: cfg.Tenant, Ready: ready}
 			if dispatcher != nil {
 				options.Remediation = dispatcher
 			}
@@ -341,9 +352,7 @@ func realtime(command string, args []string) (err error) {
 		publish = server.SetRules
 		mainServer = server.HTTP
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	return serveRealtime(ctx, mainServer, review, metrics, r.TLSCert, r.TLSKey, func() {
+	return serveRealtime(ctx, mainServer, review, metrics, r, func() {
 		if audit != nil && audit.Reopen() != nil {
 			fmt.Fprintln(os.Stderr, "trailglass: audit log reopen failed")
 		}
@@ -354,11 +363,11 @@ func realtime(command string, args []string) (err error) {
 	})
 }
 
-func serveRealtime(ctx context.Context, mainServer, review, metrics *http.Server, cert, key string, reload ...func()) error {
+func serveRealtime(ctx context.Context, mainServer, review, metrics *http.Server, r config.RuntimeConfig, reload ...func()) error {
 	var certificates *shield.CertReloader
-	if cert != "" || key != "" {
+	if r.TLSCert != "" || r.TLSKey != "" {
 		var err error
-		certificates, err = shield.NewCertReloader(cert, key)
+		certificates, err = shield.NewCertReloader(r.TLSCert, r.TLSKey)
 		if err != nil {
 			return errors.New("cannot load TLS certificate and key")
 		}
@@ -414,6 +423,8 @@ serving:
 				fn()
 			}
 		case <-ctx.Done():
+			// Readiness is already false. Keep accepting traffic while endpoints propagate.
+			time.Sleep(time.Duration(r.DrainDelaySeconds) * time.Second)
 			break serving
 		case <-done:
 			pending--
@@ -421,7 +432,7 @@ serving:
 			break serving
 		}
 	}
-	timeout, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	timeout, cancel := context.WithTimeout(context.Background(), time.Duration(r.ShutdownTimeoutSeconds)*time.Second)
 	defer cancel()
 	for _, s := range servers {
 		if err := s.Shutdown(timeout); err != nil {

@@ -217,10 +217,30 @@ func TestHelmEnterpriseRuntime(t *testing.T) {
 		strings.Contains(defaults, "/var/run/trailglass/store") || !strings.Contains(defaults, "ghcr.io/0xauditx/trailglass:"+appVersion) {
 		t.Fatal("unsafe chart defaults or unexpected image version")
 	}
+	if r.PreserveHost || r.DrainDelaySeconds != 5 || r.ShutdownTimeoutSeconds != 25 ||
+		strings.Contains(defaults, "/var/run/trailglass/upstream-") || !strings.Contains(defaults, "terminationGracePeriodSeconds: 35") ||
+		!strings.Contains(defaults, "readinessProbe:\n            httpGet:\n              path: /readyz") ||
+		!strings.Contains(defaults, "livenessProbe:\n            httpGet:\n              path: /healthz") {
+		t.Fatal("unexpected upstream or probe defaults")
+	}
 	// Remove new defaults to simulate upgrading a v5.0 release with --reuse-values.
 	legacy, r := render("--set", "redis.existingSecret=legacy,redis.secretKey=url,metrics.enabled=false",
 		"--set", "store.poolSize=null,store.caSecretKey=null,store.tlsCertKey=null,store.tlsKeyKey=null",
-		"--set", "credentialHeaders=null,graphqlPaths=null,mcpPaths=null,auditLog=null")
+		"--set", "credentialHeaders=null,graphqlPaths=null,mcpPaths=null,auditLog=null",
+		"--set", "upstreamTLS=null,preserveHost=null,terminationGracePeriodSeconds=null,drainDelaySeconds=null,shutdownTimeoutSeconds=null")
+	if r.PreserveHost || r.DrainDelaySeconds != 5 || r.ShutdownTimeoutSeconds != 25 ||
+		!strings.Contains(legacy, "terminationGracePeriodSeconds: 35") || strings.Contains(legacy, "--upstream-") ||
+		strings.Count(legacy, "tcpSocket:") != 2 {
+		t.Fatal("missing --reuse-values defaults")
+	}
+	reused, _ := render("--set", "upstream=https://example.test,upstreamTLS.caExistingSecret=ca,upstreamTLS.tlsExistingSecret=client",
+		"--set", "upstreamTLS.caSecretKey=null,upstreamTLS.tlsCertKey=null,upstreamTLS.tlsKeyKey=null")
+	for _, arg := range []string{"--upstream-ca-file=/var/run/trailglass/upstream-ca/ca.crt",
+		"--upstream-tls-cert=/var/run/trailglass/upstream-tls/tls.crt", "--upstream-tls-key=/var/run/trailglass/upstream-tls/tls.key"} {
+		if !strings.Contains(reused, arg) {
+			t.Errorf("missing --reuse-values argument %s", arg)
+		}
+	}
 	if r.StorePoolSize != 0 || !strings.Contains(legacy, "--store-url-file=/var/run/trailglass/store/url") ||
 		strings.Contains(legacy, "--metrics-listen") || strings.Contains(legacy, "--store-tls-") || strings.Contains(legacy, "--store-ca-") {
 		t.Fatal("legacy Redis Secret or disabled metrics changed")
@@ -237,9 +257,16 @@ func TestHelmEnterpriseRuntime(t *testing.T) {
 	}
 
 	manifest, r := render("--set", "store.existingSecret=url-secret,store.poolSize=128,auditLog=-",
+		"--set", "upstream=https://example.test,preserveHost=true,drainDelaySeconds=0,shutdownTimeoutSeconds=30,terminationGracePeriodSeconds=40",
+		"--set", "upstreamTLS.caExistingSecret=origin-ca,upstreamTLS.caSecretKey=trust.pem",
+		"--set", "upstreamTLS.tlsExistingSecret=origin-client,upstreamTLS.tlsCertKey=id.crt,upstreamTLS.tlsKeyKey=id.key",
 		"--set", "store.caExistingSecret=ca-secret,store.caSecretKey=root.pem",
 		"--set", "store.tlsExistingSecret=client-secret,store.tlsCertKey=client.crt,store.tlsKeyKey=client.key",
 		"--set", "credentialHeaders={Authorization,X-API-Key}", "--set", "graphqlPaths={/query,/gql}", "--set", "mcpPaths={/tools,/rpc}")
+	if !r.PreserveHost || r.DrainDelaySeconds != 0 || r.ShutdownTimeoutSeconds != 30 ||
+		!strings.Contains(manifest, "terminationGracePeriodSeconds: 40") {
+		t.Fatal("unexpected custom lifecycle or Host settings")
+	}
 	if r.StorePoolSize != 128 || r.AuditLog != "-" || r.StoreURL != "" ||
 		!slices.Equal(r.CredentialHeaders, []string{"Authorization", "X-API-Key"}) ||
 		!slices.Equal(r.GraphQLPaths, []string{"/query", "/gql"}) || !slices.Equal(r.MCPPaths, []string{"/tools", "/rpc"}) {
@@ -255,6 +282,9 @@ func TestHelmEnterpriseRuntime(t *testing.T) {
             - --store-ca-file=/var/run/trailglass/store-ca/root.pem
             - --store-tls-cert=/var/run/trailglass/store-tls/client.crt
             - --store-tls-key=/var/run/trailglass/store-tls/client.key
+            - --upstream-ca-file=/var/run/trailglass/upstream-ca/trust.pem
+            - --upstream-tls-cert=/var/run/trailglass/upstream-tls/id.crt
+            - --upstream-tls-key=/var/run/trailglass/upstream-tls/id.key
             - --metrics-listen=:9090` {
 		t.Fatal("unexpected container environment or arguments")
 	}
@@ -265,6 +295,8 @@ func TestHelmEnterpriseRuntime(t *testing.T) {
 		{"store", "url-secret", []string{"store_url"}},
 		{"store-ca", "ca-secret", []string{"root.pem"}},
 		{"store-tls", "client-secret", []string{"client.crt", "client.key"}},
+		{"upstream-ca", "origin-ca", []string{"trust.pem"}},
+		{"upstream-tls", "origin-client", []string{"id.crt", "id.key"}},
 	} {
 		mount := "- name: " + vol.name + "\n              mountPath: /var/run/trailglass/" + vol.name + "\n              readOnly: true"
 		volume := "- name: " + vol.name + "\n          secret:\n            secretName: \"" + vol.secret + "\"\n            defaultMode: 0400\n            items:"
@@ -283,6 +315,12 @@ func TestHelmEnterpriseRuntime(t *testing.T) {
 			invoke("store."+key, "template", "test", chart, "--set-string", "store."+key+"="+value)
 		}
 	}
+	for _, bad := range []string{"drainDelaySeconds=-1", "drainDelaySeconds=301", "shutdownTimeoutSeconds=0", "shutdownTimeoutSeconds=301",
+		"terminationGracePeriodSeconds=-1", "preserveHost=invalid", "upstreamTLS.caSecretKey=..data", "upstreamTLS.tlsCertKey=a/b", "upstreamTLS.tlsKeyKey=.hidden"} {
+		key, _, _ := strings.Cut(bad, "=")
+		invoke(key, "template", "test", chart, "--set", bad)
+	}
+	invoke("https://", "template", "test", chart, "--set", "upstreamTLS.caExistingSecret=ca")
 	invoke("rediss://", "template", "test", chart, "--set", "redis.url=redis://localhost:6379,store.caExistingSecret=ca")
 	invoke("authenticated Redis", "template", "test", chart, "--set", "redis.url=redis://user@localhost:6379")
 }

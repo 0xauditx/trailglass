@@ -94,9 +94,10 @@ func preflight(path string, probe bool) []doctorCheck {
 		ruleCheck = doctorCheck{"rules", pass, fmt.Sprintf("version %s, hash %.12s", pack.Version(), pack.Hash())}
 		edge.Rules = pack
 	}
-	checks := []doctorCheck{checkRuntime(r, edge), ruleCheck, checkState(r), checkStore(r), checkTLS(r.TLSCert, r.TLSKey)}
-	if probe && r.Upstream != "" && pack != nil && checks[0].Status == pass {
-		checks = append(checks, checkOrigin(r.Upstream, edge.DecoyRoutes(pack, true)))
+	upstreamTLS := checkUpstreamTLS(r)
+	checks := []doctorCheck{checkRuntime(r, edge), ruleCheck, checkState(r), checkStore(r), checkTLS(r.TLSCert, r.TLSKey), upstreamTLS}
+	if probe && r.Upstream != "" && pack != nil && checks[0].Status == pass && upstreamTLS.Status != fail {
+		checks = append(checks, checkOrigin(r.Upstream, edge, edge.DecoyRoutes(pack, true)))
 	}
 	posture := doctorCheck{"safety_posture", pass, "no deployment warnings"}
 	var warnings []string
@@ -159,24 +160,32 @@ func checkMetricsListener(r config.RuntimeConfig) doctorCheck {
 }
 
 func checkStoreTLS(r config.RuntimeConfig) doctorCheck {
-	const name = "store_tls_pair"
-	if r.StoreCAFile != "" {
-		data, err := readSmall(r.StoreCAFile, 1<<20)
+	return checkClientTLS("store", r.StoreCAFile, r.StoreTLSCert, r.StoreTLSKey)
+}
+
+func checkUpstreamTLS(r config.RuntimeConfig) doctorCheck {
+	return checkClientTLS("upstream", r.UpstreamCAFile, r.UpstreamTLSCert, r.UpstreamTLSKey)
+}
+
+func checkClientTLS(target, ca, cert, key string) doctorCheck {
+	name := target + "_tls_pair"
+	if ca != "" {
+		data, err := readSmall(ca, 1<<20)
 		if err != nil {
-			return doctorCheck{name, fail, "cannot read store CA file (maximum 1 MiB)"}
+			return doctorCheck{name, fail, "cannot read " + target + " CA file (maximum 1 MiB)"}
 		}
 		if !x509.NewCertPool().AppendCertsFromPEM(data) {
-			return doctorCheck{name, fail, "store CA file must contain at least one PEM-encoded X.509 certificate"}
+			return doctorCheck{name, fail, target + " CA file must contain at least one PEM-encoded X.509 certificate"}
 		}
 	}
-	if r.StoreTLSCert == "" && r.StoreTLSKey == "" {
-		if r.StoreCAFile != "" {
-			return doctorCheck{name, pass, "valid store CA file, no client certificate configured"}
+	if cert == "" && key == "" {
+		if ca != "" {
+			return doctorCheck{name, pass, "valid " + target + " CA file, no client certificate configured"}
 		}
-		return doctorCheck{name, pass, "store TLS files not configured"}
+		return doctorCheck{name, pass, target + " TLS files not configured"}
 	}
-	check := checkTLS(r.StoreTLSCert, r.StoreTLSKey)
-	return doctorCheck{name, check.Status, "store mTLS client — " + check.Message}
+	check := checkTLS(cert, key)
+	return doctorCheck{name, check.Status, target + " mTLS client — " + check.Message}
 }
 
 func checkExemptions(pack *rules.Snapshot) doctorCheck {
@@ -319,7 +328,7 @@ func checkTLS(cert, key string) doctorCheck {
 	return doctorCheck{name, pass, "matching TLS pair and current certificate"}
 }
 
-func checkOrigin(raw string, routes []enforce.DecoyRoute) doctorCheck {
+func checkOrigin(raw string, edge shield.Config, routes []enforce.DecoyRoute) doctorCheck {
 	const name = "upstream_and_decoy_collisions"
 	origin, err := url.Parse(raw)
 	if err != nil {
@@ -327,7 +336,12 @@ func checkOrigin(raw string, routes []enforce.DecoyRoute) doctorCheck {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	tc, err := edge.UpstreamTLSConfig()
+	if err != nil {
+		return doctorCheck{name, fail, "cannot load upstream TLS configuration"}
+	}
 	client := directClient()
+	client.Transport.(*http.Transport).TLSClientConfig = tc
 	defer client.CloseIdleConnections()
 	probe := func(method string, target *url.URL) (int, error) {
 		req, err := http.NewRequestWithContext(ctx, method, target.String(), nil)

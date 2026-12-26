@@ -600,3 +600,41 @@ func TestDemoTrigger(t *testing.T) {
 		t.Fatal("accepted mixed-mode result")
 	}
 }
+
+func TestReadinessDuringDrain(t *testing.T) {
+	c, err := live.New(live.Options{Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ready := func() bool { return ctx.Err() == nil }
+	metrics, err := MetricsServer(":0", c, nil, ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ui, err := NewLive("", c, LiveOptions{Tenant: "local", Token: []byte(testOperator), Ready: ready})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ui.Close()
+	for _, tc := range []struct {
+		path   string
+		status int
+		body   string
+	}{
+		{"/readyz", 200, "ok\n"}, {"/readyz", 503, "draining\n"}, {"/healthz", 200, "ok\n"},
+	} {
+		if tc.status == 503 {
+			cancel()
+		}
+		for _, srv := range []*http.Server{metrics, ui.HTTP} {
+			w := httptest.NewRecorder()
+			srv.Handler.ServeHTTP(w, localRequest("GET", tc.path, ""))
+			if w.Code != tc.status || w.Body.String() != tc.body || w.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("%s: %d %q", tc.path, w.Code, w.Body.String())
+			}
+		}
+	}
+}

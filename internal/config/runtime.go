@@ -16,6 +16,12 @@ type RuntimeConfig struct {
 	Mode                    string   `json:"mode"`
 	Listen                  string   `json:"listen"`
 	Upstream                string   `json:"upstream"`
+	UpstreamCAFile          string   `json:"upstream_ca_file,omitempty"`
+	UpstreamTLSCert         string   `json:"upstream_tls_cert,omitempty"`
+	UpstreamTLSKey          string   `json:"upstream_tls_key,omitempty"`
+	PreserveHost            bool     `json:"preserve_host,omitempty"`
+	DrainDelaySeconds       int      `json:"drain_delay_seconds,omitempty"`
+	ShutdownTimeoutSeconds  int      `json:"shutdown_timeout_seconds,omitempty"`
 	ConsoleListen           string   `json:"console_listen"`
 	MetricsListen           string   `json:"metrics_listen,omitempty"`
 	OperatorTokenFile       string   `json:"operator_token_file"`
@@ -53,7 +59,18 @@ type RuntimeConfig struct {
 }
 
 func DefaultRuntime() RuntimeConfig {
-	return RuntimeConfig{Tenant: "local", Mode: "shadow", NormalizeAcceptEncoding: true, FailOpen: true, PoWDifficulty: 16, Adapter: "envoy"}
+	return RuntimeConfig{Tenant: "local", Mode: "shadow", NormalizeAcceptEncoding: true, FailOpen: true, PoWDifficulty: 16, Adapter: "envoy", ShutdownTimeoutSeconds: 5}
+}
+
+func (r RuntimeConfig) ValidShutdown() bool {
+	return r.DrainDelaySeconds >= 0 && r.DrainDelaySeconds <= 300 &&
+		r.ShutdownTimeoutSeconds >= 1 && r.ShutdownTimeoutSeconds <= 300
+}
+
+func (r RuntimeConfig) ValidUpstreamTLS() bool {
+	return r.UpstreamCAFile != "-" && r.UpstreamTLSCert != "-" && r.UpstreamTLSKey != "-" &&
+		(r.UpstreamTLSCert == "") == (r.UpstreamTLSKey == "") &&
+		(r.UpstreamCAFile == "" && r.UpstreamTLSCert == "" || r.Upstream == "" || strings.HasPrefix(strings.ToLower(r.Upstream), "https://"))
 }
 
 func (r RuntimeConfig) ValidStoreSource() bool {
@@ -80,7 +97,8 @@ func LoadRuntime(r io.Reader) (RuntimeConfig, error) {
 	cfg := DefaultRuntime()
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if d.Decode(&cfg) != nil || len(bytes.Trim(data[d.InputOffset():], " \n\r\t")) > 0 || !cfg.ValidStoreSource() {
+	if d.Decode(&cfg) != nil || len(bytes.Trim(data[d.InputOffset():], " \n\r\t")) > 0 ||
+		!cfg.ValidStoreSource() || !cfg.ValidUpstreamTLS() || !cfg.ValidShutdown() {
 		return RuntimeConfig{}, ErrInvalid
 	}
 	cfg.CredentialHeaders, err = NormalizeCredentialHeaders(cfg.CredentialHeaders)

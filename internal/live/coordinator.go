@@ -33,6 +33,7 @@ type job struct {
 }
 
 var detectorIDs = enforce.LiveDetectorIDs()
+var upstreamErrorReasons = [...]string{"dns", "connect", "tls", "timeout", "canceled", "other"}
 var skipReasons = [...]string{"head", "upgrade", "no_body", "sse", "non_json", "unsupported_encoding", "global_budget_exceeded", "other"}
 var durationBounds = [...]time.Duration{100 * time.Microsecond, 500 * time.Microsecond, time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond, 25 * time.Millisecond, 50 * time.Millisecond}
 
@@ -62,6 +63,7 @@ type Coordinator struct {
 	responses, recordsInspected, sensitiveHits atomic.Uint64
 	settlementErrors, exemptionHits            atomic.Uint64
 	ledger                                     store.BudgetLedger
+	upstreamErrors                             [len(upstreamErrorReasons)]atomic.Uint64
 	skipped                                    [len(skipReasons)]atomic.Uint64
 	duration                                   [len(durationBounds) + 1]atomic.Uint64
 	durationNS                                 atomic.Uint64
@@ -566,6 +568,15 @@ func (c *Coordinator) dispatch(ctx context.Context, r RequestFacts) Decision {
 	return c.fallback(r)
 }
 
+// RecordUpstreamError never retains arbitrary error text as a metric label.
+func (c *Coordinator) RecordUpstreamError(reason string) {
+	i := slices.Index(upstreamErrorReasons[:], reason)
+	if i < 0 {
+		i = len(upstreamErrorReasons) - 1 // other
+	}
+	c.upstreamErrors[i].Add(1)
+}
+
 // Snapshot takes an ordered copy on each owner. No worker state escapes.
 func (c *Coordinator) Snapshot() LiveSnapshot {
 	pack := c.Rules()
@@ -595,6 +606,10 @@ func (c *Coordinator) Snapshot() LiveSnapshot {
 	s.DetectorHits = make(map[string]uint64, len(detectorIDs))
 	for i, id := range detectorIDs {
 		s.DetectorHits[id] = c.audit.hits[i].Load()
+	}
+	s.UpstreamErrors = make(map[string]uint64, len(upstreamErrorReasons))
+	for i, reason := range upstreamErrorReasons {
+		s.UpstreamErrors[reason] = c.upstreamErrors[i].Load()
 	}
 	s.D10ResponsesSkipped = make(map[string]uint64, len(skipReasons))
 	for i, reason := range skipReasons {

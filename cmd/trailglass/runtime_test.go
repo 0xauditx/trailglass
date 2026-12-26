@@ -155,15 +155,16 @@ func TestHelmDeploymentSecretsAndProbes(t *testing.T) {
 			t.Errorf("deployment missing %q", want)
 		}
 	}
-	for _, name := range []string{"store", "store-ca", "store-tls"} {
+	for _, name := range []string{"store", "store-ca", "store-tls", "upstream-ca", "upstream-tls"} {
 		if !strings.Contains(src, "mountPath: /var/run/trailglass/"+name+"\n              readOnly: true") {
 			t.Errorf("missing read-only mount for %s", name)
 		}
 	}
-	if strings.Count(src, "defaultMode: 0400") != 3 {
-		t.Fatal("all Redis Secret volumes must use mode 0400")
+	if strings.Count(src, "defaultMode: 0400") != 5 {
+		t.Fatal("all Redis and upstream TLS Secret volumes must use mode 0400")
 	}
-	if strings.Count(src, "path: /healthz\n              port: metrics") != 2 || strings.Count(src, "tcpSocket:") != 2 {
+	if strings.Count(src, "path: /healthz\n              port: metrics") != 1 ||
+		strings.Count(src, "path: /readyz\n              port: metrics") != 1 || strings.Count(src, "tcpSocket:") != 2 {
 		t.Fatal("both probes must use metrics HTTP health checks or TCP when disabled")
 	}
 }
@@ -174,7 +175,7 @@ func TestRuntimeWorker(t *testing.T) {
 	if os.Getenv("TRAILGLASS_TEST_CHILD") != "yes" {
 		return
 	}
-	if err := run([]string{"shield", "--listen", os.Getenv("TG_TEST_LISTEN"), "--metrics-listen", os.Getenv("TG_TEST_METRICS"), "--upstream", os.Getenv("TG_TEST_ORIGIN"), "--rules-dir", os.Getenv("TG_TEST_RULES"), "--state-dir", os.Getenv("TG_TEST_STATE"), "--mode=enforce", "--enable-simulated-writes", "--session-cookie=sid"}); err != nil {
+	if err := run([]string{"shield", "--drain-delay=1", "--shutdown-timeout=2", "--listen", os.Getenv("TG_TEST_LISTEN"), "--metrics-listen", os.Getenv("TG_TEST_METRICS"), "--upstream", os.Getenv("TG_TEST_ORIGIN"), "--rules-dir", os.Getenv("TG_TEST_RULES"), "--state-dir", os.Getenv("TG_TEST_STATE"), "--mode=enforce", "--enable-simulated-writes", "--session-cookie=sid"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -189,7 +190,16 @@ func TestRuntimeSIGHUPAndRestart(t *testing.T) {
 	}
 	client := &http.Client{Timeout: time.Second}
 	defer client.CloseIdleConnections()
-	var base string
+	var base, metricsBase string
+	probe := func(path string) int {
+		t.Helper()
+		resp, err := client.Get(metricsBase + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
 	start := func() *exec.Cmd {
 		t.Helper()
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -203,6 +213,7 @@ func TestRuntimeSIGHUPAndRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		metricsAddr := metrics.Addr().String()
+		metricsBase = "http://" + metricsAddr
 		metrics.Close()
 		if err = ln.Close(); err != nil {
 			t.Fatal(err)
@@ -225,13 +236,8 @@ func TestRuntimeSIGHUPAndRestart(t *testing.T) {
 			if resp, err := client.Get(base + "/ready"); err == nil {
 				resp.Body.Close()
 				if resp.StatusCode == 204 {
-					health, err := client.Get("http://" + metricsAddr + "/healthz")
-					if err != nil {
-						t.Fatal(err)
-					}
-					health.Body.Close()
-					if health.StatusCode != http.StatusOK {
-						t.Fatal("metrics listener health check failed")
+					if probe("/healthz") != 200 || probe("/readyz") != 200 {
+						t.Fatal("worker started with failing probes")
 					}
 					return cmd
 				}
@@ -241,9 +247,18 @@ func TestRuntimeSIGHUPAndRestart(t *testing.T) {
 		t.Fatal("worker startup timed out")
 		return nil
 	}
-	stop := func(cmd *exec.Cmd) {
-		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+	stop := func(cmd *exec.Cmd, sig os.Signal) {
+		if err := cmd.Process.Signal(sig); err != nil {
 			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(time.Second); probe("/readyz") != 503; {
+			if time.Now().After(deadline) {
+				t.Fatal("readiness did not fail during drain")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if probe("/healthz") != 200 || probe("/metrics") != 200 {
+			t.Fatal("lost liveness or metrics during drain")
 		}
 		if err := cmd.Wait(); err != nil {
 			t.Fatal(err)
@@ -281,7 +296,7 @@ func TestRuntimeSIGHUPAndRestart(t *testing.T) {
 	if code, _ = request("GET", "/profile", "blocked", token.Key); code != 403 {
 		t.Fatal("missing persisted block")
 	}
-	stop(cmd)
+	stop(cmd, syscall.SIGTERM)
 	cmd = start()
 	if code, _ = request("GET", "/profile", "blocked", ""); code != 403 {
 		t.Fatal("lost restriction on restart")
@@ -321,7 +336,7 @@ func TestRuntimeSIGHUPAndRestart(t *testing.T) {
 			t.Fatal("invalid rules replaced known good configuration")
 		}
 	}
-	stop(cmd)
+	stop(cmd, os.Interrupt)
 }
 
 func TestCredentialHeaderFlags(t *testing.T) {
@@ -359,5 +374,37 @@ func TestCredentialHeaderFlags(t *testing.T) {
 	}
 	if _, _, err := runtimeFlags("shield", []string{"--runtime-config", path}); err == nil {
 		t.Fatal("invalid JSON header accepted")
+	}
+}
+
+func TestUpstreamAndShutdownFlags(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.json")
+	const doc = `{"upstream":"https://example.test","upstream_ca_file":"root","upstream_tls_cert":"cert","upstream_tls_key":"key","preserve_host":true,"drain_delay_seconds":300,"shutdown_timeout_seconds":1}`
+	if err := os.WriteFile(path, []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, _, err := runtimeFlags("shield", []string{"--runtime-config", path})
+	if err != nil || r.UpstreamCAFile != "root" || r.UpstreamTLSCert != "cert" || r.UpstreamTLSKey != "key" ||
+		!r.PreserveHost || r.DrainDelaySeconds != 300 || r.ShutdownTimeoutSeconds != 1 {
+		t.Fatal("upstream or shutdown settings not loaded", err)
+	}
+	r, _, err = runtimeFlags("shield", []string{"--runtime-config", path, "--upstream-ca-file=ca", "--upstream-tls-cert=client.crt",
+		"--upstream-tls-key=client.key", "--preserve-host=false", "--drain-delay=0", "--shutdown-timeout=300"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := edgeConfig(r)
+	if err != nil || cfg.UpstreamCAFile != "ca" || cfg.UpstreamTLSCert != "client.crt" || cfg.UpstreamTLSKey != "client.key" ||
+		cfg.PreserveHost || r.DrainDelaySeconds != 0 || r.ShutdownTimeoutSeconds != 300 {
+		t.Fatal("CLI overrides not applied", err)
+	}
+	for _, args := range [][]string{
+		{"--drain-delay=-1"}, {"--drain-delay=301"}, {"--shutdown-timeout=0"}, {"--shutdown-timeout=301"},
+		{"--upstream-ca-file=-"}, {"--upstream-tls-key=key"}, {"--upstream-tls-cert=cert"},
+		{"--upstream=http://example.test", "--upstream-ca-file=ca"},
+	} {
+		if _, _, err := runtimeFlags("shield", args); !errors.Is(err, invalid) {
+			t.Errorf("invalid flags accepted %q", args)
+		}
 	}
 }
