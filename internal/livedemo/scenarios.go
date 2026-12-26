@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0xauditx/trailglass/internal/console"
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/evidence"
 	"github.com/0xauditx/trailglass/internal/live"
@@ -336,13 +337,18 @@ func (d *demo) simulatedWrite(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	_, err = syntheticKey(r)
+	return err
+}
+
+func syntheticKey(r result) (string, error) {
 	var token struct {
 		Key string `json:"api_key"`
 	}
-	if json.Unmarshal([]byte(r.body), &token) != nil || !strings.HasPrefix(token.Key, "tg_hk_") {
-		return errors.New("missing synthetic write token")
+	if r.code != 201 || r.header.Get("X-Demo-Origin") != "" || json.Unmarshal([]byte(r.body), &token) != nil || !strings.HasPrefix(token.Key, "tg_hk_") {
+		return "", errors.New("missing synthetic write token")
 	}
-	return nil
+	return token.Key, nil
 }
 
 func (d *demo) pathSweep(ctx context.Context) error {
@@ -422,30 +428,193 @@ func (d *demo) exfiltration(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		var payload struct {
-			Page      int
-			Customers []customer
-		}
-		if !r.gzip || json.Unmarshal([]byte(r.body), &payload) != nil || payload.Page != page || len(payload.Customers) != 50 {
-			return fmt.Errorf("invalid gzip customer page %d", page)
-		}
-		for i, row := range payload.Customers {
-			if row.ID != (page-1)*50+i+1 || row.Email == "" || row.Phone == "" || row.Balance <= 0 {
-				return fmt.Errorf("invalid customer on page %d", page)
-			}
+		if err := checkPage(r, page); err != nil {
+			return err
 		}
 	}
 	query := call{session: "GraphQL_Batch", path: "/graphql", jsonBody: dashboard}
 	if _, err := d.expect(ctx, query, 200, true); err != nil {
 		return err
 	}
+	query.jsonBody = batchQuery()
+	_, err := d.expect(ctx, query, 403, false)
+	return err
+}
+
+func checkPage(r result, page int) error {
+	var payload struct {
+		Page      int
+		Customers []customer
+	}
+	if !r.gzip || json.Unmarshal([]byte(r.body), &payload) != nil || payload.Page != page || len(payload.Customers) != 50 {
+		return fmt.Errorf("invalid gzip customer page %d", page)
+	}
+	for i, row := range payload.Customers {
+		if row.ID != (page-1)*50+i+1 || row.Email == "" || row.Phone == "" || row.Balance <= 0 {
+			return fmt.Errorf("invalid customer on page %d", page)
+		}
+	}
+	return nil
+}
+
+func batchQuery() string {
 	var batch strings.Builder
 	batch.WriteString(`{"query":"{ `)
 	for i := range 31 {
 		fmt.Fprintf(&batch, "page%d: customers(first:1,offset:%d) { id } ", i, i)
 	}
 	batch.WriteString(`}" }`)
-	query.jsonBody = batch.String()
-	_, err := d.expect(ctx, query, 403, false)
-	return err
+	return batch.String()
+}
+
+// Measure only this run's loopback responses. Background traffic and response-
+// side decisions can both change the coordinator's counters between requests.
+func (d *demo) trigger(ctx context.Context, scenario string) (console.DemoRunResult, error) {
+	suffix := "_" + strconv.FormatUint(d.runSeq.Add(1), 10)
+	out := console.DemoRunResult{Scenario: scenario, Mode: string(d.coord.Snapshot().Mode)}
+	send := func(c call) (result, error) {
+		r, err := d.request(ctx, c)
+		if err != nil {
+			return result{}, err
+		}
+		out.RequestsSent++
+		hit := r.header.Get("X-Demo-Origin") == "1"
+		if hit {
+			out.OriginHits++
+		}
+		switch {
+		case hit && (r.code == 200 || r.code == 404):
+		case !hit && r.code == 201:
+			out.DecoyIsolated++
+		case !hit && r.code == 429 && r.header.Get("X-Trailglass-Challenge") != "":
+			out.Challenged++
+		case !hit && r.code == 403:
+			out.Blocked++
+		default:
+			return result{}, fmt.Errorf("unexpected demo HTTP %d, origin=%t", r.code, hit)
+		}
+		return r, nil
+	}
+	switch scenario {
+	case "exfil":
+		out.Label = "API Data Drain (D10)"
+		c := call{session: "SimExfil" + suffix}
+		for page := 1; page <= 20; page++ {
+			c.path = fmt.Sprintf("/api/v1/customers?page=%d&limit=50", page)
+			out.RecordsAttempted += 50
+			r, err := send(c)
+			if err != nil {
+				return out, err
+			}
+			if r.code == 429 && !out.PoWSolved {
+				c.pass, err = d.solve(ctx, c.session, r)
+				if err != nil {
+					return out, err
+				}
+				out.PoWSolved = true
+				out.RequestsSent++ // The proof verification, in addition to the page retry.
+				r, err = send(c)
+				if err != nil {
+					return out, err
+				}
+			}
+			if r.code == 403 || r.code == 429 {
+				continue
+			}
+			if err := checkPage(r, page); err != nil {
+				return out, err
+			}
+			out.RecordsDelivered += 50
+		}
+		out.Outcome = "leaked"
+		switch {
+		case out.RecordsDelivered < out.RecordsAttempted:
+			out.Outcome = "protected"
+			out.Summary = fmt.Sprintf("circuit breaker stopped at %d/1,000 (%d protected)", out.RecordsDelivered, out.RecordsAttempted-out.RecordsDelivered)
+			if out.PoWSolved {
+				out.Summary = "PoW solved · " + out.Summary
+			}
+		case out.PoWSolved:
+			out.Summary = "PoW solved · still 1,000/1,000 leaked (challenge-only)"
+		case out.Mode == string(enforce.ModeShadow):
+			out.Summary = "1,000/1,000 records leaked (shadow observe-only)"
+		default:
+			out.Summary = "1,000/1,000 records leaked"
+		}
+	case "graphql":
+		out.Label = "GraphQL Alias Bomb"
+		c := call{session: "SimGraphQL" + suffix, path: "/graphql", jsonBody: dashboard}
+		if _, err := send(c); err != nil {
+			return out, err
+		}
+		c.jsonBody = batchQuery()
+		batch, err := send(c)
+		if err != nil {
+			return out, err
+		}
+		out.Summary = fmt.Sprintf("31 aliases → HTTP %d · %d/2 origin hits", batch.code, out.OriginHits)
+	case "decoy":
+		out.Label = "Honey-Key Replay"
+		write, err := send(call{session: "SimWrite" + suffix, path: "/api/v1/internal/tokens", jsonBody: `{"name":"demo"}`})
+		if err != nil {
+			return out, err
+		}
+		key, err := syntheticKey(write)
+		if err != nil {
+			return out, err
+		}
+		replay, err := send(call{session: "SimReplay" + suffix, path: profile, key: key})
+		if err != nil {
+			return out, err
+		}
+		out.Outcome = "isolated"
+		out.Summary = fmt.Sprintf("201 synthetic key · 0 write origin hits · replay HTTP %d", replay.code)
+	case "path_sweep":
+		out.Label = "Path Sweep (D08)"
+		misses := 0
+		for i := 1; i <= 45; i++ {
+			r, err := send(call{session: "SimSweep" + suffix, path: fmt.Sprintf("/api/v1/probe-%02d", i)})
+			if err != nil {
+				return out, err
+			}
+			if r.code == 404 {
+				misses++
+			}
+		}
+		out.Summary = fmt.Sprintf("%d × 404 · %d × 429 · %d × 403", misses, out.Challenged, out.Blocked)
+	case "office":
+		out.Label = "Normal Office Traffic"
+		ok := 0
+		for i := range 12 {
+			c := office[i%len(office)]
+			c.session = "Sim" + c.session + suffix
+			r, err := send(c)
+			if err != nil {
+				return out, err
+			}
+			if r.code == 200 {
+				ok++
+			} else {
+				d.disrupted.Add(1)
+			}
+		}
+		out.Outcome = "allowed"
+		if ok != 12 {
+			out.Outcome = "disrupted"
+		}
+		out.Summary = fmt.Sprintf("%d/12 HTTP 200 · %d disrupted", ok, 12-ok)
+	default:
+		return out, errors.New("unknown demo scenario")
+	}
+	if out.Outcome == "" {
+		switch {
+		case out.Blocked > 0:
+			out.Outcome = "blocked"
+		case out.Challenged > 0:
+			out.Outcome = "challenged"
+		default:
+			out.Outcome = "allowed"
+		}
+	}
+	return out, nil
 }

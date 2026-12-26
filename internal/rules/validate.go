@@ -2,10 +2,12 @@ package rules
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -28,6 +30,77 @@ type Behaviors struct {
 	PathSweep      PathSweep      `json:"d08_path_sweep"`
 	MultiToolchain MultiToolchain `json:"d09_multi_toolchain"`
 	ExfilBudget    ExfilBudget    `json:"d10_exfil_budget"`
+	MCPGuard       MCPGuard       `json:"d11_mcp_guard"`
+}
+
+type MCPGuard struct {
+	Window                  Window       `json:"window"`
+	MaxBatchSize            int          `json:"max_batch_size"`
+	ChallengeToolCalls      int          `json:"challenge_tool_calls"`
+	BlockToolCalls          int          `json:"block_tool_calls"`
+	ChallengeEnumCalls      int          `json:"challenge_enum_calls"`
+	SensitiveTools          ToolPatterns `json:"sensitive_tools"`
+	SensitiveToolBlockCalls int          `json:"sensitive_tool_block_calls"`
+	BlockedTools            ToolPatterns `json:"blocked_tools"`
+}
+
+// Keep the shared pattern lists immutable across copies of a rule snapshot.
+type ToolPatterns struct{ values []string }
+
+func (p ToolPatterns) MarshalJSON() ([]byte, error) { return json.Marshal(p.values) }
+
+func (p *ToolPatterns) UnmarshalJSON(data []byte) error {
+	var values []string
+	if err := json.Unmarshal(data, &values); err != nil {
+		return err
+	}
+	if len(values) > 128 {
+		return errors.New("too many d11 tool patterns")
+	}
+	for i, v := range values {
+		if v == "" || len(v) > 64 || strings.ToLower(v) != v || strings.TrimSpace(v) != v ||
+			strings.IndexFunc(v, unicode.IsControl) >= 0 || slices.Contains(values[:i], v) {
+			return errors.New("invalid or duplicate d11 tool pattern")
+		}
+	}
+	p.values = values
+	return nil
+}
+
+// MatchTool counts a call only once even when multiple sensitive patterns match.
+func (g MCPGuard) MatchTool(name string) (blocked, sensitive bool) {
+	name = strings.ToLower(name)
+	blocked = slices.Contains(g.BlockedTools.values, name)
+	for _, pattern := range g.SensitiveTools.values {
+		if strings.Contains(name, pattern) {
+			return blocked, true
+		}
+	}
+	return blocked, false
+}
+
+// MatchMCPTool avoids copying unrelated route overrides for each overflow call.
+func (s *Snapshot) MatchMCPTool(name string) (bool, bool) {
+	return s.behaviors.MCPGuard.MatchTool(name)
+}
+
+// An omitted D11 section gets defaults. An explicit section must be complete.
+func (g *MCPGuard) UnmarshalJSON(data []byte) error {
+	type guard MCPGuard
+	var v guard
+	if err := decode(data, &v); err != nil {
+		return err
+	}
+	if v.Window == 0 || v.MaxBatchSize < 1 || v.MaxBatchSize > 1_000_000 ||
+		!ordered(v.ChallengeToolCalls, v.BlockToolCalls, 1_000_000) ||
+		v.ChallengeEnumCalls < 1 || v.ChallengeEnumCalls > 1_000_000 ||
+		v.SensitiveToolBlockCalls < 1 || v.SensitiveToolBlockCalls > 1_000_000 ||
+		v.SensitiveTools.values == nil || v.BlockedTools.values == nil ||
+		len(v.SensitiveTools.values)+len(v.BlockedTools.values) > 128 {
+		return errors.New("invalid d11 MCP guard")
+	}
+	*g = MCPGuard(v)
+	return nil
 }
 
 type PathSweep struct {
@@ -78,7 +151,15 @@ func (l Limits) valid() bool {
 	return ordered(l.ChallengeRecords, l.BlockRecords, 1_000_000_000) && ordered(l.ChallengePages, l.BlockPages, 1_000_000)
 }
 
-func (b Behaviors) validate() error {
+func (b *Behaviors) validate() error {
+	if b.MCPGuard.Window == 0 {
+		b.MCPGuard = MCPGuard{
+			Window: Window(time.Minute), MaxBatchSize: 10,
+			ChallengeToolCalls: 30, BlockToolCalls: 60, ChallengeEnumCalls: 6,
+			SensitiveTools:          ToolPatterns{[]string{"export", "dump", "shell", "exec", "sql", "delete", "admin", "secret", "token"}},
+			SensitiveToolBlockCalls: 5, BlockedTools: ToolPatterns{[]string{}},
+		}
+	}
 	p, m, e := b.PathSweep, b.MultiToolchain, b.ExfilBudget
 	if p.Window == 0 || !p.Discount429 || p.MaxTrackedPathsPerScope > 4096 ||
 		!ordered(p.ChallengePaths, p.BlockPaths, p.MaxTrackedPathsPerScope) ||

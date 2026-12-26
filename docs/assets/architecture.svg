@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" width="1200" height="430" role="img" aria-label="Trailglass v4.0 Real-Time Defense Architecture">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#58e4bf"/>
+    </marker>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#87bbff"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fac369"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="430" rx="16" fill="#080e15"/>
+  <rect x="1" y="1" width="1198" height="428" rx="15" fill="none" stroke="#203142" stroke-width="1.5"/>
+
+  <text x="34" y="38" fill="#eef5fc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="19" font-weight="700">Trailglass v4.0 · Inline Data Plane &amp; Response-Aware Circuit Breaker</text>
+  <text x="34" y="59" fill="#8ea4bb" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">Zero external Go dependencies · Lock-free hot path · SIGHUP hot-reload for rules, TLS certificates and SIEM audit logs</text>
+
+  <!-- Column 1: Clients -->
+  <g transform="translate(34, 88)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <rect width="188" height="196" rx="12" fill="#0e1722" stroke="#25384b"/>
+    <text x="16" y="28" fill="#8ea4bb" font-size="11.5" font-weight="700">INCOMING TRAFFIC</text>
+    <rect x="14" y="42" width="160" height="30" rx="6" fill="#132232" stroke="#2c455d"/>
+    <text x="26" y="61" fill="#dbe8f5" font-size="12">Browsers &amp; SPAs</text>
+    <rect x="14" y="80" width="160" height="30" rx="6" fill="#1e1724" stroke="#53345e"/>
+    <text x="26" y="99" fill="#f0d9ff" font-size="12">Autonomous Agents</text>
+    <rect x="14" y="118" width="160" height="30" rx="6" fill="#161b2f" stroke="#3c4c7d"/>
+    <text x="26" y="137" fill="#d3dfff" font-size="12">MCP / JSON-RPC 2.0</text>
+    <rect x="14" y="156" width="160" height="30" rx="6" fill="#102527" stroke="#245452"/>
+    <text x="26" y="175" fill="#c7f5ea" font-size="12">CI / Dev NAT</text>
+  </g>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="222" y1="186" x2="256" y2="186" stroke="#58e4bf" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Column 2: Edge Ingress -->
+  <g transform="translate(262, 88)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <rect width="214" height="196" rx="12" fill="#10202e" stroke="#2f6660" stroke-width="1.4"/>
+    <text x="16" y="28" fill="#58e4bf" font-size="11.5" font-weight="700">EDGE INGRESS</text>
+    <rect x="14" y="42" width="186" height="44" rx="7" fill="#122c30" stroke="#2c6b63"/>
+    <text x="24" y="61" fill="#eaf9f5" font-size="12.5" font-weight="700">shield (Reverse Proxy)</text>
+    <text x="24" y="77" fill="#97c8be" font-size="10.5">TLS · JA4 · SIGHUP Certs</text>
+
+    <rect x="14" y="94" width="186" height="44" rx="7" fill="#132234" stroke="#2d4c6b"/>
+    <text x="24" y="113" fill="#e0eeff" font-size="12.5" font-weight="700">authorize (Gatekeeper)</text>
+    <text x="24" y="129" fill="#95b3d4" font-size="10.5">Envoy · Nginx · Traefik</text>
+
+    <text x="16" y="158" fill="#8ea4bb" font-size="10.5">• Bounded 16 KiB POST peek</text>
+    <text x="16" y="174" fill="#8ea4bb" font-size="10.5">• Accept-Encoding br→gzip</text>
+    <text x="16" y="190" fill="#8ea4bb" font-size="10.5">• PoW + Simulated Writes</text>
+  </g>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="476" y1="186" x2="510" y2="186" stroke="#58e4bf" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Column 3: Live Engine -->
+  <g transform="translate(516, 88)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <rect width="376" height="196" rx="12" fill="#101a26" stroke="#304860" stroke-width="1.4"/>
+    <text x="16" y="28" fill="#eef5fc" font-size="11.5" font-weight="700">TENANT-SHARDED LIVE ENGINE (D05–D11)</text>
+
+    <g transform="translate(14, 42)" font-size="11">
+      <rect width="110" height="32" rx="6" fill="#231c12" stroke="#6a5024"/>
+      <text x="10" y="20" fill="#fac369">D05 BOLA Sweep</text>
+      <rect x="118" width="116" height="32" rx="6" fill="#1b162d" stroke="#534284"/>
+      <text x="128" y="20" fill="#beacff">D06 Honey/Write</text>
+      <rect x="242" width="106" height="32" rx="6" fill="#231c12" stroke="#6a5024"/>
+      <text x="252" y="20" fill="#fac369">D07 JA4_c</text>
+
+      <rect y="40" width="110" height="32" rx="6" fill="#271419" stroke="#76353f"/>
+      <text x="10" y="60" fill="#ff888a">D08 Path Sweep</text>
+      <rect x="118" y="40" width="116" height="32" rx="6" fill="#231c12" stroke="#6a5024"/>
+      <text x="128" y="60" fill="#fac369">D09 Toolchain</text>
+      <rect x="242" y="40" width="106" height="32" rx="6" fill="#191b33" stroke="#475599"/>
+      <text x="252" y="60" fill="#9bb8ff">D11 MCP Guard</text>
+
+      <rect y="82" width="348" height="58" rx="8" fill="#102b2c" stroke="#58e4bf"/>
+      <text x="12" y="103" fill="#58e4bf" font-weight="700" font-size="12">D10 · Response-Aware Exfil &amp; GraphQL Breaker</text>
+      <text x="12" y="121" fill="#bfe7dc" font-size="10.5">Reserve before proxy → stream-count gzip/JSON records</text>
+      <text x="12" y="135" fill="#bfe7dc" font-size="10.5">→ settle budget → block page N+1 + fire async webhook</text>
+    </g>
+  </g>
+
+  <!-- Arrow 3 -> 4 (allow forward) -->
+  <line x1="892" y1="158" x2="942" y2="158" stroke="#58e4bf" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="898" y="149" fill="#58e4bf" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">allow</text>
+
+  <!-- Arrow 4 -> 3 (response stream feedback) -->
+  <line x1="948" y1="216" x2="898" y2="216" stroke="#fac369" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arrowAmber)"/>
+  <text x="897" y="232" fill="#fac369" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">settle</text>
+
+  <!-- Column 4: Origin -->
+  <g transform="translate(948, 88)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <rect width="218" height="196" rx="12" fill="#0e1722" stroke="#25384b"/>
+    <text x="16" y="28" fill="#87bbff" font-size="11.5" font-weight="700">PROTECTED ORIGIN</text>
+    <rect x="14" y="46" width="190" height="40" rx="7" fill="#132333" stroke="#2d4c6b"/>
+    <text x="26" y="70" fill="#e0eeff" font-size="12">REST / GraphQL APIs</text>
+    <rect x="14" y="96" width="190" height="40" rx="7" fill="#161b2f" stroke="#3c4c7d"/>
+    <text x="26" y="120" fill="#d3dfff" font-size="12">MCP Tool Servers</text>
+    <text x="16" y="160" fill="#8ea4bb" font-size="10.5">• Zero decoy/write hits</text>
+    <text x="16" y="177" fill="#8ea4bb" font-size="10.5">• Zero post-budget pages</text>
+  </g>
+
+  <!-- Bottom Row: 3 Production Backplanes -->
+  <line x1="369" y1="284" x2="369" y2="318" stroke="#87bbff" stroke-width="1.6" marker-end="url(#arrowBlue)"/>
+  <line x1="704" y1="284" x2="704" y2="318" stroke="#87bbff" stroke-width="1.6" marker-end="url(#arrowBlue)"/>
+  <line x1="1010" y1="284" x2="1010" y2="318" stroke="#87bbff" stroke-width="1.6" marker-end="url(#arrowBlue)"/>
+
+  <g transform="translate(34, 322)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <rect width="360" height="82" rx="11" fill="#0e1824" stroke="#274059"/>
+    <text x="16" y="26" fill="#87bbff" font-size="11.5" font-weight="700">STATE &amp; RULE PACKS</text>
+    <text x="16" y="48" fill="#cfe0f0" font-size="11.5">File store · Redis 6+ / Valkey ACL (RESP2+TLS)</text>
+    <text x="16" y="67" fill="#8ea4bb" font-size="11">Embedded JSON packs · trailglass learn · SIGHUP</text>
+  </g>
+
+  <g transform="translate(420, 322)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <rect width="360" height="82" rx="11" fill="#0e1824" stroke="#274059"/>
+    <text x="16" y="26" fill="#ff888a" font-size="11.5" font-weight="700">ASYNC ACTIVE REMEDIATION</text>
+    <text x="16" y="48" fill="#cfe0f0" font-size="11.5">Cloudflare Rules Lists · Nginx geo · CAEP Revoke</text>
+    <text x="16" y="67" fill="#8ea4bb" font-size="11">Slack · Feishu/Lark · Crash-safe 0600 journal</text>
+  </g>
+
+  <g transform="translate(806, 322)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <rect width="360" height="82" rx="11" fill="#0e1824" stroke="#274059"/>
+    <text x="16" y="26" fill="#58e4bf" font-size="11.5" font-weight="700">OBSERVABILITY &amp; OPERATOR CONSOLE</text>
+    <text x="16" y="48" fill="#cfe0f0" font-size="11.5">SIEM NDJSON (--audit-log) · War-Room UI</text>
+    <text x="16" y="67" fill="#8ea4bb" font-size="11">Prometheus /metrics · Grafana · Alertmanager</text>
+  </g>
+</svg>

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Trailglass · Live Shield</title>
+<title>Trailglass · Live Shield · War-Room</title>
 <style nonce="__NONCE__">
 :root{color-scheme:dark;--bg:#080e15;--surface:#101923;--border:#243241;--ink:#eaf2fb;--soft:#a4b5c8;--green:#58e4bf;--red:#ff888a;--blue:#87bbff;--amber:#fac369;--purple:#beacff;--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
 *{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 20% 0,#132234,transparent 55%),var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif}
@@ -15,18 +15,19 @@ button,select,input{border:1px solid #324558;border-radius:7px;background:#16233
 main{padding:20px 0 32px}.kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:12px}.kpis div,.panel,dialog{min-width:0;border-radius:13px;border:1px solid var(--border);background:linear-gradient(118deg,#121f2d,var(--surface) 70%);box-shadow:0 6px 26px #0108112a}
 .kpis div{display:flex;flex-direction:column;justify-content:space-between;gap:10px;position:relative;padding:16px 17px}.kpis div:first-child{background:linear-gradient(130deg,#123332,#102127);border-color:#24514f}.kpis strong{font:600 clamp(22px,2vw,32px)/1.1 var(--mono);letter-spacing:-.06em}.kpis span{color:#bfd0df;font-size:13px}
 #spark{width:42%;height:37px;position:absolute;bottom:14px;right:12px}.allow,.green{color:var(--green)}.block{color:var(--red)}.challenge{color:var(--amber)}.decoy_isolate{color:var(--purple)}.blue{color:var(--blue)}
-.meter{gap:20px;margin:13px 2px;flex-wrap:wrap;color:var(--soft);justify-content:space-between}.split{display:grid;grid-template-columns:minmax(0,1.24fr) minmax(0,1fr);gap:16px;margin-bottom:16px}
+.meter{gap:6px 16px;margin:13px 2px;flex-wrap:wrap;color:var(--soft);justify-content:space-between}.split{display:grid;grid-template-columns:minmax(0,1.24fr) minmax(0,1fr);gap:16px;margin-bottom:16px}
 .panel{display:flex;flex-direction:column;overflow:hidden}.bar{min-height:60px;padding:11px 18px;border-bottom:1px solid var(--border)}.legend{padding:12px 18px;flex-wrap:wrap;border-top:1px solid var(--border);gap:16px}.legend span:before{margin-right:7px}.legend small{margin-left:auto}
 #graph{display:flex;align-items:center;justify-content:center;flex:1;min-height:270px;background:radial-gradient(#223449 .8px,transparent .9px) 0 0/16px 16px,#0b141e;overflow:auto}#graph svg{width:100%;min-width:490px;max-height:320px}svg text{font:12px var(--mono);fill:var(--soft)}svg .node{font-weight:bold;font-size:14px;fill:var(--ink)}
 .links{stroke-dasharray:5 10;animation:trace 2s linear infinite}@keyframes trace{to{stroke-dashoffset:-45}}@media(prefers-reduced-motion:reduce){.links{animation:none}}
-#stream{height:330px;overflow:auto;scrollbar-width:thin}.entry{display:grid;grid-template-columns:70px 109px minmax(0,1fr) minmax(76px,146px) 10px;width:100%;align-items:center;gap:10px;padding:11px 16px;border:none;border-radius:0;border-bottom:1px solid var(--border);background:none;text-align:left}.entry .muted{overflow-wrap:anywhere}.entry:hover{background:#192a3c}.entry:focus-visible{outline-offset:-2px}.entry b{font-size:11px;text-align:center;border-radius:5px;background:color-mix(in srgb,currentColor 11%,transparent);padding:3px 4px}.clip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#stream{height:330px;overflow:auto;scrollbar-width:thin}.entry{display:grid;grid-template-columns:70px 109px minmax(0,1fr) minmax(76px,146px) 10px;width:100%;align-items:center;gap:10px;padding:11px 16px;border:none;border-radius:0;border-bottom:1px solid var(--border);background:none;text-align:left}.entry .muted{overflow-wrap:anywhere}.entry:hover{background:#192a3c}.entry:focus-visible{outline-offset:-2px}.entry b,.badge{font-size:11px;text-align:center;border-radius:5px;background:color-mix(in srgb,currentColor 11%,transparent);padding:3px 4px}.clip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .empty{padding:32px 12px;color:var(--soft);text-align:center}.table{overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:left}td,th{padding:11px 18px}th{font:500 12px system-ui;background:#0e1721}td{border-top:1px solid var(--border)}td:last-child,th:last-child{text-align:right}td .clip{max-width:25ch;display:block}td button{padding:5px 10px;margin-left:7px}
 .primary{color:#07261f;background:var(--green);font-weight:700;border-color:var(--green)}.primary:hover{background:#7df6d2}footer{padding:12px 2px}.small{padding:5px 10px;font-size:11px}#pages{padding:10px 18px;text-align:right}#pages button{margin-left:10px}
 dialog{padding:20px;color:var(--ink);width:min(650px,94vw)}dialog::backdrop{background:#030710c9;backdrop-filter:blur(4px)}pre{max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:15px;background:var(--bg);border-radius:9px;color:#cae1e9}
 form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{width:min(440px,94vw)}#notice{position:fixed;left:50%;transform:translateX(-50%);bottom:22px;max-width:90%;border-radius:10px;padding:12px 20px;background:#213549;box-shadow:0 3px 20px #0008}#notice:empty{display:none}
-.telemetry{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:7px;margin-bottom:14px}
-.chip{display:flex;justify-content:space-between;align-items:center;gap:5px;min-width:0;padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:#0e1721;font-size:12px;line-height:1.2;color:var(--soft)}
-.chip b{font:600 14px var(--mono);overflow-wrap:anywhere}
+.telemetry{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:7px;margin-bottom:14px}
+.chip{display:flex;justify-content:space-between;align-items:center;gap:6px;min-width:0;padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:#0e1721;font-size:12px;line-height:1.2;color:var(--soft)}
+.chip span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip b{font:600 14px var(--mono);white-space:nowrap;flex-shrink:0}
 .chip.hot{color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,#0e1721);border-color:color-mix(in srgb,var(--accent) 30%,var(--border))}
 .amber{--accent:var(--amber)}.red{--accent:var(--red)}.purple{--accent:var(--purple)}
 .lower{grid-template-columns:minmax(0,.93fr) minmax(0,1.07fr);margin-bottom:0}
@@ -48,15 +49,15 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
  .top{min-height:62px;padding-block:9px}main{padding:14px 0}
  .kpis div{padding:12px 16px;gap:7px}.meter{margin:10px 2px}
  .bar{min-height:50px;padding:8px 16px}.legend{padding:9px 16px}
- .split{gap:14px}.telemetry+.split{margin-bottom:14px}
+ .split{gap:14px}.split:has(+.lower){margin-bottom:14px}
  #stream{height:279px}#graph{min-height:225px}#graph svg{max-height:242px}
  .entry{padding:8px 14px}.lower .group button{padding:5px 10px}
 }
-@media(max-width:1350px){.telemetry{grid-template-columns:repeat(4,minmax(0,1fr))}.lower{grid-template-columns:1fr}}
+@media(max-width:1350px){.telemetry{grid-template-columns:repeat(3,minmax(0,1fr))}.lower{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:1140px){.kpis{grid-template-columns:repeat(3,1fr)}.split{grid-template-columns:1fr}.kpis div{padding:13px}#graph svg{max-width:730px}#graph{min-height:220px}}
 @media(max-width:740px){.top{justify-content:center}.kpis{grid-template-columns:repeat(2,1fr);gap:8px}.modes button{padding:6px 12px}.bar{padding:12px}.meter{gap:8px}.group{gap:8px}h1{font-size:14px}.entry{grid-template-columns:58px 94px minmax(0,1fr) minmax(72px,30%);gap:6px;padding:11px 8px;font-size:11px}.entry time,.entry b{font-size:10px}.entry span:last-child{display:none}#graph{justify-content:start}.legend{padding:10px 12px;gap:10px}.legend small{margin-left:0}.kpis span{font-size:12px}td,th{padding:10px}#spark{width:32%}}
 @media(max-width:740px){
- .telemetry{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+ .telemetry{gap:6px}.chip{flex-direction:column;justify-content:start;text-align:center}.chip b{margin-top:auto}
  .chip{padding:8px}.split{grid-template-columns:minmax(0,1fr)}.lower .table{max-height:340px}
  .lower .bar{gap:8px}.lower h2{font-size:15px}
  .lower table,.lower tbody{display:block;white-space:normal}
@@ -69,6 +70,55 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
  .lower td.empty,.baselines td:first-child,.baselines td:nth-child(3),#blocks td:last-child{grid-column:1/-1}
  .baselines td:nth-child(2){grid-row:2}.baselines td:nth-child(4){grid-row:2;grid-column:2}
  #blocks td:last-child button{margin:2px 6px 0 0;padding:6px 12px}
+}
+.status{padding:4px 10px;border:1px solid color-mix(in srgb,currentColor 30%,transparent);border-radius:16px;background:color-mix(in srgb,currentColor 7%,transparent);font-weight:650;letter-spacing:.05em}
+.meter b{color:var(--ink);font-weight:600}
+#simulator{margin-bottom:14px;padding:12px 16px 14px;border-color:#28504f;background:linear-gradient(110deg,#102728,#101b27 50%,#101923)}
+#simulator[hidden]{display:none}
+#simulator h2{display:flex;align-items:center;gap:10px}
+#simulator h2 span{color:var(--green);font:600 10px var(--mono);letter-spacing:.1em;border:1px solid #2a6058;border-radius:5px;padding:3px 6px}
+#runStatus{display:flex;align-items:center;gap:8px}
+#simulator[aria-busy=true] #runStatus::before{content:"";width:10px;height:10px;border:2px solid #315d5a;border-top-color:var(--green);border-radius:50%;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){#simulator[aria-busy=true] #runStatus::before{animation:none}}
+#scenarios,#comparison{display:grid;gap:9px;margin-top:10px;grid-template-columns:repeat(5,minmax(0,1fr))}
+#scenarios button{display:flex;align-items:center;justify-content:center;gap:9px;padding:9px 5px;font:600 13px/1.35 system-ui}
+#scenarios button span{font-size:11px;color:var(--green)}
+#scenarios button:is(:hover,[aria-pressed=true]){background:#193b39;border-color:#419384;color:#c6ffef}
+#comparison{grid-template-columns:repeat(3,minmax(0,1fr))}
+#comparison div{display:flex;align-items:center;gap:12px;padding:7px 12px;border-left:2px solid currentColor;background:#08121b99;border-radius:2px 6px 6px 2px}
+#comparison b{font:600 11px var(--mono);letter-spacing:.06em}
+#comparison span{font-size:13px;font-variant-numeric:tabular-nums}
+#comparison .measured{color:var(--ink)}
+#evidence{display:grid;grid-template-columns:1fr 1fr;gap:12px 18px;border:1px solid var(--border);border-radius:9px;padding:16px;background:#0b151f}
+#evidence:empty{display:none}
+#evidence dt{font-size:12px;color:var(--soft)}
+#evidence dd{margin:4px 0 0;font:13px/1.5 var(--mono);overflow-wrap:anywhere}
+.badge{display:inline-block;font-weight:700;padding:3px 8px}
+#raw summary{cursor:pointer;color:var(--blue);font:13px var(--mono)}
+#raw{margin-top:14px}
+#stamp{white-space:nowrap}
+@media(max-width:1050px){
+ #scenarios{grid-template-columns:repeat(3,minmax(0,1fr))}
+ #comparison div{align-items:start;flex-direction:column;gap:4px}
+}
+@media(max-width:740px){
+ .top{gap:8px}.top .group{flex-wrap:wrap;justify-content:center}.modes button{padding-inline:9px}
+ .meter{font-size:11px}.meter span{overflow-wrap:anywhere}
+ .chip{font-size:11px;padding:7px 3px}
+ #simulator{padding:12px}#simulator .row{gap:6px}
+ #scenarios{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+ #scenarios button{font-size:12px;gap:5px;min-height:42px}
+ #scenarios button:last-child{grid-column:1/-1}
+ #comparison{grid-template-columns:minmax(0,1fr);gap:5px}
+ #comparison div{display:grid;grid-template-columns:74px 1fr;padding:6px 8px;align-items:center}
+ #comparison span{font-size:12px}
+ .entry{grid-template-columns:54px 96px minmax(0,1fr);row-gap:2px}
+ .entry .muted{grid-column:3;font-size:10px}
+ .entry time,.entry b{grid-row:span 2}
+ #graph{min-height:160px}#graph svg{min-width:0}
+ #evidence{grid-template-columns:minmax(0,1fr);gap:9px;padding:12px}
+ dialog{padding:15px}
 }
 </style>
 </head>
@@ -91,8 +141,22 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
 <div><span>Active Scoped Blocks</span><strong id="active">—</strong></div>
 <div><span>Degraded / Dropped</span><strong id="drops">—</strong></div>
 </div>
-<div class="meter"><span id="scope"></span><span id="context"></span></div>
+<div class="meter">
+<span id="scope"></span>
+<span title="Estimated from cumulative decision latency buckets">Decision P50 <b id="p50">—</b> · P99 <b id="p99">—</b></span>
+<span>D10 inspected <b id="coverage">—</b> responses</span>
+<span id="context"></span>
+</div>
 <div class="telemetry" id="telemetry" role="group" aria-label="Detector telemetry"></div>
+<section class="panel" id="simulator" hidden aria-labelledby="simTitle">
+<div class="row"><h2 id="simTitle">Attack simulator <span>SANDBOX</span></h2><small id="runStatus" role="status">Choose a scenario, then switch modes to compare.</small></div>
+<div id="scenarios"></div>
+<div id="comparison" aria-live="polite">
+<div class="blue"><b>SHADOW</b><span id="result-shadow"></span></div>
+<div class="challenge"><b>CHALLENGE</b><span id="result-challenge"></span></div>
+<div class="green"><b>ENFORCE</b><span id="result-enforce"></span></div>
+</div>
+</section>
 <div class="split">
 <section class="panel">
 <div class="bar"><h2>Swarm correlation</h2><button id="edges" class="small">Inspect evidence ↗</button></div>
@@ -100,7 +164,7 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
 <div class="legend"><span class="green">Linked</span><span class="challenge">Provisional</span><span class="block">Auto-revoked</span><small id="revoked"></small></div>
 </section>
 <section class="panel">
-<div class="bar"><h2>Live decision stream</h2><select id="filter" aria-label="Filter decisions"><option value="">All decisions</option><option value="alerts">Interventions</option><option value="block">Block</option><option value="challenge">Challenge</option><option value="decoy_isolate">Decoy isolate</option><option value="allow">Allow</option></select></div>
+<div class="bar"><h2>Live decision stream</h2><select id="filter" aria-label="Filter decisions"><option value="alerts" selected>Interventions</option><option value="">All decisions</option><option value="block">Block</option><option value="challenge">Challenge</option><option value="decoy_isolate">Decoy isolate</option><option value="allow">Allow</option></select></div>
 <div id="stream" tabindex="0"></div>
 </section>
 </div>
@@ -115,10 +179,11 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
 <div id="pages"></div>
 </section>
 </div>
-<footer class="row"><small>Allowlist pauses D05 and D08–D10 detection for 15 min. Existing blocks stay in force until unblocked or expired.</small><small id="runtime"></small><small id="stamp"></small></footer>
+<footer class="row"><small>Allowlist pauses D05 and D08–D11 detection for 15 min. Existing blocks stay in force until unblocked or expired.</small><small id="runtime"></small><small id="stamp"></small></footer>
 </main>
 <div id="notice" role="status"></div>
-<dialog id="details"><div class="row"><h2 id="heading"></h2><div class="group"><button id="copy">Copy JSON</button><button id="close">Close ×</button></div></div><p id="copyStatus" role="status"></p><pre id="data"></pre></dialog>
+<dialog id="details"><div class="row"><h2 id="heading"></h2><div class="group"><button id="copy">Copy JSON</button><button id="close">Close ×</button></div></div><p id="copyStatus" role="status"></p><dl id="evidence"></dl>
+<details id="raw"><summary>Raw JSON</summary><pre id="data"></pre></details></dialog>
 <dialog id="login"><form method="dialog"><h2>Operator authentication</h2><label>Local operator token<input type="password" id="secret" autocomplete="off" required maxlength="4096"></label><small>Held in memory for this page only.</small><div class="row"><button type="button" id="cancelAuth">Cancel</button><button class="primary" value="ok">Continue</button></div></form></dialog>
 <dialog id="manual"><form method="dialog" id="newBlock">
 <h2>New scoped block</h2><label>Scope<select id="kind"><option>session</option><option>fingerprint_net</option><option>honey_key</option><option>network</option></select></label>
@@ -151,10 +216,80 @@ function svg(parent,tag,attrs,value){
  return n;
 }
 function inspect(heading,value){
- text('copyStatus','');text('heading',heading);text('data',JSON.stringify(value,null,2));$('details').showModal();
+ text('copyStatus','');text('heading',heading);text('data',JSON.stringify(value,null,2));
+ const d=value.decision,card=$('evidence');
+ card.replaceChildren();$('raw').open=!d;
+ if(d){
+  const at=v=>!v||v.startsWith('0001-')?'—':new Date(v).toISOString().slice(0,19).replace('T',' ')+' UTC';
+  const reason=(d.reason_codes||[]).map(code=>reasons[code]?.split(' / ')[1]||code.replaceAll('_',' ')).join(' · ');
+  for(const [name,v] of [
+   ['Action',d.action.toUpperCase()],['Detector',d.detector_id],['Reason',reason],['Scope',d.scope],
+   ['Target ref',d.target_ref],['JA4',d.ja4],['Mode',d.mode.toUpperCase()],['Remediation receipts',fmt(value.receipts.length)],
+   ['Decided at',at(d.decided_at)],['Expires at',at(d.expires_at)]
+  ]){
+   const field=el('div'),content=el('dd');
+   if(name==='Action')content.append(el('span',v,'badge '+d.action));
+   else content.textContent=v||'—';
+   field.append(el('dt',name),content);card.append(field);
+  }
+ }
+ $('details').showModal();$('details').scrollTop=0;
 }
 const modes=document.querySelectorAll('[data-mode]');
-let model,token='',busy=false,reading=false,page=0,toast;
+let model,token='',busy=false,reading=false,queued=false,page=0,toast,lastSyncAt=0;
+const scenarios=[
+ ['exfil','API Data Drain (D10)'],['graphql','GraphQL Alias Bomb'],['decoy','Honey-Key Replay'],
+ ['path_sweep','Path Sweep (D08)'],['office','Normal Office Traffic']
+];
+const runs=new Map();
+function setBusy(value){
+ busy=value;
+ for(const b of modes)b.disabled=value;
+ for(const b of $('scenarios').children)b.disabled=value;
+}
+function compare(scenario){
+ for(const b of $('scenarios').children)b.setAttribute('aria-pressed',b.dataset.scenario===scenario);
+ for(const b of modes){
+  const mode=b.dataset.mode,cell=$('result-'+mode),run=runs.get(scenario+':'+mode);
+  cell.className=run?'measured':'muted';
+  cell.title=run?.summary||'';
+  if(!run){cell.textContent='No run yet';continue}
+  if(scenario!=='exfil'){cell.textContent=run.summary;continue}
+  const protectedCount=run.records_attempted-run.records_delivered;
+  const records=fmt(protectedCount||run.records_delivered)+'/'+fmt(run.records_attempted);
+  cell.textContent=records+(protectedCount?' protected':' leaked')+(run.pow_solved?' · PoW solved':'')+(run.blocked?' · 403':'');
+ }
+}
+function simulator(){
+ const panel=$('simulator');
+ panel.hidden=model.demo!==true;
+ if(panel.hidden||$('scenarios').childElementCount)return;
+ for(const [scenario,label] of scenarios){
+  const b=button(label,()=>simulate(scenario,label));
+  b.dataset.scenario=scenario;
+  b.prepend(el('span','▶'));
+  $('scenarios').append(b);
+ }
+ compare('exfil');
+}
+async function simulate(scenario,label){
+ if(busy||model?.demo!==true)return;
+ setBusy(true);compare(scenario);
+ $('simulator').setAttribute('aria-busy','true');
+ text('runStatus','Running '+label+' · '+model.mode.toUpperCase());
+ try{
+  token=await auth(true);
+  const r=await fetch('/api/demo/trigger',{method:'POST',headers:{'X-Trailglass-Operator':token,'Content-Type':'application/json'},
+   body:JSON.stringify({scenario}),signal:AbortSignal.timeout(12000)});
+  if(r.status===401)token='';
+  if(r.status===409){text('runStatus','Another run is active or policy changed. Check the mode and try again.');return}
+  if(!r.ok){text('runStatus','Run failed · HTTP '+r.status);return}
+  const run=await r.json();
+  runs.set(scenario+':'+run.mode,run);compare(scenario);
+  text('runStatus',run.mode.toUpperCase()+' · '+fmt(run.requests_sent)+' requests · '+fmt(run.origin_hits)+' origin hits · '+fmt(run.challenged)+' challenged · '+fmt(run.blocked)+' blocked');
+ }catch{ text('runStatus','Could not confirm the result. Check the live connection.') }
+ finally{$('simulator').setAttribute('aria-busy','false');setBusy(false);refresh()}
+}
 const trend=[];
 function notify(message){
  clearTimeout(toast);text('notice',message);toast=setTimeout(()=>text('notice',''),5000);
@@ -177,7 +312,7 @@ async function auth(demo){
 }
 async function command(path,body,label,method='POST'){
  if(busy||!model)return;
- busy=true;
+ setBusy(true);
  const revision=model.revision;
  try{
   token=await auth(model.demo);
@@ -189,7 +324,7 @@ async function command(path,body,label,method='POST'){
   if(!r.ok){notify('Command rejected ('+r.status+'). Check the scope, ref and reason code.');return}
   notify(label);
  }catch{notify('Could not confirm this change. Check the operator log.')}
- finally{busy=false;refresh()}
+ finally{setBusy(false);refresh()}
 }
 for(const b of modes)b.addEventListener('click',()=>{
  const mode=b.dataset.mode;
@@ -218,8 +353,8 @@ $('copy').addEventListener('click',async()=>{
 });
 const chips=[
  ['D05 BOLA','D05','amber'],['D06 Decoy','D06','purple'],['D07 JA4_c','D07','amber'],
- ['D08 Path Sweep','D08','red'],['D09 Toolchain','D09','amber'],['D10 Exfil/GraphQL','D10','red'],
- ['D10 Inspected','d10_records_inspected','purple'],['Audit Drops','audit_log_drops','red']
+ ['D08 Path Sweep','D08','red'],['D09 Toolchain','D09','amber'],['D10 Exfil','D10','red'],
+ ['D11 MCP','D11','red'],['D10 Records','d10_records_inspected','purple'],['Audit Drops','audit_log_drops','red']
 ].map(([label,key,color])=>{
  const chip=el('div',null,'chip '+color),count=el('b','0');
  chip.append(el('span',label),count);$('telemetry').append(chip);
@@ -277,6 +412,23 @@ async function refreshProfile(){
   baselines(profile.routes);
  }catch{baselines(null)}
 }
+// Linear interpolation inside cumulative histogram buckets. The last
+// bucket is open-ended, so only its lower bound can be reported.
+function latency(q){
+ const buckets=model.decide_duration_seconds_bucket||[];
+ const rank=q*buckets.at(-1)?.count;
+ if(!rank)return '—';
+ const format=s=>s<.001?Math.round(s*1e6)+' µs':Number((s*1000).toFixed(2))+' ms';
+ let lower=0,previous=0;
+ for(const {le,count} of buckets){
+  if(count>=rank){
+   if(le==='+Inf')return '>'+format(lower);
+   return format(lower+(Number(le)-lower)*(rank-previous)/(count-previous));
+  }
+  lower=Number(le);previous=count;
+ }
+ return '—';
+}
 function summary(){
  const s=model.blast_radius_summary;
  const n=model.counters.observation_drops+model.counters.remediation_drops;
@@ -291,7 +443,9 @@ function summary(){
   'Scope Breakdown  ·  session '+(s.session||0)+' / fingerprint_net '+(s.fingerprint_net||0)+' / honey_key '+(s.honey_key||0)+' / network '+(s.network||0));
  text('runtime','Rules v'+model.rules_version+' ('+model.rules_hash.slice(0,8)+') · Store: '+model.store_backend);
  text('context',model.tenant_ref+'  ·  '+fmt(model.total_requests)+' requests  ·  revision '+model.revision);
- text('stamp',new Date().toISOString().slice(11,19)+' UTC');
+ text('p50',latency(.5));text('p99',latency(.99));
+ const total=model.counters.d10_responses,skipped=Object.values(model.d10_responses_skipped||{}).reduce((n,v)=>n+v,0);
+ text('coverage',fmt(Math.max(0,total-skipped))+' / '+fmt(total));
  for(const b of modes)b.setAttribute('aria-pressed',b.dataset.mode===model.mode);
 }
 const short=s=>s.length>17?s.slice(0,9)+'…'+s.slice(-6):s;
@@ -343,7 +497,8 @@ const reasons={
  bola_unauthorized_sweep:'D05 / Denied sweep',honey_key_submitted:'D06 / Honey key',confirmed_policy_violation:'D03 / Policy violation',
  path_sweep_burst:'D08 / Path sweep',path_sweep_velocity:'D08 / Path velocity',multi_toolchain_burst:'D09 / Multi-toolchain',
  api_exfiltration_budget:'D10 / Exfil budget',api_exfiltration_warning:'D10 / Exfil warning',graphql_policy_block:'D10 / GraphQL policy',
- graphql_abuse:'D10 / GraphQL abuse',decoy_simulated_write:'D06 / Simulated write'
+ graphql_abuse:'D10 / GraphQL abuse',decoy_simulated_write:'D06 / Simulated write',
+ mcp_batch_limit:'D11 / MCP batch',mcp_tool_budget:'D11 / MCP budget',mcp_tool_abuse:'D11 / MCP abuse'
 };
 function stream(){
  if(!model)return;
@@ -390,20 +545,36 @@ function blocks(){
  if(pages>1)nav.replaceChildren(el('small',(page+1)+' / '+pages),button('Previous',()=>{page--;blocks()}),button('Next',()=>{page++;blocks()}));
 }
 async function refresh(){
- if(reading)return;
+ if(reading){queued=true;return}
  reading=true;
  const profile=refreshProfile();
  try{
   const r=await fetch('/api/live/snapshot',{signal:AbortSignal.timeout(8000)});
   if(!r.ok)throw Error();
   model=await r.json();
-  summary();telemetry();graph();stream();blocks();
-  $('status').className='status green';text('status',model.demo?'Local demo':'Live');
- }catch{offline()}finally{await profile;reading=false}
+  summary();telemetry();simulator();graph();stream();blocks();
+  lastSyncAt=Date.now();syncFailed=false;
+  text('stamp','Synced '+new Date(lastSyncAt).toISOString().slice(11,19)+' UTC');
+  freshness();
+ }catch{syncFailed=true;freshness()}
+ finally{
+  await profile;
+  reading=false;
+  if(queued){queued=false;refresh()}
+ }
 }
-function offline(){$('status').className='status challenge';text('status','Feed interrupted')}
+let syncFailed=false;
+function freshness(){
+ const disconnected=syncFailed||events.readyState!==EventSource.OPEN;
+ const stale=Date.now()-lastSyncAt>5000;
+ const label=disconnected?'DISCONNECTED':stale?'STALE (>5s)':'LIVE';
+ if($('status').textContent===label)return;
+ $('status').className='status '+(disconnected?'block':stale?'challenge':'green');
+ text('status',label);
+}
 const events=new EventSource('/api/live/events');
-events.onmessage=refresh;events.onerror=offline;
+events.onmessage=refresh;events.onerror=freshness;
+setInterval(freshness,1000);
 </script>
 </body>
 </html>

@@ -21,6 +21,15 @@ type RequestSignals struct {
 	PageSize             int
 	GraphQLIntrospection bool
 	GraphQLAliases       int
+	MCPDetected          bool
+	MCPBatchSize         int
+	MCPToolCalls         int
+	MCPEnumCalls         int
+	MCPToolNames         []string `json:"-"`
+	MCPToolCounts        []int    `json:"-"`
+	MCPOverflowBlocked   bool     `json:"-"`
+	MCPOverflowSensitive int      `json:"-"`
+	MCPTruncated         bool
 }
 
 func InspectRequest(r *http.Request, maxBodyBytes int) RequestSignals {
@@ -29,6 +38,12 @@ func InspectRequest(r *http.Request, maxBodyBytes int) RequestSignals {
 
 // InspectRequestWithPaths also accepts exact deployment-specific GraphQL paths.
 func InspectRequestWithPaths(r *http.Request, maxBodyBytes int, paths []string) RequestSignals {
+	return InspectRequestWithTools(r, maxBodyBytes, paths, nil)
+}
+
+// InspectRequestWithTools classifies calls that cannot fit in the bounded
+// name list immediately. The matcher must not retain the name.
+func InspectRequestWithTools(r *http.Request, maxBodyBytes int, paths []string, matchOverflow func(string) (bool, bool)) RequestSignals {
 	var out RequestSignals
 	if r == nil || r.URL == nil {
 		return out
@@ -51,21 +66,39 @@ func InspectRequestWithPaths(r *http.Request, maxBodyBytes int, paths []string) 
 			}
 		}
 	}
-	if r.Method != http.MethodPost || r.Body == nil || r.Body == http.NoBody || (!strings.Contains(strings.ToLower(r.URL.Path), "graphql") && !slices.Contains(paths, r.URL.Path)) {
+	if r.Method != http.MethodPost || r.Body == nil || r.Body == http.NoBody {
+		return out
+	}
+	path := strings.ToLower(r.URL.Path)
+	graphql := strings.Contains(path, "graphql") || slices.Contains(paths, r.URL.Path)
+	mcp := strings.Contains(path, "mcp") || strings.Contains(path, "jsonrpc") ||
+		strings.Contains(path, "/rpc") || strings.Contains(path, "/messages") ||
+		r.Header.Values("Mcp-Protocol-Version") != nil || r.Header.Values("Mcp-Session-Id") != nil
+	if !graphql && !mcp {
 		return out
 	}
 	if enc := encoding(r.Header); enc != "" && enc != "identity" {
 		return out
 	}
 	t := mediaType(r.Header)
-	if t != "application/json" && t != "application/graphql" {
+	if t != "application/json" && !(graphql && t == "application/graphql") {
 		return out
 	}
 	if maxBodyBytes <= 0 {
 		maxBodyBytes = defaultPeek
 	}
+	mcp = mcp && t == "application/json"
+	if mcp {
+		maxBodyBytes = min(maxBodyBytes, defaultPeek)
+	}
+	limit := maxBodyBytes
+	if mcp && r.ContentLength <= 0 {
+		// Only unknown-length streams need a lookahead byte to distinguish
+		// exact fits from truncation. Replay it, but never parse it.
+		limit++
+	}
 	orig := r.Body
-	peeked, err := io.ReadAll(io.LimitReader(orig, int64(maxBodyBytes)))
+	peeked, err := io.ReadAll(io.LimitReader(orig, int64(limit)))
 	// Replay a transport failure as well as the prefix, even if the original
 	// reader produced the error only once. Close still reaches the real body.
 	var tail io.Reader = orig
@@ -73,9 +106,14 @@ func InspectRequestWithPaths(r *http.Request, maxBodyBytes int, paths []string) 
 		tail = &replayError{Reader: orig, err: err}
 	}
 	r.Body = &replayBody{Reader: io.MultiReader(bytes.NewReader(peeked), tail), Closer: orig}
+	if mcp {
+		out.MCPTruncated = len(peeked) > maxBodyBytes || r.ContentLength > int64(maxBodyBytes)
+		peeked = peeked[:min(len(peeked), maxBodyBytes)]
+		inspectJSONRPC(peeked, &out, matchOverflow)
+	}
 	if t == "application/graphql" {
 		inspectGraphQL(string(peeked), &out)
-	} else {
+	} else if graphql {
 		inspectEnvelope(peeked, &out)
 	}
 	return out

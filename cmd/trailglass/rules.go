@@ -73,11 +73,14 @@ func rulesCommand(args []string, out io.Writer) error {
 func listRules(out io.Writer, pack *rules.Snapshot, asJSON bool) error {
 	profiles, decoys, b := pack.Profiles(), pack.Decoys(true), pack.Behaviors()
 	p, m, e := b.PathSweep, b.MultiToolchain, b.ExfilBudget
+	g := b.MCPGuard
+	const requiredBehaviors, totalBehaviors = 3, 4
 	if asJSON {
 		// Window implements text decoding only. Use the same duration strings as the pack.
 		return json.NewEncoder(out).Encode(map[string]any{
 			"version": pack.Version(), "sha256": pack.Hash(),
-			"counts":   map[string]int{"profiles": len(profiles), "behaviors": 3, "decoys": len(decoys)},
+			// Keep the v2 required-section count stable for existing consumers.
+			"counts":   map[string]int{"profiles": len(profiles), "behaviors": requiredBehaviors, "behaviors_total": totalBehaviors, "decoys": len(decoys)},
 			"profiles": profiles, "decoys": decoys, "behaviors": map[string]any{
 				"d08_path_sweep": struct {
 					rules.PathSweep
@@ -91,11 +94,15 @@ func listRules(out io.Writer, pack *rules.Snapshot, asJSON bool) error {
 					rules.ExfilBudget
 					Window string `json:"window"`
 				}{e, time.Duration(e.Window).String()},
+				"d11_mcp_guard": struct {
+					rules.MCPGuard
+					Window string `json:"window"`
+				}{g, time.Duration(g.Window).String()},
 			},
 		})
 	}
 	var buf strings.Builder
-	fmt.Fprintf(&buf, "Rule pack %s  SHA-256 %s\n%d profiles · 3 behaviors · %d decoys\n\nProfiles\n", pack.Version(), pack.Hash(), len(profiles), len(decoys))
+	fmt.Fprintf(&buf, "Rule pack %s  SHA-256 %s\n%d profiles · %d behaviors · %d decoys\n\nProfiles\n", pack.Version(), pack.Hash(), len(profiles), totalBehaviors, len(decoys))
 	for _, profile := range profiles {
 		if profile.JA4C != "" {
 			fmt.Fprintf(&buf, "  %-24s JA4_c=%s  stack=%s\n", profile.ID, profile.JA4C, profile.Stack)
@@ -113,6 +120,8 @@ func listRules(out io.Writer, pack *rules.Snapshot, asJSON bool) error {
 	for _, override := range e.RouteOverrides {
 		fmt.Fprintf(&buf, "      %s  %s\n", override.PathPrefix, formatLimits(override.Limits))
 	}
+	fmt.Fprintf(&buf, "  D11 MCP guard  %s  max_batch_size=%d  batch_block_above=%d  challenge_tool_calls=%d  block_tool_calls=%d  challenge_enum_calls=%d  sensitive_tool_block_calls=%d\n",
+		time.Duration(g.Window), g.MaxBatchSize, 2*g.MaxBatchSize, g.ChallengeToolCalls, g.BlockToolCalls, g.ChallengeEnumCalls, g.SensitiveToolBlockCalls)
 	fmt.Fprintln(&buf, "\nDecoy routes")
 	for _, d := range decoys {
 		fmt.Fprintf(&buf, "  %-9s %-30s %d  %s  simulated_write=%t\n", strings.Join(d.Methods, ","), d.Path, d.StatusCode, d.TemplateKind, d.SimulatedWrite)

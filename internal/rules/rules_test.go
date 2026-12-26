@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -169,6 +172,93 @@ func TestRejectDirectoryEntries(t *testing.T) {
 		}
 		if _, err := Load(d); err == nil {
 			t.Fatal(name)
+		}
+	}
+}
+
+func TestMCPGuardDefaults(t *testing.T) {
+	files := defaults(t)
+	pack, err := Compile(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := pack.Behaviors().MCPGuard
+	if time.Duration(g.Window) != time.Minute || g.MaxBatchSize != 10 || g.ChallengeToolCalls != 30 ||
+		g.BlockToolCalls != 60 || g.ChallengeEnumCalls != 6 || g.SensitiveToolBlockCalls != 5 ||
+		!slices.Equal(g.SensitiveTools.values, []string{"export", "dump", "shell", "exec", "sql", "delete", "admin", "secret", "token"}) ||
+		len(g.BlockedTools.values) != 0 {
+		t.Fatal(g)
+	}
+	f := files["behaviors.json"]
+	base, _, ok := bytes.Cut(f.Data, []byte(",\n  \"d11_mcp_guard\""))
+	if !ok {
+		t.Fatal("missing built-in D11")
+	}
+	f.Data = append(base, '}')
+	legacy, err := Compile(files)
+	if err != nil || !reflect.DeepEqual(legacy.Behaviors().MCPGuard, g) {
+		t.Fatal("legacy pack defaults", err)
+	}
+	if err := json.Unmarshal([]byte(`["other"]`), &g.SensitiveTools); err != nil {
+		t.Fatal(err)
+	}
+	if blocked, sensitive := pack.MatchMCPTool("Sql_Export"); blocked || !sensitive {
+		t.Fatal("snapshot mutated")
+	}
+}
+
+func TestMCPGuardValidation(t *testing.T) {
+	files := defaults(t)
+	f := files["behaviors.json"]
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(f.Data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	original := doc["d11_mcp_guard"]
+	patterns := make([]string, 129)
+	for i := range patterns {
+		patterns[i] = "tool_" + strconv.Itoa(i)
+	}
+	for _, tc := range []struct {
+		key   string
+		value any
+		valid bool
+	}{
+		{"window", "1s", true}, {"window", "24h", true}, {"window", "999ms", false}, {"window", "25h", false},
+		{"max_batch_size", 1, true}, {"max_batch_size", 0, false}, {"max_batch_size", -1, false},
+		{"challenge_tool_calls", 0, false}, {"challenge_tool_calls", 60, false}, {"block_tool_calls", 29, false},
+		{"challenge_enum_calls", 0, false}, {"sensitive_tool_block_calls", 0, false},
+		{"unknown", 1, false}, {"blocked_tools", nil, false}, {"blocked_tools", []string{"my.tool-v2"}, true},
+		{"sensitive_tools", []string{""}, false}, {"blocked_tools", []string{" "}, false},
+		{"blocked_tools", []string{"Mixed"}, false}, {"sensitive_tools", []string{"foo", "foo"}, false},
+		{"sensitive_tools", patterns[:128], true}, {"sensitive_tools", patterns, false},
+		{"blocked_tools", patterns[:120], false}, {"blocked_tools", []string{strings.Repeat("a", 65)}, false},
+		{"", nil, false}, {"", map[string]any{}, false},
+	} {
+		var guard map[string]any
+		if err := json.Unmarshal(original, &guard); err != nil {
+			t.Fatal(err)
+		}
+		value := tc.value
+		if tc.key != "" {
+			if tc.value == nil {
+				delete(guard, tc.key)
+			} else {
+				guard[tc.key] = tc.value
+			}
+			value = guard
+		}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc["d11_mcp_guard"] = raw
+		f.Data, err = json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Compile(files); (err == nil) != tc.valid {
+			t.Errorf("%s=%v: expected valid=%t, got %v", tc.key, tc.value, tc.valid, err)
 		}
 	}
 }

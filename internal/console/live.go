@@ -1,13 +1,16 @@
 package console
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/netip"
@@ -15,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/enforce"
@@ -27,10 +31,30 @@ import (
 //go:embed live.html
 var livePage string
 
+const demoRunTimeout = 10 * time.Second
+
+// DemoRunResult accounts for a single simulation, including any proof exchange.
+type DemoRunResult struct {
+	Scenario         string `json:"scenario"`
+	Label            string `json:"label"`
+	Mode             string `json:"mode"`
+	RequestsSent     int    `json:"requests_sent"`
+	OriginHits       int    `json:"origin_hits"`
+	Challenged       int    `json:"challenged"`
+	Blocked          int    `json:"blocked"`
+	DecoyIsolated    int    `json:"decoy_isolated"`
+	RecordsDelivered int    `json:"records_delivered"`
+	RecordsAttempted int    `json:"records_attempted"`
+	PoWSolved        bool   `json:"pow_solved"`
+	Outcome          string `json:"outcome"`
+	Summary          string `json:"summary"`
+}
+
 type LiveOptions struct {
 	Tenant               string
 	Token                []byte
 	Demo                 bool
+	DemoTrigger          func(ctx context.Context, scenario string) (DemoRunResult, error)
 	KnownBenignDisrupted func() uint64
 	Remediation          interface {
 		CancelAndRevoke(string, enforce.Scope, string)
@@ -39,16 +63,17 @@ type LiveOptions struct {
 }
 
 type LiveServer struct {
-	HTTP     *http.Server
-	coord    *live.Coordinator
-	opts     LiveOptions
-	digest   [32]byte
-	hub      hub
-	stop     chan struct{}
-	once     sync.Once
-	mu       sync.Mutex
-	revision uint64
-	audit    []operatorRecord
+	HTTP        *http.Server
+	coord       *live.Coordinator
+	opts        LiveOptions
+	digest      [32]byte
+	hub         hub
+	stop        chan struct{}
+	once        sync.Once
+	triggerBusy atomic.Bool
+	mu          sync.Mutex
+	revision    uint64
+	audit       []operatorRecord
 }
 
 type liveView struct {
@@ -93,6 +118,9 @@ func NewLive(addr string, c *live.Coordinator, opts LiveOptions) (*LiveServer, e
 		fmt.Fprint(w, strings.ReplaceAll(livePage, "__NONCE__", nonce))
 	})
 	if opts.Demo {
+		if opts.DemoTrigger != nil {
+			mux.HandleFunc("POST /api/demo/trigger", s.trigger)
+		}
 		mux.HandleFunc("GET /api/demo/session", func(w http.ResponseWriter, r *http.Request) {
 			if !sameOrigin(r) {
 				w.WriteHeader(http.StatusForbidden)
@@ -116,6 +144,10 @@ func NewLive(addr string, c *live.Coordinator, opts LiveOptions) (*LiveServer, e
 	mux.HandleFunc("GET /metrics", s.metrics)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
 	s.HTTP = &http.Server{Addr: addr, Handler: localOnly(mux), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	if opts.Demo && opts.DemoTrigger != nil {
+		// Leave time to send a timeout response after reading the request.
+		s.HTTP.WriteTimeout = s.HTTP.ReadTimeout + demoRunTimeout + time.Second
+	}
 	s.HTTP.RegisterOnShutdown(s.Close)
 	// One shared invalidation clock. Slow subscribers never retain snapshots.
 	go func() {
@@ -131,6 +163,77 @@ func NewLive(addr string, c *live.Coordinator, opts LiveOptions) (*LiveServer, e
 		}
 	}()
 	return s, nil
+}
+
+func (s *LiveServer) trigger(w http.ResponseWriter, r *http.Request) {
+	// Match the operator guard, including duplicate-header rejection.
+	if !sameOrigin(r) || len(r.Header.Values("Origin")) != 1 {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	const auth = "X-Trailglass-Operator"
+	digest := sha256.Sum256([]byte(r.Header.Get(auth)))
+	if len(r.Header.Values(auth)) != 1 || subtle.ConstantTimeCompare(digest[:], s.digest[:]) != 1 {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	body := http.MaxBytesReader(w, r.Body, 256)
+	defer body.Close()
+	// Exactly one case-sensitive key. Struct decoding accepts duplicate keys.
+	dec := json.NewDecoder(body)
+	start, err := dec.Token()
+	if err != nil || start != json.Delim('{') {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	key, err := dec.Token()
+	var scenario string
+	if err != nil || key != "scenario" || dec.Decode(&scenario) != nil || dec.More() {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	end, err := dec.Token()
+	if err != nil || end != json.Delim('}') || dec.Decode(new(any)) != io.EOF {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	switch scenario {
+	case "exfil", "graphql", "decoy", "path_sweep", "office":
+	default:
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if !s.triggerBusy.CompareAndSwap(false, true) {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	defer s.triggerBusy.Store(false)
+	// Another console tab may change policy mid-run. Never attribute mixed
+	// results to the mode that happened to be active at the start.
+	s.mu.Lock()
+	revision := s.revision
+	s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(r.Context(), demoRunTimeout)
+	defer cancel()
+	result, err := s.opts.DemoTrigger(ctx, scenario)
+	s.hub.notify()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		w.WriteHeader(http.StatusGatewayTimeout)
+		return
+	}
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	s.mu.Lock()
+	changed := revision != s.revision
+	s.mu.Unlock()
+	if changed {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(result)
 }
 
 func (s *LiveServer) Close() {

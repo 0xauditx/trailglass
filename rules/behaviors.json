@@ -28,5 +28,15 @@
     "graphql_max_aliases": 15,
     "sensitive_keys": ["email", "phone", "ssn", "token", "secret", "password", "api_key", "credit_card", "balance", "address"],
     "route_overrides": []
+  },
+  "d11_mcp_guard": {
+    "window": "60s",
+    "max_batch_size": 10,
+    "challenge_tool_calls": 30,
+    "block_tool_calls": 60,
+    "challenge_enum_calls": 6,
+    "sensitive_tools": ["export", "dump", "shell", "exec", "sql", "delete", "admin", "secret", "token"],
+    "sensitive_tool_block_calls": 5,
+    "blocked_tools": []
   }
 }

@@ -27,6 +27,9 @@ const (
 	ExfilBlock         = "api_exfiltration_budget"
 	GraphQLAbuse       = "graphql_abuse"
 	GraphQLBlock       = "graphql_policy_block"
+	MCPBatchBlock      = "mcp_batch_limit"
+	MCPToolBudgetBlock = "mcp_tool_budget"
+	MCPAbuseChallenge  = "mcp_tool_abuse"
 	SimulatedWrite     = "decoy_simulated_write"
 	Progression        = "behavioral_anomaly"
 	Violation          = "confirmed_policy_violation"
@@ -46,11 +49,12 @@ func Resolve(mode Mode, reason string, eligible, passed bool) (action, would Act
 	switch reason {
 	case SimulatedWrite:
 		return ActionDecoyIsolate, ActionDecoyIsolate
-	case PathSweepBlock, ExfilBlock, GraphQLBlock, Explicit, Violation, DeniedSweep, HoneySubmit, Unavailable:
+	case PathSweepBlock, ExfilBlock, GraphQLBlock, MCPBatchBlock, MCPToolBudgetBlock,
+		Explicit, Violation, DeniedSweep, HoneySubmit, Unavailable:
 		would = ActionBlock
 	case HoneyRoute:
 		would = ActionDecoyIsolate
-	case Progression, Sweep, PathSweepChallenge, MultiToolchain, ExfilChallenge, GraphQLAbuse:
+	case Progression, Sweep, PathSweepChallenge, MultiToolchain, ExfilChallenge, GraphQLAbuse, MCPAbuseChallenge:
 		if eligible && !passed {
 			would = ActionChallenge
 		}

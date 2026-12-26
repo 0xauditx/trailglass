@@ -3,12 +3,14 @@ package livedemo
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/0xauditx/trailglass/internal/console"
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/live"
 )
@@ -32,16 +34,17 @@ func (s startup) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func TestInteractiveStartupShutdown(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func startInteractive(t *testing.T) (string, context.CancelFunc) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	ready, done := make(startup, 1), make(chan error, 1)
 	go func() { defer close(done); done <- run(ctx, local, ready) }()
-	defer func() {
+	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
 		}
-	}()
+	})
 	var addr string
 	select {
 	case <-ctx.Done():
@@ -53,6 +56,11 @@ func TestInteractiveStartupShutdown(t *testing.T) {
 	if !strings.HasPrefix(addr, "http://127.0.0.1:") {
 		t.Fatal("expected loopback console")
 	}
+	return addr, cancel
+}
+
+func TestInteractiveStartupShutdown(t *testing.T) {
+	addr, cancel := startInteractive(t)
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
 	defer client.CloseIdleConnections()
 	stream, err := client.Get(addr + "api/live/events")
@@ -119,5 +127,79 @@ func TestInteractiveStartupShutdown(t *testing.T) {
 	cancel()
 	if _, err = io.Copy(io.Discard, stream.Body); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestInteractiveTrigger(t *testing.T) {
+	addr, _ := startInteractive(t)
+	client := &http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{}}
+	defer client.CloseIdleConnections()
+	var session struct{ Token string }
+	do := func(method, path, body string, dst any) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, addr+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Origin", strings.TrimSuffix(addr, "/"))
+		if method == "POST" {
+			req.Header.Set("X-Trailglass-Operator", session.Token)
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s returned HTTP %d", path, resp.StatusCode)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	do("GET", "api/demo/session", "", &session)
+	for i, tc := range []struct {
+		mode                        string
+		origin, challenged, blocked int
+		summary                     string
+	}{
+		{"shadow", 20, 0, 0, "1,000/1,000 records leaked (shadow observe-only)"},
+		{"challenge", 20, 1, 0, "PoW solved · still 1,000/1,000 leaked (challenge-only)"},
+		{"enforce", 10, 1, 10, "PoW solved · circuit breaker stopped at 500/1,000 (500 protected)"},
+	} {
+		do("POST", "api/operator/mode", fmt.Sprintf(`{"revision":%d,"mode":%q}`, i+1, tc.mode), new(any))
+		trigger := func(scenario string) console.DemoRunResult {
+			t.Helper()
+			var result console.DemoRunResult
+			do("POST", "api/demo/trigger", fmt.Sprintf(`{"scenario":%q}`, scenario), &result)
+			if result.Mode != tc.mode || result.Scenario != scenario || result.Label == "" || result.Outcome == "" || result.Summary == "" {
+				t.Fatalf("unexpected %s result for %s: %+v", tc.mode, scenario, result)
+			}
+			return result
+		}
+		exfil := trigger("exfil")
+		if exfil.RecordsAttempted != 1000 || exfil.RecordsDelivered != tc.origin*50 || exfil.OriginHits != tc.origin || exfil.Blocked != tc.blocked || exfil.Challenged != tc.challenged || exfil.PoWSolved != (tc.challenged == 1) || exfil.RequestsSent != 20+2*tc.challenged || exfil.Summary != tc.summary {
+			t.Fatalf("unexpected pagination: %+v", exfil)
+		}
+		blocked := 0
+		if tc.mode == "enforce" {
+			blocked = 1
+			if again := trigger("exfil"); again != exfil {
+				t.Fatalf("run isolation failed: %+v", again)
+			}
+		}
+		if q := trigger("graphql"); q.RequestsSent != 2 || q.OriginHits != 2-blocked || q.Blocked != blocked {
+			t.Fatalf("unexpected batch: %+v", q)
+		}
+		if d := trigger("decoy"); d.RequestsSent != 2 || d.DecoyIsolated != 1 || d.OriginHits != 1-blocked || d.Blocked != blocked {
+			t.Fatalf("unexpected isolation: %+v", d)
+		}
+		if s := trigger("path_sweep"); s.RequestsSent != 45 || s.Blocked != 6*blocked || s.Challenged != 15*tc.challenged || s.OriginHits+s.Challenged+s.Blocked != 45 {
+			t.Fatalf("unexpected sweep: %+v", s)
+		}
+		if o := trigger("office"); o.RequestsSent != 12 || o.OriginHits != 12 || o.Summary != "12/12 HTTP 200 · 0 disrupted" {
+			t.Fatalf("unexpected office traffic: %+v", o)
+		}
 	}
 }

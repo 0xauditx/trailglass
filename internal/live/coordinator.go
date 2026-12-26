@@ -28,7 +28,7 @@ type job struct {
 	ctx      context.Context
 }
 
-var detectorIDs = [...]string{"D01", "D02", "D03", "D05", "D06", "D07", "D08", "D09", "D10"}
+var detectorIDs = [...]string{"D01", "D02", "D03", "D05", "D06", "D07", "D08", "D09", "D10", "D11"}
 var skipReasons = [...]string{"head", "upgrade", "no_body", "sse", "non_json", "unsupported_encoding", "global_budget_exceeded", "other"}
 var durationBounds = [...]time.Duration{100 * time.Microsecond, 500 * time.Microsecond, time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond, 25 * time.Millisecond, 50 * time.Millisecond}
 
@@ -81,6 +81,8 @@ type Coordinator struct {
 	allowed, challenged, blocked, isolated atomic.Uint64
 	solved, degraded, dropped              atomic.Uint64
 	invalid, wouldBlock, overflow          atomic.Uint64
+	// Each shard owns its cache. The index is immutable once New returns.
+	mcp map[*worker]*state.Cache[*mcpWindow]
 }
 
 func New(o Options) (*Coordinator, error) {
@@ -136,6 +138,7 @@ func New(o Options) (*Coordinator, error) {
 		go c.dispatchActions()
 	}
 	c.SetMode(o.Mode)
+	c.mcp = make(map[*worker]*state.Cache[*mcpWindow], len(c.shards))
 	for i := range c.shards {
 		w := &worker{c: c, jobs: make(chan job, o.QueueSize)}
 		cfg := o.Engine
@@ -223,6 +226,7 @@ func (w *worker) run() {
 			w.paths.Advance(now)
 			w.families.Advance(now)
 			w.routes.Advance(now)
+			w.c.mcp[w].Advance(now)
 			w.sweeps.Advance(now)
 			w.signals.Advance(now)
 			w.engine.AdvanceClock(now)
@@ -361,6 +365,8 @@ func basis(d *Decision, r RequestFacts, reason string) {
 		d.DetectorID = "D09"
 	case enforce.ExfilChallenge, enforce.ExfilBlock, enforce.GraphQLAbuse, enforce.GraphQLBlock:
 		d.DetectorID = "D10"
+	case enforce.MCPBatchBlock, enforce.MCPToolBudgetBlock, enforce.MCPAbuseChallenge:
+		d.DetectorID = "D11"
 	}
 	d.Action, d.WouldAction = enforce.Resolve(d.Mode, reason, r.IsChallengeEligible, r.PoWPassed)
 }
@@ -372,6 +378,11 @@ func (c *Coordinator) existing(d *Decision, r RequestFacts, b enforce.Block) {
 
 func (c *Coordinator) apply(d *Decision, r RequestFacts, reason string) {
 	basis(d, r, reason)
+	// D11 denies the current RPC. Its sliding budget governs later MCP
+	// traffic without installing a session-wide ban on unrelated APIs.
+	if reason == enforce.MCPBatchBlock || reason == enforce.MCPToolBudgetBlock {
+		return
+	}
 	if d.WouldAction == enforce.ActionBlock && reason != enforce.Unavailable {
 		ttl := c.opt.Engine.PlanTTL.Std()
 		d.ExpiresAt = time.Now().UTC().Add(ttl)
@@ -404,11 +415,22 @@ func (c *Coordinator) fallback(r RequestFacts) Decision {
 	return d
 }
 
+// MatchMCPOverflow pins the rule version on the first name that cannot be
+// queued. A concurrent reload must not split a batch across two policies.
+func (c *Coordinator) MatchMCPOverflow(r *RequestFacts, name string) (bool, bool) {
+	if r.pack == nil {
+		r.pack = c.Rules()
+	}
+	return r.pack.MatchMCPTool(name)
+}
+
 func (c *Coordinator) Decide(ctx context.Context, r RequestFacts) Decision {
 	start := time.Now()
 	c.requestRate(true)
 	// Keep request-side thresholds and the reservation on the same version.
-	r.pack = c.Rules()
+	if r.pack == nil {
+		r.pack = c.Rules()
+	}
 	d := c.dispatch(ctx, r)
 	if c.opt.Budgets != nil && d.Action == enforce.ActionAllow && !d.Degraded && r.WorkloadClass != "authorized_batch" && !c.exempt(r) {
 		c.reserve(ctx, r, &d)
@@ -443,6 +465,9 @@ func (c *Coordinator) dispatch(ctx context.Context, r RequestFacts) Decision {
 		r.RequestID = rand.Text()
 	}
 	r.RawPath = ""
+	// A shard may finish after the caller's deadline.
+	r.MCPToolNames = slices.Clone(r.MCPToolNames)
+	r.MCPToolCounts = slices.Clone(r.MCPToolCounts)
 	if ctx.Err() != nil || !event.ValidRef(r.Tenant) {
 		return c.fallback(r)
 	}
@@ -528,7 +553,7 @@ func (c *Coordinator) Snapshot() LiveSnapshot {
 	// Project only the bounded audit tail. Replay findings remain untouched.
 	for _, d := range s.RecentDecisions {
 		switch d.DetectorID {
-		case "D05", "D06", "D07", "D08", "D09", "D10":
+		case "D05", "D06", "D07", "D08", "D09", "D10", "D11":
 		default:
 			continue
 		}

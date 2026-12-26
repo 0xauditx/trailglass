@@ -6,9 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -273,7 +276,7 @@ func TestPagination(t *testing.T) {
 		return InspectRequest(httptest.NewRequest("GET", "/?"+query, nil), 0)
 	}
 	a := read("cursor=private-value&limit=25&page=1")
-	if a.PageSize != 25 || len(a.PaginationStep) != 64 || strings.Contains(a.PaginationStep, "private-value") || a != read("limit=25&page=1&cursor=private-value&ignored=1") || a == read("cursor=private-value&limit=25&page=2") {
+	if a.PageSize != 25 || len(a.PaginationStep) != 64 || strings.Contains(a.PaginationStep, "private-value") || !reflect.DeepEqual(a, read("limit=25&page=1&cursor=private-value&ignored=1")) || reflect.DeepEqual(a, read("cursor=private-value&limit=25&page=2")) {
 		t.Fatal(a)
 	}
 	for _, key := range []string{"after", "page", "offset", "cursor", "page_size", "per_page", "limit"} {
@@ -281,7 +284,7 @@ func TestPagination(t *testing.T) {
 			t.Fatal(key)
 		}
 	}
-	if read("per_page=-1&page_size=33&limit=x").PageSize != 33 || read("other=1") != (RequestSignals{}) {
+	if read("per_page=-1&page_size=33&limit=x").PageSize != 33 || !reflect.DeepEqual(read("other=1"), RequestSignals{}) {
 		t.Fatal("unexpected pagination")
 	}
 }
@@ -332,7 +335,7 @@ func TestBoundedPeek(t *testing.T) {
 	orig := strings.NewReader(body)
 	r := httptest.NewRequest("POST", "/gql", orig)
 	r.Header.Set("Content-Type", "application/json")
-	if InspectRequest(r, 0) != (RequestSignals{}) || orig.Len() != len(body) {
+	if !reflect.DeepEqual(InspectRequest(r, 0), RequestSignals{}) || orig.Len() != len(body) {
 		t.Fatal("unexpected peek")
 	}
 	got := InspectRequestWithPaths(r, len(prefix), []string{"/gql"})
@@ -352,4 +355,164 @@ func TestBoundedPeek(t *testing.T) {
 		t.Fatal(string(data), err)
 	}
 	r.Body.Close()
+}
+
+func TestMCPRequest(t *testing.T) {
+	const body = " \n" + `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"Db_Export","arguments":{"name":"private","method":"tools/list"}}}` + "\r\n"
+	for _, tc := range []struct{ path, header string }{
+		{"/api/McP/v1", ""}, {"/JSONRPC", ""}, {"/v1/Rpc", ""}, {"/Messages", ""},
+		{"/other", "MCP-Protocol-Version"}, {"/other", "Mcp-Session-Id"},
+	} {
+		src := &tracked{Reader: strings.NewReader(body)}
+		r := httptest.NewRequest("POST", tc.path, src)
+		r.Header.Set("Content-Type", "Application/JSON; charset=UTF-8")
+		if tc.header != "" {
+			r.Header.Set(tc.header, "example")
+		}
+		got := InspectRequest(r, 0)
+		if !got.MCPDetected || got.MCPTruncated || got.MCPBatchSize != 1 || got.MCPToolCalls != 1 || got.MCPEnumCalls != 0 ||
+			!slices.Equal(got.MCPToolNames, []string{"db_export"}) || !slices.Equal(got.MCPToolCounts, []int{1}) {
+			t.Fatal(tc, got)
+		}
+		data, err := json.Marshal(got)
+		if err != nil || bytes.Contains(data, []byte("db_export")) || strings.Contains(fmt.Sprint(got), "private") {
+			t.Fatal("unexpected MCP data retained or serialized", err)
+		}
+		forwarded, err := io.ReadAll(r.Body)
+		if err != nil || string(forwarded) != body || src.closes != 0 {
+			t.Fatal("damaged request", err)
+		}
+		if err := r.Body.Close(); err != nil || src.closes != 1 {
+			t.Fatal("close not forwarded", err)
+		}
+	}
+}
+
+func TestMCPBatch(t *testing.T) {
+	const body = `[
+		{"jsonrpc":"2.0","method":"tools/call","params":{"name":"READ.one"}},
+		{"jsonrpc":"2.0","method":"tools/call","params":{"name":"read.one"}},
+		{"jsonrpc":"2.0","method":"tools/call","params":{"name":"write-two"}},
+		{"jsonrpc":"2.0","method":"tools/list"},
+		{"jsonrpc":"2.0","method":"resources/list"},
+		{"jsonrpc":"2.0","method":"prompts/list"},
+		{"jsonrpc":"2.0","method":"ping","params":[1]},
+		{"jsonrpc":"1.0","method":"tools/call"},
+		{"method":"tools/call"}, null, 1, {},
+		{"jsonrpc":"2.0","id":1,"result":{}},
+		{"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"name":"hidden"}}}
+	]`
+	r := httptest.NewRequest("POST", "/rpc", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	got := InspectRequest(r, 0)
+	if !got.MCPDetected || got.MCPTruncated || got.MCPBatchSize != 8 || got.MCPToolCalls != 4 || got.MCPEnumCalls != 3 ||
+		!slices.Equal(got.MCPToolNames, []string{"read.one", "write-two"}) || !slices.Equal(got.MCPToolCounts, []int{2, 1}) {
+		t.Fatal(got)
+	}
+	data, err := io.ReadAll(r.Body)
+	if err != nil || string(data) != body {
+		t.Fatal("batch changed", err)
+	}
+}
+
+func TestMCPBoundedNames(t *testing.T) {
+	var items []string
+	add := func(name string) {
+		items = append(items, fmt.Sprintf(`{"jsonrpc":"2.0","method":"tools/call","params":{"name":%q}}`, name))
+	}
+	add(strings.Repeat("x", 65))
+	add("unsafe\nname")
+	add(strings.Repeat("X", 64))
+	for i := range 15 {
+		add(fmt.Sprintf("read_%d", i))
+	}
+	add("READ_0")
+	add("Denied")
+	add("SQL_export")
+	r := httptest.NewRequest("POST", "/mcp", strings.NewReader("["+strings.Join(items, ",")+"]"))
+	r.Header.Set("Content-Type", "application/json")
+	got := InspectRequestWithTools(r, 0, nil, func(name string) (bool, bool) {
+		return name == "denied", strings.Contains(name, "sql")
+	})
+	if len(got.MCPToolNames) != 16 || got.MCPToolCalls != len(items) || len(got.MCPToolNames[0]) != 64 ||
+		got.MCPToolCounts[1] != 2 || !got.MCPOverflowBlocked || got.MCPOverflowSensitive != 1 {
+		t.Fatal(got)
+	}
+	for _, name := range got.MCPToolNames {
+		if len(name) > 64 || strings.Contains(name, "\n") || name != strings.ToLower(name) {
+			t.Fatal("unbounded or unsafe name")
+		}
+	}
+}
+
+func TestMCPSkip(t *testing.T) {
+	const body = `{"jsonrpc":"2.0","method":"tools/list"}`
+	for _, tc := range []struct{ method, path, media, enc string }{
+		{"POST", "/api/users?target=/mcp", "application/json", ""},
+		{"PUT", "/mcp", "application/json", ""},
+		{"POST", "/mcp", "text/plain", ""},
+		{"POST", "/rpc", "application/graphql", ""},
+		{"POST", "/messages", "application/json", "gzip"},
+	} {
+		reader := strings.NewReader(body)
+		r := httptest.NewRequest(tc.method, tc.path, reader)
+		r.Header.Set("Content-Type", tc.media)
+		r.Header.Set("Content-Encoding", tc.enc)
+		orig := r.Body
+		if got := InspectRequest(r, 0); !reflect.DeepEqual(got, RequestSignals{}) || r.Body != orig || reader.Len() != len(body) {
+			t.Fatal("unexpected peek", tc, got)
+		}
+	}
+	for _, body := range []string{"", "null", "bad", "[]", `{"jsonrpc":"2.0"}`, `{"method":"tools/call"}`,
+		`{"jsonrpc":"2.0","method":42}`, body + " {}", "[" + body + ",", `{"params":` + body + "}"} {
+		r := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		if got := InspectRequest(r, 0); !reflect.DeepEqual(got, RequestSignals{}) {
+			t.Fatal("invalid request counted", got)
+		}
+		data, err := io.ReadAll(r.Body)
+		if err != nil || string(data) != body {
+			t.Fatal("invalid request changed", err)
+		}
+	}
+}
+
+func TestMCPPeekBound(t *testing.T) {
+	const item = `{"jsonrpc":"2.0","method":"tools/list"}`
+	const prefix = "[" + item + `,{"jsonrpc":"2.0","method":"tools/call","params":{"arguments":"`
+	for _, unknown := range []bool{false, true} {
+		for _, clipped := range []bool{false, true} {
+			body := item + strings.Repeat(" ", defaultPeek-len(item))
+			if clipped {
+				body = prefix + strings.Repeat("x", defaultPeek) + `"}}]`
+			}
+			reader := strings.NewReader(body)
+			r := httptest.NewRequest("POST", "/rpc", reader)
+			if unknown {
+				r.ContentLength = -1
+			}
+			r.Header.Set("Content-Type", "application/json")
+			got := InspectRequest(r, defaultPeek*2)
+			if got.MCPTruncated != clipped || got.MCPBatchSize != 1 || got.MCPEnumCalls != 1 || got.MCPToolCalls != 0 {
+				t.Fatal(unknown, clipped, got)
+			}
+			want := defaultPeek
+			if unknown && clipped {
+				want++
+			}
+			if len(body)-reader.Len() != want {
+				t.Fatal("peek limit", reader.Len())
+			}
+			data, err := io.ReadAll(r.Body)
+			if err != nil || string(data) != body {
+				t.Fatal("lost tail", err)
+			}
+		}
+	}
+	r := httptest.NewRequest("POST", "/mcp", terminalReader{context.Canceled})
+	r.Header.Set("Content-Type", "application/json")
+	InspectRequest(r, 0)
+	if data, err := io.ReadAll(r.Body); err != context.Canceled || string(data) != "[{}]" {
+		t.Fatal("lost transport failure", err)
+	}
 }

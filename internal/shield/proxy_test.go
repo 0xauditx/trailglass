@@ -15,6 +15,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -108,6 +109,36 @@ func TestDecoyAndHoney(t *testing.T) {
 	encoded, _ := json.Marshal(snap)
 	if strings.Contains(string(encoded), key) || strings.Contains(string(encoded), "sid=") || snap.Counters["marker_correlation_revocations"] != 1 || snap.DecoyIsolated != 1 {
 		t.Fatal("audit or revocation")
+	}
+}
+
+func TestBrowserBlockResponse(t *testing.T) {
+	_, proxy, server := fixture(t, enforce.ModeEnforce, func(http.ResponseWriter, *http.Request) {
+		t.Error("unexpected forwarding")
+	})
+	_, _, body := get(t, server, "/api/v1/internal/admin-keys", "issuer", "")
+	var data map[string]string
+	if err := json.Unmarshal([]byte(body), &data); err != nil || data["api_key"] == "" {
+		t.Fatal("missing decoy key")
+	}
+	r := httptest.NewRequest("GET", "/api", nil)
+	r.Header.Set("Accept", "text/html")
+	r.Header.Set("Cookie", "sid=private-session")
+	r.Header.Set("Authorization", "Bearer "+data["api_key"])
+	w := httptest.NewRecorder()
+	proxy.ServeHTTP(w, r)
+	h := w.Header()
+	if w.Code != 403 || h.Get("Content-Type") != "text/html; charset=utf-8" || h.Get("Cache-Control") != "private, no-store" || h.Get("X-Frame-Options") != "DENY" || h.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatal("missing browser block response or security headers")
+	}
+	page := w.Body.String()
+	if !regexp.MustCompile(`<code>d_[A-Za-z0-9_-]+</code>`).MatchString(page) || !strings.Contains(page, "403 Access Blocked") {
+		t.Fatal("missing support reference")
+	}
+	for _, private := range []string{data["api_key"], "private-session", enforce.HoneySubmit, r.RemoteAddr} {
+		if strings.Contains(page, private) {
+			t.Fatal("block page exposed request or detector details")
+		}
 	}
 }
 

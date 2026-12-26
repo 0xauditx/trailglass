@@ -2,14 +2,23 @@ package live
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/evidence"
+	"github.com/0xauditx/trailglass/internal/inspect"
+	"github.com/0xauditx/trailglass/internal/rules"
+	"github.com/0xauditx/trailglass/internal/state"
+	embedded "github.com/0xauditx/trailglass/rules"
 )
 
 func create(t testing.TB, o Options) *Coordinator {
@@ -297,5 +306,205 @@ func TestD09SharedNetwork(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func mcpRequest(t *testing.T, c *Coordinator, session, body string) RequestFacts {
+	t.Helper()
+	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	f := RequestFacts{Tenant: "test", SessionRef: session, Method: r.Method, RouteTemplate: r.URL.Path, IsChallengeEligible: true}
+	h := inspect.InspectRequestWithTools(r, 0, nil, func(name string) (bool, bool) {
+		return c.MatchMCPOverflow(&f, name)
+	})
+	if err := r.Body.Close(); err != nil || !h.MCPDetected {
+		t.Fatal("MCP request inspection", err)
+	}
+	f.MCPDetected, f.MCPBatchSize, f.MCPTruncated = h.MCPDetected, h.MCPBatchSize, h.MCPTruncated
+	f.MCPToolCalls, f.MCPEnumCalls = h.MCPToolCalls, h.MCPEnumCalls
+	f.MCPToolNames, f.MCPToolCounts = h.MCPToolNames, h.MCPToolCounts
+	f.MCPOverflowBlocked, f.MCPOverflowSensitive = h.MCPOverflowBlocked, h.MCPOverflowSensitive
+	return f
+}
+
+func checkMCP(t *testing.T, c *Coordinator, r RequestFacts, action enforce.Action, reason string) {
+	t.Helper()
+	d := c.Decide(t.Context(), r)
+	if d.Degraded || d.Action != action || d.WouldAction != action {
+		t.Fatalf("expected %s, got %+v", action, d)
+	}
+	if reason == "" {
+		if d.DetectorID != "" || len(d.ReasonCodes) > 0 {
+			t.Fatal("unexpected detector", d)
+		}
+	} else if d.DetectorID != "D11" || len(d.ReasonCodes) != 1 || d.ReasonCodes[0] != reason {
+		t.Fatal("missing D11 reason", d)
+	}
+}
+
+func TestD11Budgets(t *testing.T) {
+	c := create(t, Options{Mode: enforce.ModeEnforce, Timeout: time.Second})
+	const read = `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"read_catalog"}}`
+	const sensitive = `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"SQL_Export"}}`
+	r := mcpRequest(t, c, "normal", read)
+	for i := 1; i <= 60; i++ {
+		switch {
+		case i < 30:
+			checkMCP(t, c, r, enforce.ActionAllow, "")
+		case i < 60:
+			checkMCP(t, c, r, enforce.ActionChallenge, enforce.MCPAbuseChallenge)
+		default:
+			r.PoWPassed = true
+			checkMCP(t, c, r, enforce.ActionBlock, enforce.MCPToolBudgetBlock)
+		}
+	}
+	checkMCP(t, c, RequestFacts{Tenant: r.Tenant, SessionRef: r.SessionRef, Method: "GET", RouteTemplate: "/status"}, enforce.ActionAllow, "")
+	r.Tenant = "other"
+	r.PoWPassed = false
+	checkMCP(t, c, r, enforce.ActionAllow, "")
+	r = mcpRequest(t, c, "sensitive", sensitive)
+	for range 4 {
+		checkMCP(t, c, r, enforce.ActionAllow, "")
+	}
+	checkMCP(t, c, r, enforce.ActionBlock, enforce.MCPToolBudgetBlock)
+	r = mcpRequest(t, c, "mixed", "["+strings.Repeat(read+",", 4)+sensitive+"]")
+	checkMCP(t, c, r, enforce.ActionAllow, "")
+	r = mcpRequest(t, c, "mixed", "["+strings.Repeat(sensitive+",", 3)+sensitive+"]")
+	checkMCP(t, c, r, enforce.ActionBlock, enforce.MCPToolBudgetBlock)
+	s := c.Snapshot()
+	if s.DetectorHits["D11"] != 33 || len(s.Findings) != 33 || len(s.ActiveBlocks) != 0 {
+		t.Fatal("unexpected D11 totals", s.DetectorHits, len(s.Findings))
+	}
+	data, err := json.Marshal([]any{s, r, r.Response()})
+	if err != nil || strings.Contains(strings.ToLower(string(data)), "sql_export") || strings.Contains(string(data), "read_catalog") {
+		t.Fatal("tool name exposed", err)
+	}
+}
+
+func TestD11BatchAndDiscovery(t *testing.T) {
+	c := create(t, Options{Mode: enforce.ModeEnforce, Timeout: time.Second})
+	const ping = `{"jsonrpc":"2.0","method":"ping"}`
+	for _, tc := range []struct {
+		n      int
+		action enforce.Action
+		reason string
+	}{
+		{10, enforce.ActionAllow, ""},
+		{11, enforce.ActionChallenge, enforce.MCPAbuseChallenge},
+		{20, enforce.ActionChallenge, enforce.MCPAbuseChallenge},
+		{21, enforce.ActionBlock, enforce.MCPBatchBlock},
+		{500, enforce.ActionBlock, enforce.MCPBatchBlock},
+	} {
+		body := "[" + strings.Repeat(ping+",", tc.n-1) + ping + "]"
+		r := mcpRequest(t, c, "batch", body)
+		checkMCP(t, c, r, tc.action, tc.reason)
+	}
+	for i, method := range []string{"tools/list", "resources/list", "prompts/list", "tools/list", "resources/list", "tools/list"} {
+		r := mcpRequest(t, c, "", fmt.Sprintf(`{"jsonrpc":"2.0","method":%q}`, method))
+		r.NetworkRef = "network"
+		if i < 5 {
+			checkMCP(t, c, r, enforce.ActionAllow, "")
+		} else {
+			checkMCP(t, c, r, enforce.ActionChallenge, enforce.MCPAbuseChallenge)
+			r.SessionRef = "independent"
+			checkMCP(t, c, r, enforce.ActionAllow, "")
+		}
+	}
+}
+
+func TestD11BlockedToolsAndExemptions(t *testing.T) {
+	dir := t.TempDir()
+	data, err := embedded.Builtin.ReadFile("behaviors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := strings.Replace(string(data), `"blocked_tools": []`, `"blocked_tools": ["private_run"]`, 1)
+	if err := os.WriteFile(filepath.Join(dir, "behaviors.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pack, err := rules.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := create(t, Options{Mode: enforce.ModeEnforce, Rules: pack, Timeout: time.Second})
+	const call = `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"%s"}}`
+	r := mcpRequest(t, c, "exact", fmt.Sprintf(call, "PRIVATE_RUN"))
+	checkMCP(t, c, r, enforce.ActionBlock, enforce.MCPToolBudgetBlock)
+	checkMCP(t, c, mcpRequest(t, c, "exact", fmt.Sprintf(call, "private_runner")), enforce.ActionAllow, "")
+	var items []string
+	for i := range 16 {
+		items = append(items, fmt.Sprintf(call, fmt.Sprintf("read_%d", i)))
+	}
+	items = append(items, fmt.Sprintf(call, "private_run"))
+	checkMCP(t, c, mcpRequest(t, c, "overflow", "["+strings.Join(items, ",")+"]"), enforce.ActionBlock, enforce.MCPToolBudgetBlock)
+	r.MCPBatchSize, r.MCPToolCalls = 60, 60
+	r.WorkloadClass = "authorized_batch"
+	checkMCP(t, c, r, enforce.ActionAllow, "")
+	r.WorkloadClass = ""
+	k := enforce.Target{Tenant: r.Tenant, Scope: enforce.Session, Ref: r.SessionRef}
+	if !c.AddAllowlist(k, time.Minute) {
+		t.Fatal("allowlist rejected")
+	}
+	checkMCP(t, c, r, enforce.ActionAllow, "")
+	c.RemoveAllowlist(k)
+	checkMCP(t, c, mcpRequest(t, c, "exact", fmt.Sprintf(call, "read")), enforce.ActionAllow, "")
+	checkMCP(t, c, r, enforce.ActionBlock, enforce.MCPBatchBlock)
+
+	// The blocked name is queued, while the last name is checked inline.
+	items[0], items[16] = items[16], items[0]
+	body := "[" + strings.Join(items, ",") + "]"
+	pending := mcpRequest(t, c, "reload", body)
+	next, err := rules.Load("")
+	if err != nil || !c.SetRules(next) {
+		t.Fatal("reload", err)
+	}
+	checkMCP(t, c, pending, enforce.ActionBlock, enforce.MCPToolBudgetBlock)
+	checkMCP(t, c, mcpRequest(t, c, "fresh", body), enforce.ActionChallenge, enforce.MCPAbuseChallenge)
+}
+
+func TestD11PreservesHardBlockPriority(t *testing.T) {
+	c := create(t, Options{Mode: enforce.ModeEnforce, Timeout: time.Second})
+	r := RequestFacts{Tenant: "test", SessionRef: "shared", IsChallengeEligible: true,
+		MCPDetected: true, MCPBatchSize: 21, GraphQLAliases: 16}
+	checkMCP(t, c, r, enforce.ActionBlock, enforce.MCPBatchBlock)
+	r.GraphQLAliases = 31
+	if d := c.Decide(t.Context(), r); d.Action != enforce.ActionBlock || d.DetectorID != "D10" || len(c.Snapshot().ActiveBlocks) != 1 {
+		t.Fatal("D10 block lost", d)
+	}
+}
+
+func TestD11SlidingWindow(t *testing.T) {
+	pack, err := rules.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := pack.Behaviors().MCPGuard
+	w := &worker{c: &Coordinator{mcp: make(map[*worker]*state.Cache[*mcpWindow])}}
+	w.initWindows(2, 1)
+	start := time.Unix(1, 0)
+	r := RequestFacts{Tenant: "test", SessionRef: "one", MCPDetected: true}
+	for _, tc := range []struct {
+		seconds, calls int
+		reason         string
+	}{
+		{0, 4, ""}, {30, 2, enforce.MCPAbuseChallenge}, {60, 1, ""}, {61, 3, enforce.MCPAbuseChallenge},
+	} {
+		now := start.Add(time.Duration(tc.seconds) * time.Second)
+		r.MCPEnumCalls = tc.calls
+		if got := w.mcpGuard(r, now, g); got != tc.reason {
+			t.Fatalf("at %ds got %q", tc.seconds, got)
+		}
+	}
+	for _, session := range []string{"two", "three"} {
+		r.SessionRef = session
+		w.mcpGuard(r, start.Add(62*time.Second), g)
+	}
+	cache := w.c.mcp[w]
+	if cache.Len() != 2 {
+		t.Fatal("cache not bounded", cache.Len())
+	}
+	cache.Advance(start.Add(122 * time.Second))
+	if cache.Len() != 0 {
+		t.Fatal("stale cache entries")
 	}
 }

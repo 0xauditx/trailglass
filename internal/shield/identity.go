@@ -233,9 +233,15 @@ func (e *Edge) facts(r *http.Request, pack *edgeRules) (live.RequestFacts, enfor
 	f.ProxyMITMSuspected, f.MatchedProfiles = signals.ProxyMITMSuspected, signals.MatchedProfileIDs
 	f.HeaderMismatch = f.HeaderMismatch || signals.StackMismatch
 	f.GraphQLRoute = slices.Contains(cfg.GraphQLPaths, r.URL.Path)
-	hints := inspect.InspectRequestWithPaths(r, 16<<10, cfg.GraphQLPaths)
+	hints := inspect.InspectRequestWithTools(r, 16<<10, cfg.GraphQLPaths, func(name string) (bool, bool) {
+		return e.coord.MatchMCPOverflow(&f, name)
+	})
 	f.PaginationStep, f.PageSize = hints.PaginationStep, hints.PageSize
 	f.GraphQLIntrospection, f.GraphQLAliases = hints.GraphQLIntrospection, hints.GraphQLAliases
+	f.MCPDetected, f.MCPBatchSize, f.MCPTruncated = hints.MCPDetected, hints.MCPBatchSize, hints.MCPTruncated
+	f.MCPToolCalls, f.MCPEnumCalls = hints.MCPToolCalls, hints.MCPEnumCalls
+	f.MCPToolNames, f.MCPToolCounts = hints.MCPToolNames, hints.MCPToolCounts
+	f.MCPOverflowBlocked, f.MCPOverflowSensitive = hints.MCPOverflowBlocked, hints.MCPOverflowSensitive
 	f.HoneyKeyRef, f.HoneyKeyValid = pack.decoy.Verify(r, cfg.Tenant)
 	var route enforce.DecoyRoute
 	f.IsDecoyRoute, f.IsSimulatedWrite, route = pack.decoy.Match(r.Method, clean)

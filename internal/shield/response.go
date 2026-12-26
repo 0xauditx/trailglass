@@ -1,7 +1,6 @@
 package shield
 
 import (
-	"encoding/json"
 	"net/http"
 	"time"
 
@@ -45,10 +44,7 @@ func (e *Edge) Authorize(w http.ResponseWriter, r *http.Request, challengeStatus
 	}
 	switch d.Action {
 	case enforce.ActionBlock:
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "private, no-store")
-		w.WriteHeader(403)
-		json.NewEncoder(w).Encode(map[string]string{"error": "forbidden", "decision_id": d.DecisionID})
+		enforce.WriteBlock(w, r, d.DecisionID)
 	case enforce.ActionChallenge:
 		e.pow.Challenge(w, r, f.Tenant, f.ScopeKey(), challengeStatus)
 	case enforce.ActionDecoyIsolate:

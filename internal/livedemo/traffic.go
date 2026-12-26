@@ -23,6 +23,7 @@ type customer struct {
 type call struct {
 	ua, jsonBody  string
 	session, path string
+	workload      string
 	key           string
 	proof         url.Values
 	pass          *http.Cookie
@@ -64,6 +65,9 @@ func (d *demo) request(ctx context.Context, c call) (result, error) {
 		r.Header.Set("Authorization", "Bearer "+c.key)
 	}
 	r.Header.Set(sessionHeader, c.session)
+	if c.workload != "" {
+		r.Header.Set("X-Demo-Workload", c.workload)
+	}
 	// These are documentation-only metadata on requests to a loopback peer.
 	exit := "192.0.2.10"
 	switch c.session {
@@ -73,10 +77,6 @@ func (d *demo) request(ctx context.Context, c call) (result, error) {
 		exit = "198.51.100.20"
 	case "Worker_2":
 		exit = "203.0.113.30"
-	case "CI":
-		r.Header.Set("X-Demo-Workload", "authorized_batch")
-	case "Assistant":
-		r.Header.Set("X-Demo-Workload", "authorized_ai")
 	case "Browser":
 		r.Header.Set("User-Agent", "Mozilla/5.0 Firefox/123")
 		r.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -129,8 +129,8 @@ func honey(body string) string {
 var office = []call{
 	{session: "Office_1", path: products},
 	{session: "Office_2", path: profile},
-	{session: "CI", path: health},
-	{session: "Assistant", path: products},
+	{session: "CI", path: health, workload: "authorized_batch"},
+	{session: "Assistant", path: products, workload: "authorized_ai"},
 }
 
 // Once controls are available, an operator may legitimately change outcomes.

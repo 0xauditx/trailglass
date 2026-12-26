@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 310" width="1200" height="310" role="img" aria-label="Trailglass — Stop data exfiltration hiding behind HTTP 200">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1522"/>
+      <stop offset="55%" stop-color="#080e15"/>
+      <stop offset="100%" stop-color="#0c1a24"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="18%" cy="18%" r="52%">
+      <stop offset="0%" stop-color="#58e4bf" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#58e4bf" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="88%" cy="82%" r="42%">
+      <stop offset="0%" stop-color="#87bbff" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#87bbff" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#23374d" opacity="0.55"/>
+    </pattern>
+    <linearGradient id="shieldFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#174a45"/>
+      <stop offset="100%" stop-color="#0c2429"/>
+    </linearGradient>
+    <linearGradient id="accentLine" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#58e4bf"/>
+      <stop offset="55%" stop-color="#87bbff"/>
+      <stop offset="100%" stop-color="#beacff"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="310" rx="18" fill="url(#bg)"/>
+  <rect width="1200" height="310" rx="18" fill="url(#dots)"/>
+  <rect width="1200" height="310" rx="18" fill="url(#glow)"/>
+  <rect width="1200" height="310" rx="18" fill="url(#glow2)"/>
+  <rect x="1" y="1" width="1198" height="308" rx="17" fill="none" stroke="#223447" stroke-width="1.5"/>
+
+  <!-- Left Shield Mark -->
+  <g transform="translate(64, 62)">
+    <rect width="116" height="128" rx="22" fill="#0d1924" stroke="#244052" stroke-width="1.5"/>
+    <g transform="translate(22, 20) scale(2.25)">
+      <path d="M2 7 16 1 30 7V18Q28 28 16 34Q4 28 2 18Z" fill="url(#shieldFill)" stroke="#58e4bf" stroke-width="1.6"/>
+      <path d="M6 20 13 12 20 20 26 10" stroke="#58e4bf" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="13" cy="12" r="2.7" fill="#58e4bf"/>
+      <circle cx="20" cy="20" r="2.7" fill="#58e4bf"/>
+      <circle cx="26" cy="10" r="2.2" fill="#87bbff"/>
+    </g>
+  </g>
+
+  <!-- Title & Hero Copy -->
+  <g transform="translate(216, 84)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">
+    <text x="0" y="0" fill="#58e4bf" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700" letter-spacing="2.8">TRAILGLASS · OPEN-SOURCE API &amp; MCP DEFENSE</text>
+    <text x="0" y="48" fill="#eef5fc" font-size="38" font-weight="800" letter-spacing="-0.8">Stop data exfiltration hiding behind HTTP 200.</text>
+    <text x="0" y="84" fill="#9fb4c9" font-size="18" font-weight="400">Counts what each session actually receives — and cuts off paginated REST, GraphQL and MCP drains</text>
+    <text x="0" y="109" fill="#9fb4c9" font-size="18" font-weight="400">even after an automated browser solves Proof-of-Work.</text>
+  </g>
+
+  <!-- Accent divider -->
+  <rect x="64" y="218" width="1072" height="1.5" fill="url(#accentLine)" opacity="0.35"/>
+
+  <!-- Spec Pills -->
+  <g transform="translate(64, 240)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" font-weight="600">
+    <g transform="translate(0, 0)">
+      <rect width="212" height="36" rx="18" fill="#10292b" stroke="#28645d"/>
+      <circle cx="20" cy="18" r="4" fill="#58e4bf"/>
+      <text x="34" y="22.5" fill="#dff8f1">Single Go Binary · 0 Deps</text>
+    </g>
+    <g transform="translate(228, 0)">
+      <rect width="234" height="36" rx="18" fill="#111f30" stroke="#294868"/>
+      <circle cx="20" cy="18" r="4" fill="#87bbff"/>
+      <text x="34" y="22.5" fill="#dcebff">D10 Streaming Circuit Breaker</text>
+    </g>
+    <g transform="translate(478, 0)">
+      <rect width="222" height="36" rx="18" fill="#1a1730" stroke="#453b73"/>
+      <circle cx="20" cy="18" r="4" fill="#beacff"/>
+      <text x="34" y="22.5" fill="#ebe5ff">D11 MCP / JSON-RPC Guard</text>
+    </g>
+    <g transform="translate(716, 0)">
+      <rect width="194" height="36" rx="18" fill="#241d11" stroke="#624b22"/>
+      <circle cx="20" cy="18" r="4" fill="#fac369"/>
+      <text x="34" y="22.5" fill="#fdf0d5">Shadow → Learn → Enforce</text>
+    </g>
+    <g transform="translate(926, 0)">
+      <rect width="210" height="36" rx="18" fill="#11222c" stroke="#274759"/>
+      <circle cx="20" cy="18" r="4" fill="#58e4bf"/>
+      <text x="34" y="22.5" fill="#dceef5">SIGHUP TLS + Rules Reload</text>
+    </g>
+  </g>
+</svg>

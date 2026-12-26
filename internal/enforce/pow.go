@@ -184,24 +184,69 @@ func (p *PoW) Challenge(w http.ResponseWriter, r *http.Request, tenant, key stri
 	w.Header().Set("X-Trailglass-Challenge", token)
 	if r.Method == "GET" && strings.Contains(r.Header.Get("Accept"), "text/html") {
 		nonce := rand.Text()
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(status)
 		// Only server-generated base64url / decimal values enter this document.
-		w.Write([]byte(`<!doctype html><meta charset=utf-8><title>Browser check</title>
-<p id="message">Checking your browser…</p>
-<form method="post" action="` + VerifyPath + `"><input type=hidden name=token value="` + token + `"><input type=hidden name=solution><input type=hidden name=return></form>
+		w.Write([]byte(pageStart(nonce, "Verifying your browser") + `
+<p>Quick automated check to protect this service. You will be redirected automatically.</p>
+<noscript><p>JavaScript is required to complete this browser check. Enable it and reload this page.</p></noscript>
+<progress aria-label="Verification progress" max="1" value="0"></progress>
+<p role="status" id="message"></p>
+<button type="button" hidden>Retry check</button>
+<form method="post" action="` + VerifyPath + `">
+<input type="hidden" name="token" value="` + token + `">
+<input type="hidden" name="solution"><input type="hidden" name="return">
+</form></main>
 <script nonce="` + nonce + `">
-(async()=>{
- const f=document.forms[0], t=f.elements.token.value, bits=Number(t.split('.')[2]), enc=new TextEncoder();
- for(let i=0;i<2**26;i+=32){
-  const hashes=await Promise.all(Array.from({length:32},(_,j)=>crypto.subtle.digest('SHA-256',enc.encode(t+'.'+(i+j)))));
-  const j=hashes.findIndex(h=>(new DataView(h).getUint32(0) >>> (32-bits))===0);
-  if(j>=0){ f.elements.solution.value=i+j; f.elements.return.value=location.pathname+location.search; f.submit(); return; }
- }
- throw Error();
-})().catch(()=>document.getElementById('message').textContent='Check failed. Reload over HTTPS to try again.');
-</script>`))
+const message = document.getElementById('message');
+const bar = document.querySelector('progress');
+const retry = document.querySelector('button');
+retry.addEventListener('click', () => location.reload());
+
+async function verify() {
+  if (!window.isSecureContext || !window.crypto || !crypto.subtle) {
+    message.textContent = 'This check requires HTTPS and a browser with Web Crypto support.';
+    retry.hidden = false;
+    return;
+  }
+  const form = document.forms[0];
+  const token = form.elements.token.value;
+  const bits = Number(token.split('.')[2]);
+  const encoder = new TextEncoder();
+  const start = performance.now();
+  let lastUpdate = -Infinity;
+  for (let i = 0; i < 2 ** 26; i += 32) {
+    if (i % 256 === 0) {
+      const elapsed = Math.round(performance.now() - start);
+      if (elapsed >= ` + strconv.FormatInt(challengeTTL.Milliseconds(), 10) + `) break;
+      if (elapsed - lastUpdate >= 200) {
+        // Estimated probability of success after i attempts.
+        bar.value = Math.min(0.99, 1 - Math.exp(-i / (2 ** bits)));
+        message.textContent = i + ' attempts · ' + elapsed + ' ms';
+        lastUpdate = elapsed;
+      }
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    const hashes = await Promise.all(Array.from({length: 32}, (_, j) =>
+      crypto.subtle.digest('SHA-256', encoder.encode(token + '.' + (i + j)))));
+    const match = hashes.findIndex(hash => (new DataView(hash).getUint32(0) >>> (32 - bits)) === 0);
+    if (match >= 0) {
+      bar.value = 1;
+      message.textContent = 'Check complete. Redirecting…';
+      form.elements.solution.value = i + match;
+      form.elements.return.value = location.pathname + location.search;
+      form.submit();
+      return;
+    }
+  }
+  throw new Error('Check expired');
+}
+verify().catch(() => {
+  message.textContent = 'The check could not be completed. Please try again.';
+  retry.hidden = false;
+});
+</script></body></html>`))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

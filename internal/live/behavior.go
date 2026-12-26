@@ -86,11 +86,57 @@ type routeWindow struct {
 	pages   distinct[string]
 	records volume
 }
+type mcpWindow struct {
+	toolCalls, sensitiveCalls, enumCalls volume
+}
 
 func (w *worker) initWindows(limit int, share float64) {
 	w.paths = state.NewCache(limit, share, func(state.Key, *pathWindow, state.Removal) {})
 	w.families = state.NewCache(limit, share, func(state.Key, *distinct[string], state.Removal) {})
 	w.routes = state.NewCache(limit, share, func(state.Key, *routeWindow, state.Removal) {})
+	w.c.mcp[w] = state.NewCache(limit, share, func(state.Key, *mcpWindow, state.Removal) {})
+}
+
+func (w *worker) mcpGuard(r RequestFacts, now time.Time, g rules.MCPGuard) string {
+	if !r.MCPDetected {
+		return ""
+	}
+	blocked, sensitive := r.MCPOverflowBlocked, r.MCPOverflowSensitive
+	for i, name := range r.MCPToolNames {
+		deny, match := g.MatchTool(name)
+		blocked = blocked || deny
+		if match {
+			n := 1
+			if i < len(r.MCPToolCounts) {
+				n = r.MCPToolCounts[i]
+			}
+			sensitive += n
+		}
+	}
+	calls, risky, enums := int64(r.MCPToolCalls), int64(sensitive), int64(r.MCPEnumCalls)
+	k := state.Key{Tenant: r.Tenant, ID: r.ScopeKey()}
+	if k.ID != "" && (calls > 0 || enums > 0) {
+		cache := w.c.mcp[w]
+		v, ok := cache.Get(k)
+		if !ok {
+			v = new(mcpWindow)
+		}
+		window := time.Duration(g.Window)
+		cut := now.Add(-window)
+		calls = v.toolCalls.count(r.MCPToolCalls, g.BlockToolCalls, now, cut)
+		risky = v.sensitiveCalls.count(sensitive, g.SensitiveToolBlockCalls, now, cut)
+		enums = v.enumCalls.count(r.MCPEnumCalls, g.ChallengeEnumCalls, now, cut)
+		cache.Put(k, v, now.Add(window))
+	}
+	switch {
+	case r.MCPBatchSize > 2*g.MaxBatchSize:
+		return enforce.MCPBatchBlock
+	case blocked || calls >= int64(g.BlockToolCalls) || risky >= int64(g.SensitiveToolBlockCalls):
+		return enforce.MCPToolBudgetBlock
+	case r.MCPBatchSize > g.MaxBatchSize || calls >= int64(g.ChallengeToolCalls) || enums >= int64(g.ChallengeEnumCalls):
+		return enforce.MCPAbuseChallenge
+	}
+	return ""
 }
 
 func (w *worker) pathSweep(r RequestFacts, hash uint64, status int, now time.Time, p rules.PathSweep) string {
@@ -203,13 +249,20 @@ func (w *worker) behavior(r RequestFacts, now time.Time, prior string) string {
 	paths := w.pathSweep(r, r.PathHash, 0, now, b.PathSweep)
 	tools := w.tools(r, now, b.MultiToolchain)
 	api := w.exfil(r, 0, 0, now, b.ExfilBudget)
+	mcp := w.mcpGuard(r, now, b.MCPGuard)
 	switch {
 	case prior == enforce.DeniedSweep:
 		return prior
 	case paths == enforce.PathSweepBlock:
 		return paths
+	case api == enforce.ExfilBlock || api == enforce.GraphQLBlock:
+		return api
+	case mcp == enforce.MCPBatchBlock || mcp == enforce.MCPToolBudgetBlock:
+		return mcp
 	case api != "":
 		return api
+	case mcp != "":
+		return mcp
 	case paths != "":
 		return paths
 	case tools:

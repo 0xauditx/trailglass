@@ -45,6 +45,7 @@ type demo struct {
 	proxyURL                          string
 	client                            *http.Client
 	hits, expected, alerts, disrupted atomic.Uint64
+	runSeq                            atomic.Uint64
 	waiting, release                  chan struct{}
 	cacheTag                          atomic.Value
 }
@@ -96,7 +97,7 @@ func run(ctx context.Context, addr string, out io.Writer) (err error) {
 	var ui *console.LiveServer
 	if addr != "" {
 		ui, err = console.NewLive(addr, d.coord, console.LiveOptions{
-			Tenant: tenant, Demo: true, KnownBenignDisrupted: d.disrupted.Load, Remediation: d.actions,
+			Tenant: tenant, Demo: true, DemoTrigger: d.trigger, KnownBenignDisrupted: d.disrupted.Load, Remediation: d.actions,
 		})
 		if err != nil {
 			return err
@@ -196,7 +197,7 @@ func (d *demo) backend(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		page, ep := strconv.Atoi(q.Get("page"))
 		limit, el := strconv.Atoi(q.Get("limit"))
-		if ep != nil || el != nil || page < 1 || page > 12 || (limit != 10 && limit != 50) {
+		if ep != nil || el != nil || page < 1 || page > 20 || (limit != 10 && limit != 50) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}

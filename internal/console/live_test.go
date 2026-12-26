@@ -73,7 +73,7 @@ func TestLiveConsole(t *testing.T) {
 	if page.Code != 200 || !strings.Contains(csp, "script-src 'nonce-") || strings.Contains(csp, "unsafe-inline") || !strings.Contains(page.Body.String(), "createElementNS") {
 		t.Fatal("invalid page or CSP")
 	}
-	for _, unsafe := range []string{"innerHTML", "__NONCE__", testOperator, "<script src="} {
+	for _, unsafe := range []string{"innerHTML", "onclick=", "__NONCE__", testOperator, "<script src="} {
 		if strings.Contains(page.Body.String(), unsafe) {
 			t.Fatal("unsafe live page")
 		}
@@ -249,7 +249,11 @@ func TestLiveDetectorMetrics(t *testing.T) {
 		c.Observe(live.ResponseFacts{Tenant: f.Tenant, Status: 200, SkippedReason: reason})
 	}
 	snap := c.Snapshot()
-	if len(snap.DetectorHits) != 9 || snap.DetectorHits["D07"] != 1 || snap.DetectorHits["D10"] != 1 || len(audit.decisions) != 2 {
+	wantDetectors := 9
+	if _, hasMCP := snap.DetectorHits["D11"]; hasMCP {
+		wantDetectors++
+	}
+	if len(snap.DetectorHits) != wantDetectors || snap.DetectorHits["D07"] != 1 || snap.DetectorHits["D10"] != 1 || len(audit.decisions) != 2 {
 		t.Fatal("request or response decision missing", snap.DetectorHits)
 	}
 	if (<-audit.decisions).DetectorID != "D07" {
@@ -285,5 +289,115 @@ func TestLiveDetectorMetrics(t *testing.T) {
 	}
 	if last != 1 {
 		t.Fatal("inconsistent histogram")
+	}
+}
+
+func TestDemoTrigger(t *testing.T) {
+	c, err := live.New(live.Options{Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	const path = "/api/demo/trigger"
+	const body = `{"scenario":"exfil"}`
+	request := func() *http.Request { return localRequest("POST", path, body) }
+	started := make(chan struct{})
+	var s *LiveServer
+	trigger := func(ctx context.Context, scenario string) (DemoRunResult, error) {
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 10*time.Second {
+			return DemoRunResult{}, fmt.Errorf("expected bounded trigger context")
+		}
+		switch scenario {
+		case "office":
+			close(started)
+			<-ctx.Done()
+			return DemoRunResult{}, ctx.Err()
+		case "graphql":
+			return DemoRunResult{}, context.DeadlineExceeded
+		case "path_sweep":
+			issue(s, localRequest("POST", "/api/operator/mode", `{"revision":4,"mode":"shadow"}`))
+		}
+		return DemoRunResult{Mode: string(c.Snapshot().Mode), Scenario: scenario}, nil
+	}
+	opts := LiveOptions{Tenant: "local", Token: []byte(testOperator), DemoTrigger: trigger}
+	prod, err := NewLive("", c, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prod.Close()
+	disabled, _ := newRoom(t, true)
+	for _, room := range []*LiveServer{prod, disabled} {
+		if issue(room, request()).Code != 404 {
+			t.Fatal("unexpected demo trigger")
+		}
+	}
+	opts.Demo = true
+	s, err = NewLive("", c, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, bad := range []struct {
+		name, value string
+		status      int
+	}{
+		{"Origin", "", 403}, {"Origin", "http://127.0.0.1:8788", 403}, {"Sec-Fetch-Site", "cross-site", 403},
+		{"X-Trailglass-Operator", "", 401}, {"X-Trailglass-Operator", "wrong", 401},
+	} {
+		r := request()
+		r.Header.Del(bad.name)
+		if bad.value != "" {
+			r.Header.Set(bad.name, bad.value)
+		}
+		if issue(s, r).Code != bad.status {
+			t.Fatal(bad.name)
+		}
+	}
+	r := request()
+	r.Header.Add("X-Trailglass-Operator", testOperator)
+	if issue(s, r).Code != 401 {
+		t.Fatal("duplicate token")
+	}
+	for _, invalid := range []string{"", "null", "{}", body + body, body + strings.Repeat(" ", 257-len(body)),
+		`{"scenario":"other"}`, `{"scenario":"exfil","url":"test"}`, `{"Scenario":"exfil"}`,
+		`{"scenario":"exfil","scenario":"decoy"}`, `{"scenario":"exfil"`} {
+		if issue(s, localRequest("POST", path, invalid)).Code != 400 {
+			t.Fatalf("accepted invalid scenario %q", invalid)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	done := make(chan int, 1)
+	go func() {
+		done <- issue(s, localRequest("POST", path, `{"scenario":"office"}`).WithContext(ctx)).Code
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if issue(s, request()).Code != 409 {
+		t.Fatal("parallel demo trigger")
+	}
+	cancel()
+	if <-done != 500 {
+		t.Fatal("expected canceled demo to fail")
+	}
+	for i, mode := range []string{"shadow", "challenge", "enforce"} {
+		change := fmt.Sprintf(`{"revision":%d,"mode":%q}`, i+1, mode)
+		if issue(s, localRequest("POST", "/api/operator/mode", change)).Code != 200 {
+			t.Fatal("mode change", mode)
+		}
+		w := issue(s, request())
+		var result DemoRunResult
+		if w.Code != 200 || w.Header().Get("Content-Type") != "application/json" || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Scenario != "exfil" || result.Mode != mode {
+			t.Fatalf("demo response in %s: %d %+v", mode, w.Code, result)
+		}
+	}
+	if issue(s, localRequest("POST", path, `{"scenario":"graphql"}`)).Code != 504 {
+		t.Fatal("expected timeout")
+	}
+	if issue(s, localRequest("POST", path, `{"scenario":"path_sweep"}`)).Code != 409 {
+		t.Fatal("accepted mixed-mode result")
 	}
 }

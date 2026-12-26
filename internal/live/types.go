@@ -26,6 +26,15 @@ type RequestFacts struct {
 	PageSize             int           `json:"page_size"`
 	GraphQLIntrospection bool          `json:"graphql_introspection"`
 	GraphQLAliases       int           `json:"graphql_aliases"`
+	MCPDetected          bool          `json:"mcp_detected"`
+	MCPBatchSize         int           `json:"mcp_batch_size"`
+	MCPToolCalls         int           `json:"mcp_tool_calls"`
+	MCPEnumCalls         int           `json:"mcp_enum_calls"`
+	MCPTruncated         bool          `json:"mcp_truncated"`
+	MCPToolNames         []string      `json:"-"`
+	MCPToolCounts        []int         `json:"-"`
+	MCPOverflowBlocked   bool          `json:"-"`
+	MCPOverflowSensitive int           `json:"-"`
 	IsSimulatedWrite     bool          `json:"is_simulated_write"`
 	ReservedCost         int64         `json:"-"`
 	BudgetRouteKey       string        `json:"-"`

@@ -1,4 +1,4 @@
-# Deploy Trailglass v3.0
+# Deploy Trailglass v4.0
 
 Choose `shield` for inline response inspection or `authorize` to keep your existing gateway in the request path. Start with one tenant and an isolated origin. Commands assume the repository root and the [quickstart](../README.md#quickstart) build on PATH.
 
@@ -34,7 +34,7 @@ Use `--rules-dir rules` to load the [source packs](../rules/embed.go) in a check
 
 | File | Review before rollout |
 |---|---|
-| [behaviors.json](../rules/behaviors.json) | D08–D10 windows and thresholds. Set all four limits on each D10 route override. |
+| [behaviors.json](../rules/behaviors.json) | D08–D11 windows and thresholds (path sweep, multi-toolchain, D10 route overrides and D11 MCP tool-call governance). Set all four limits on each D10 route override. |
 | [fingerprints.json](../rules/fingerprints.json) | Literal header matches, client families and provenance of TLS samples. |
 | [decoys.json](../rules/decoys.json) | Match paths and methods against the application route inventory. |
 

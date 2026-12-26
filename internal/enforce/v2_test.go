@@ -41,13 +41,16 @@ func TestV2Authority(t *testing.T) {
 		if action, would := Resolve(mode, SimulatedWrite, false, true); action != ActionDecoyIsolate || would != action {
 			t.Fatal("write isolation", mode)
 		}
-		for _, reason := range []string{PathSweepBlock, ExfilBlock, GraphQLBlock} {
+		for _, reason := range []string{PathSweepBlock, ExfilBlock, GraphQLBlock, MCPBatchBlock, MCPToolBudgetBlock} {
 			action, would := Resolve(mode, reason, false, true)
 			if would != ActionBlock || (action == ActionBlock) != (mode == ModeEnforce) {
 				t.Fatal(mode, reason)
 			}
 		}
-		for _, reason := range []string{PathSweepChallenge, MultiToolchain, ExfilChallenge, GraphQLAbuse} {
+		for _, reason := range []string{PathSweepChallenge, MultiToolchain, ExfilChallenge, GraphQLAbuse, MCPAbuseChallenge} {
+			if action, would := Resolve(mode, reason, false, false); action != ActionAllow || would != ActionAllow {
+				t.Fatal("ineligible request challenged", mode, reason)
+			}
 			for _, passed := range []bool{false, true} {
 				action, would := Resolve(mode, reason, true, passed)
 				if (would == ActionChallenge) == passed || (action == ActionChallenge) != (mode != ModeShadow && !passed) {
