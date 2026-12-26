@@ -49,7 +49,7 @@ func inspectJSONRPC(data []byte, out *RequestSignals, matchOverflow func(string)
 			case "tools/call":
 				out.MCPToolCalls++
 				out.addTool(item.Params.Name, matchOverflow)
-			case "resources/read":
+			case "resources/read", "prompts/get":
 				out.MCPResourceReads++
 			case "tools/list", "resources/list", "prompts/list":
 				out.MCPEnumCalls++

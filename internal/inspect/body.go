@@ -96,10 +96,8 @@ func skipReason(resp *http.Response, t string) string {
 		return "no_body"
 	}
 	switch t {
-	case "text/csv", "application/x-ndjson", "application/ndjson":
+	case "text/csv", "application/x-ndjson", "application/ndjson", "text/event-stream":
 		return ""
-	case "text/event-stream":
-		return "sse"
 	}
 	if t != "application/json" && !(strings.HasPrefix(t, "application/") && strings.HasSuffix(t, "+json") && len(t) > len("application/+json")) {
 		return "non_json"
@@ -208,13 +206,17 @@ func (b *body) finish(early bool) {
 
 func scanPrefix(data []byte, opt Options, media string, truncated bool) Summary {
 	s := Summary{Truncated: truncated || len(data) > opt.MaxBytes}
+	if media == "text/event-stream" {
+		s.SkippedReason = "sse" // Cleared on the first valid JSON event.
+	}
 	data = data[:min(len(data), opt.MaxBytes)]
 	switch strings.ToLower(strings.TrimSpace(opt.ContentEncoding)) {
 	case "", "identity":
 	case "gzip":
 		gz, err := gzip.NewReader(bytes.NewReader(data))
 		if err != nil {
-			return Summary{Truncated: true}
+			s.Truncated = true
+			return s
 		}
 		defer gz.Close()
 		data, err = io.ReadAll(io.LimitReader(gz, int64(opt.MaxDecompressedBytes)))
@@ -224,6 +226,8 @@ func scanPrefix(data []byte, opt Options, media string, truncated bool) Summary 
 	}
 	scanner := newScanner(opt)
 	switch media {
+	case "text/event-stream":
+		scanner.scanSSE(data, &s)
 	case "text/csv":
 		// A clipped unquoted field looks like a valid final row to encoding/csv.
 		if s.Truncated {
