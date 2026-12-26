@@ -25,8 +25,16 @@ func identity(c IdentityConfig, client *http.Client) (*adapter, error) {
 	}
 	key := []byte(c.SigningKey)
 	c.SigningKey = ""
-	return &adapter{name: "identity", accepts: func(v enforce.DecisionRecord) bool { return v.Scope == enforce.Session && v.TenantRef == c.Tenant },
+	// Only the tenant's session scope can authorize irreversible revocation.
+	// Apply the same boundary to admission, journal recovery and delivery.
+	session := func(scope enforce.Scope, tenant string) bool {
+		return scope == enforce.ScopeSession && tenant == c.Tenant
+	}
+	return &adapter{name: "identity", accepts: func(v enforce.DecisionRecord) bool { return session(v.Scope, v.TenantRef) },
 		close: func() { clear(key) }, execute: func(ctx context.Context, r *Receipt) error {
+			if !session(r.Scope, r.TenantRef) {
+				return errConfig
+			}
 			r.Note = "Irreversible. Stateless JWTs require short TTL or introspection for immediate effect."
 			now := time.Now().Unix()
 			payload, _ := json.Marshal(map[string]any{

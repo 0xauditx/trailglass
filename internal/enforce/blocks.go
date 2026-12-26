@@ -1,6 +1,9 @@
 package enforce
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
+	"strings"
 	"sync"
 	"time"
 
@@ -10,11 +13,33 @@ import (
 type Scope string
 
 const (
-	Session        Scope = "session"
-	FingerprintNet Scope = "fingerprint_net"
-	HoneyKey       Scope = "honey_key"
-	Network        Scope = "network"
+	Session         Scope = "session"
+	ScopeSession          = Session
+	ScopeCredential Scope = "credential"
+	FingerprintNet  Scope = "fingerprint_net"
+	HoneyKey        Scope = "honey_key"
+	Network         Scope = "network"
 )
+
+func (s Scope) Valid() bool {
+	switch s {
+	case Session, ScopeCredential, FingerprintNet, HoneyKey, Network:
+		return true
+	}
+	return false
+}
+
+// ValidCredentialRef checks the digest format at external input boundaries.
+// A well-formed digest is still not proof of a session.
+func ValidCredentialRef(ref string) bool {
+	digest, ok := strings.CutPrefix(ref, "cred_")
+	if !ok || len(digest) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
+		return false
+	}
+	var decoded [sha256.Size]byte
+	n, err := base64.RawURLEncoding.Strict().Decode(decoded[:], []byte(digest))
+	return err == nil && n == sha256.Size
+}
 
 type Target struct {
 	Tenant string `json:"tenant_ref"`
@@ -61,9 +86,7 @@ func (b *Blocks) put(kind string, k Target, ttl time.Duration, reason string) (b
 	if !event.ValidRef(k.Tenant) || !event.ValidRef(k.Ref) || ttl <= 0 {
 		return false, false
 	}
-	switch k.Scope {
-	case Session, FingerprintNet, HoneyKey, Network:
-	default:
+	if !k.Scope.Valid() {
 		return false, false
 	}
 	b.mu.Lock()
@@ -114,7 +137,7 @@ func (b *Blocks) AddDetected(k Target, ttl time.Duration, reason string) bool {
 	return ok
 }
 func (b *Blocks) AddDetectedWithState(k Target, ttl time.Duration, reason string) (ok, addedNew bool) {
-	if k.Scope != Session && k.Scope != FingerprintNet {
+	if k.Scope != Session && k.Scope != ScopeCredential && k.Scope != FingerprintNet {
 		return false, false
 	}
 	switch reason {

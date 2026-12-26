@@ -175,10 +175,16 @@ func (w *worker) pathSweep(r RequestFacts, hash uint64, status int, now time.Tim
 }
 
 func (w *worker) tools(r RequestFacts, now time.Time, m rules.MultiToolchain) bool {
-	if r.NetworkRef == "" || r.ToolFamily == "" {
+	// Preserve the shared-network detector for legacy traffic. Credential
+	// clients have an independent tool history even when their IP changes.
+	key := r.NetworkRef
+	if r.SessionRef == "" && r.CredentialRef != "" {
+		key = r.ScopeKey()
+	}
+	if key == "" || r.ToolFamily == "" {
 		return false
 	}
-	k := state.Key{Tenant: r.Tenant, ID: r.NetworkRef}
+	k := state.Key{Tenant: r.Tenant, ID: key}
 	families, ok := w.families.Get(k)
 	if !ok {
 		families = new(distinct[string])

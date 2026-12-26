@@ -73,9 +73,7 @@ type Dispatcher struct {
 }
 
 func valid(r Receipt) bool {
-	switch r.Scope {
-	case enforce.Network, enforce.FingerprintNet, enforce.Session, enforce.HoneyKey:
-	default:
+	if !r.Scope.Valid() || r.Adapter == "identity" && r.Scope != enforce.ScopeSession {
 		return false
 	}
 	for _, v := range []string{r.DecisionID, r.TenantRef, r.TargetRef, r.Adapter} {

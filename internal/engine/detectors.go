@@ -77,6 +77,7 @@ func (e *Engine) record(v event.Event, detector, kind, confidence string, refs [
 		FindingID:          id,
 		TenantRef:          v.TenantRef,
 		SessionRef:         v.SessionRef,
+		CredentialRef:      v.CredentialRef,
 		Detector:           detector,
 		Kind:               kind,
 		State:              "active",
@@ -129,8 +130,13 @@ func (e *Engine) edge(edge evidence.EvidenceEdge) {
 // Qualified is the sole authorization matrix. Neither a supplied eligibility
 // bit nor a corroborating edge grants permission to create a plan.
 func Qualified(f Finding) bool {
+	return VerifiedViolation(f) && event.ValidRef(f.SessionRef)
+}
+
+// VerifiedViolation checks the evidence only. It grants no session authority.
+func VerifiedViolation(f Finding) bool {
 	return f.Detector == "D03" && f.Kind == "confirmed_policy_violation" &&
-		f.State == "active" && f.Confidence == "high" && event.ValidRef(f.PolicyRef) && event.ValidRef(f.SessionRef) &&
+		f.State == "active" && f.Confidence == "high" && event.ValidRef(f.PolicyRef) &&
 		(f.TrustLevel == "trusted" || f.TrustLevel == "verified")
 }
 

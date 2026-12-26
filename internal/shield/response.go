@@ -38,6 +38,8 @@ func (e *Edge) Authorize(w http.ResponseWriter, r *http.Request, challengeStatus
 		w.Header().Set("X-Trailglass-Request", f.RequestID)
 		if f.SessionRef != "" {
 			w.Header().Set("X-Trailglass-Session", f.SessionRef)
+		} else if f.CredentialRef != "" {
+			w.Header().Set("X-Trailglass-Credential", f.CredentialRef)
 		} else {
 			w.Header().Set("X-Trailglass-Fingerprint", f.FingerprintRef())
 		}

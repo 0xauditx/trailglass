@@ -90,13 +90,19 @@ type worker struct {
 }
 
 func (w *worker) finding(f engine.Finding) {
-	if f.SessionRef == "" || f.SessionRef != w.client.engineRef() || f.TenantRef != w.client.Tenant {
+	if f.TenantRef != w.client.Tenant || f.SessionRef != w.client.engineRef() {
+		return
+	}
+	credential := f.SessionRef == ""
+	if credential && (f.CredentialRef == "" || f.CredentialRef != w.client.CredentialRef) {
 		return
 	}
 	k := state.Key{Tenant: f.TenantRef, ID: w.client.ScopeKey()}
 	ttl := w.c.opt.Engine.D01.Window.Std()
 	switch {
-	case engine.Qualified(f):
+	// A trusted violation may restrict the credential locally. It never
+	// qualifies as a session finding or creates a session containment plan.
+	case engine.Qualified(f) || credential && engine.VerifiedViolation(f):
 		ttl = w.c.opt.Engine.PlanTTL.Std()
 		if w.c.mode() == enforce.ModeEnforce {
 			w.c.block(w.client.target(), ttl, enforce.Violation)
@@ -117,15 +123,25 @@ func (r RequestFacts) target() enforce.Target {
 	if r.SessionRef != "" {
 		return enforce.Target{Tenant: r.Tenant, Scope: enforce.Session, Ref: r.SessionRef}
 	}
+	if r.CredentialRef != "" {
+		return enforce.Target{Tenant: r.Tenant, Scope: enforce.ScopeCredential, Ref: r.CredentialRef}
+	}
 	return enforce.Target{Tenant: r.Tenant, Scope: enforce.FingerprintNet, Ref: r.FingerprintRef()}
 }
+
 func (r RequestFacts) engineRef() string {
-	if r.SessionRef == "" && r.ScopeKey() != "" {
-		return evidence.ID(r.ScopeKey())
+	if r.SessionRef == "" && r.CredentialRef == "" {
+		if key := r.ScopeKey(); key != "" {
+			return evidence.ID(key)
+		}
 	}
 	return r.SessionRef
 }
+
 func (w *worker) process(v event.Event, client RequestFacts) {
+	if client.SessionRef == "" {
+		v.CredentialRef = client.CredentialRef
+	}
 	w.client = client
 	defer func() { w.client = RequestFacts{} }()
 	if err := w.engine.Process(v); err != nil {
@@ -138,7 +154,9 @@ func baseEvent(tenant, session, id, kind string, now time.Time) event.Event {
 }
 
 func (w *worker) marker(r RequestFacts, ref string, issued bool, now time.Time) {
-	if !event.ValidRef(ref) {
+	// The marker graph requires session endpoints. Honey submissions still
+	// trigger the normal client-scoped decision in decide.
+	if !event.ValidRef(ref) || r.SessionRef == "" && r.CredentialRef != "" {
 		return
 	}
 	kind := event.Observed
@@ -172,7 +190,7 @@ func (w *worker) track(tenant, scopeKey, template, id, denial string, now time.T
 }
 
 func (w *worker) observe(r ResponseFacts, now time.Time) {
-	client := RequestFacts{JA4: r.ja4, Tenant: r.Tenant, SessionRef: r.SessionRef, NetworkRef: r.NetworkRef, fingerprint: r.FingerprintRef}
+	client := RequestFacts{JA4: r.ja4, Tenant: r.Tenant, SessionRef: r.SessionRef, CredentialRef: r.CredentialRef, NetworkRef: r.NetworkRef, fingerprint: r.FingerprintRef}
 	if r.TrustedViolation && event.ValidRef(r.PolicyViolationRef) {
 		v := baseEvent(r.Tenant, client.engineRef(), r.RequestID, event.Violation, now)
 		v.PolicyRef = r.PolicyViolationRef

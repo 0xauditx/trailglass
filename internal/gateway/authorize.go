@@ -18,14 +18,15 @@ import (
 )
 
 type Server struct {
-	pendingMu       sync.Mutex
-	pending         *state.Cache[live.ResponseFacts]
-	HTTP            *http.Server
-	edge            *shield.Edge
-	coord           *live.Coordinator
-	adapter, tenant string
-	auth            bool
-	digest          [32]byte
+	pendingMu         sync.Mutex
+	pending           *state.Cache[live.ResponseFacts]
+	HTTP              *http.Server
+	edge              *shield.Edge
+	coord             *live.Coordinator
+	adapter, tenant   string
+	auth              bool
+	credentialHeaders bool
+	digest            [32]byte
 }
 
 func New(addr, adapter string, token []byte, cfg shield.Config, c *live.Coordinator) (*Server, error) {
@@ -44,6 +45,7 @@ func New(addr, adapter string, token []byte, cfg shield.Config, c *live.Coordina
 		return nil, err
 	}
 	s := &Server{edge: edge, coord: c, adapter: adapter, tenant: cfg.Tenant, auth: len(token) > 0, digest: sha256.Sum256(token)}
+	s.credentialHeaders = len(cfg.CredentialHeaders) > 0
 	s.pending = state.NewCache(65536, 1, func(state.Key, live.ResponseFacts, state.Removal) {})
 	s.HTTP = &http.Server{Addr: addr, Handler: s, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
 	return s, nil

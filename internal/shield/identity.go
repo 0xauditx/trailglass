@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/0xauditx/trailglass/internal/config"
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/event"
 	"github.com/0xauditx/trailglass/internal/fingerprint"
@@ -39,6 +40,7 @@ type Config struct {
 	GraphQLPaths                       []string
 	Tenant                             string
 	NetworkKey                         []byte
+	CredentialHeaders                  []string `json:"credential_headers,omitzero"`
 	SessionCookie                      string
 	SessionHeader                      string
 	ActorHeader                        string
@@ -53,13 +55,14 @@ type edgeRules struct {
 	decoy    *enforce.Decoy
 }
 type Edge struct {
-	cfg       Config
-	coord     *live.Coordinator
-	active    atomic.Pointer[edgeRules]
-	signing   map[string][]byte
-	signingID string
-	reference []byte
-	pow       *enforce.PoW
+	cfg           Config
+	coord         *live.Coordinator
+	active        atomic.Pointer[edgeRules]
+	signing       map[string][]byte
+	signingID     string
+	reference     []byte
+	credentialKey []byte
+	pow           *enforce.PoW
 }
 
 func NewEdge(cfg Config, c *live.Coordinator) (*Edge, error) {
@@ -77,12 +80,22 @@ func NewEdge(cfg Config, c *live.Coordinator) (*Edge, error) {
 	if len(cfg.NetworkKey) < 32 {
 		return nil, errors.New("short network key")
 	}
+	headers, err := config.NormalizeCredentialHeaders(cfg.CredentialHeaders)
+	if err != nil {
+		return nil, errors.New("invalid credential header")
+	}
+	cfg.CredentialHeaders = slices.Clone(headers)
 	cfg.NetworkKey = slices.Clone(cfg.NetworkKey)
 	cfg.TrustedProxies = slices.Clone(cfg.TrustedProxies)
 	cfg.Templates = slices.Clone(cfg.Templates)
 	cfg.GraphQLPaths = slices.Clone(cfg.GraphQLPaths)
 	cfg.DecoyPaths = slices.Clone(cfg.DecoyPaths)
 	for _, name := range []string{cfg.SessionHeader, cfg.ActorHeader, cfg.WorkloadHeader} {
+		for _, header := range cfg.CredentialHeaders {
+			if strings.EqualFold(header, name) {
+				return nil, errors.New("credential header conflicts with trusted identity")
+			}
+		}
 		lower := strings.ToLower(name)
 		if strings.HasPrefix(lower, "x-trailglass-") || lower == "authorization" || lower == "cookie" || lower == "x-api-key" || lower == "proxy-authorization" || name != "" && len(cfg.TrustedProxies) == 0 {
 			return nil, errors.New("invalid trusted identity configuration")
@@ -99,6 +112,11 @@ func NewEdge(cfg Config, c *live.Coordinator) (*Edge, error) {
 	signing[keys.ActiveKeyID] = slices.Clone(keys.HoneySignKey)
 	cfg.Keys = nil
 	e := &Edge{cfg: cfg, coord: c, pow: p, signing: signing, signingID: keys.ActiveKeyID, reference: slices.Clone(keys.HoneyRefKey)}
+	if len(cfg.CredentialHeaders) > 0 {
+		derive := hmac.New(sha256.New, cfg.NetworkKey)
+		derive.Write([]byte("credential-key-v1:" + cfg.Tenant))
+		e.credentialKey = derive.Sum(nil)
+	}
 	snap := cfg.Rules
 	if snap == nil {
 		snap = c.Rules()
@@ -188,6 +206,39 @@ func trustedRef(h http.Header, name string) string {
 	return strings.Clone(v)
 }
 
+// Use slices of the existing HTTP header only for the duration of hashing.
+// Never retain the request or put its credential in an identity field.
+func (e *Edge) credentialRef(h http.Header) string {
+	for _, name := range e.cfg.CredentialHeaders {
+		for _, value := range h.Values(name) {
+			value = strings.TrimSpace(value)
+			if strings.EqualFold(name, "Authorization") {
+				scheme := value
+				if i := strings.IndexAny(value, " \t"); i >= 0 {
+					scheme = value[:i]
+				}
+				if strings.EqualFold(scheme, "Bearer") || strings.EqualFold(scheme, "ApiKey") || strings.EqualFold(scheme, "Token") {
+					value = strings.TrimSpace(value[len(scheme):])
+				}
+			}
+			if value == "" {
+				continue
+			}
+			mac := hmac.New(sha256.New, e.credentialKey)
+			mac.Write([]byte("credential-scope-v1:"))
+			var buf [sha256.BlockSize]byte
+			for len(value) > 0 {
+				n := copy(buf[:], value)
+				mac.Write(buf[:n])
+				value = value[n:]
+			}
+			clear(buf[:])
+			return "cred_" + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+		}
+	}
+	return ""
+}
+
 func (e *Edge) secureOrigin(r *http.Request) bool {
 	return e.Trusted(Peer(r)) && len(r.Header.Values("X-Forwarded-Proto")) == 1 && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
@@ -204,8 +255,9 @@ func (e *Edge) facts(r *http.Request, pack *edgeRules) (live.RequestFacts, enfor
 	f := live.RequestFacts{
 		Tenant: cfg.Tenant, RequestID: rand.Text(), ObservedAt: time.Now().UTC(),
 		Method: r.Method, RawPath: r.URL.Path, JA4: JA4(r),
-		UAClass:    fingerprint.ClassifyUA(r.UserAgent()),
-		NetworkRef: g.NetworkRef(clientIP), IsChallengeEligible: true,
+		CredentialRef: e.credentialRef(r.Header),
+		UAClass:       fingerprint.ClassifyUA(r.UserAgent()),
+		NetworkRef:    g.NetworkRef(clientIP), IsChallengeEligible: true,
 	}
 	if cfg.IPResolver != nil && clientIP.IsValid() {
 		cfg.IPResolver.Observe(cfg.Tenant, f.NetworkRef, clientIP, 30*time.Minute)

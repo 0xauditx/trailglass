@@ -16,6 +16,7 @@ type Finding struct {
 	Revision           int       `json:"revision"`
 	TenantRef          string    `json:"tenant_ref"`
 	SessionRef         string    `json:"session_ref,omitempty"`
+	CredentialRef      string    `json:"-"`
 	Detector           string    `json:"detector"`
 	Kind               string    `json:"kind"`
 	State              string    `json:"state"`
@@ -126,7 +127,7 @@ func (e *Engine) Process(ev event.Event) error {
 	}
 	switch v.Kind {
 	case event.Request:
-		if v.SessionRef != "" {
+		if v.SessionRef != "" || v.CredentialRef != "" {
 			e.progression(v, h)
 		}
 		if !slices.Contains(e.cfg.D03.Routes, v.RouteGroup) {

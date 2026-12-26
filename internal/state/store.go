@@ -185,7 +185,12 @@ func (s *Store) Accept(e event.Event) (*History, bool) {
 	}
 	s.ids.Put(key, struct{}{}, s.Now().Add(max(s.cfg.SessionTTL, s.cfg.ActorTTL, s.cfg.D02.Lifetime).Std()))
 	s.EventsProcessed++
-	if e.SessionRef == "" {
+	historyID := e.SessionRef
+	if historyID == "" && e.CredentialRef != "" {
+		// A dot cannot occur in a canonical session reference.
+		historyID = "credential." + e.CredentialRef
+	}
+	if historyID == "" {
 		s.UnscopableEvents++
 	}
 	late := s.Now().Sub(e.EventTime) > s.cfg.D02.AllowedIngestionLateness.Std() || s.Now().Sub(e.ObservedAt) > s.cfg.D02.AllowedIngestionLateness.Std()
@@ -214,7 +219,7 @@ func (s *Store) Accept(e event.Event) (*History, bool) {
 		return h
 	}
 	a := update(s.Actors, e.ActorRef, s.cfg.ActorTTL)
-	h := update(s.Sessions, e.SessionRef, s.cfg.SessionTTL)
+	h := update(s.Sessions, historyID, s.cfg.SessionTTL)
 	if backward {
 		s.OutOfOrderEvents++
 		a.IncompleteEvidence = true

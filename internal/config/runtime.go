@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"regexp"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -28,6 +30,7 @@ type RuntimeConfig struct {
 	NormalizeAcceptEncoding bool     `json:"normalize_accept_encoding"`
 	FailOpen                bool     `json:"fail_open"`
 	TrustedProxies          []string `json:"trusted_proxies,omitzero"`
+	CredentialHeaders       []string `json:"credential_headers,omitzero"`
 	SessionCookie           string   `json:"session_cookie"`
 	SessionHeader           string   `json:"session_header"`
 	ActorHeader             string   `json:"actor_header"`
@@ -60,5 +63,32 @@ func LoadRuntime(r io.Reader) (RuntimeConfig, error) {
 	if d.Decode(&cfg) != nil || len(bytes.Trim(data[d.InputOffset():], " \n\r\t")) > 0 {
 		return RuntimeConfig{}, ErrInvalid
 	}
+	cfg.CredentialHeaders, err = NormalizeCredentialHeaders(cfg.CredentialHeaders)
+	if err != nil {
+		return RuntimeConfig{}, err
+	}
 	return cfg, nil
+}
+
+// HTTP field names are non-empty ASCII tokens (RFC 9110, section 5.6.2).
+var headerName = regexp.MustCompile("^[a-zA-Z0-9!#$%&'*+.^_`|~-]+$")
+
+func NormalizeCredentialHeaders(names []string) ([]string, error) {
+	if len(names) == 1 && names[0] == "default" {
+		return []string{"Authorization", "X-API-Key"}, nil
+	}
+	for _, name := range names {
+		lower := strings.ToLower(name)
+		if !headerName.MatchString(name) || strings.HasPrefix(lower, "x-trailglass-") {
+			return nil, ErrInvalid
+		}
+		// These values are consumed as session, request or network metadata.
+		// They must not double as secret-bearing credential headers.
+		switch lower {
+		case "cookie", "x-forwarded-for", "x-forwarded-method", "x-original-method",
+			"x-forwarded-uri", "x-original-uri", "x-envoy-original-path":
+			return nil, ErrInvalid
+		}
+	}
+	return names, nil
 }

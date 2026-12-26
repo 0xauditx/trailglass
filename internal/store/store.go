@@ -70,7 +70,7 @@ type restrictionKey struct {
 func (r Restriction) key() restrictionKey { return restrictionKey{r.Kind, r.Target} }
 func (k restrictionKey) valid() bool {
 	switch k.Target.Scope {
-	case enforce.Session, enforce.Network, enforce.HoneyKey, enforce.FingerprintNet:
+	case enforce.Session, enforce.ScopeCredential, enforce.Network, enforce.HoneyKey, enforce.FingerprintNet:
 		return (k.Kind == "block" || k.Kind == "allowlist") && event.ValidRef(k.Target.Tenant) && event.ValidRef(k.Target.Ref)
 	}
 	return false

@@ -69,6 +69,15 @@ func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, 
 		}
 	}
 	f.Func("trusted-proxies", "comma-separated trusted gateway CIDRs", list(&r.TrustedProxies))
+	f.Func("credential-headers", "ordered credential headers or default (Authorization,X-API-Key)", func(value string) error {
+		names := strings.Split(value, ",")
+		for i := range names {
+			names[i] = strings.Trim(names[i], " \t")
+		}
+		var err error
+		r.CredentialHeaders, err = config.NormalizeCredentialHeaders(names)
+		return err
+	})
 	f.Func("decoy-paths", "comma-separated opt-in routes or default", list(&r.DecoyPaths))
 	f.Func("route-templates", "comma-separated templates with {id} placeholders", list(&r.RouteTemplates))
 	f.StringVar(&r.SessionCookie, "session-cookie", "", "session cookie to pseudonymize")
@@ -126,7 +135,7 @@ func edgeConfig(r config.RuntimeConfig) (shield.Config, error) {
 	cfg := shield.Config{
 		DisableAcceptEncodingNormalization: !r.NormalizeAcceptEncoding,
 		Tenant:                             r.Tenant, SessionCookie: r.SessionCookie, SessionHeader: r.SessionHeader,
-		ActorHeader: r.ActorHeader, WorkloadHeader: r.WorkloadHeader, Templates: r.RouteTemplates,
+		CredentialHeaders: r.CredentialHeaders, ActorHeader: r.ActorHeader, WorkloadHeader: r.WorkloadHeader, Templates: r.RouteTemplates,
 		DecoyPaths: r.DecoyPaths, Difficulty: r.PoWDifficulty, EnableSimulatedWrites: r.EnableSimulatedWrites,
 		IPResolver: remediate.NewIPResolver(65536),
 	}

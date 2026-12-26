@@ -547,3 +547,89 @@ func TestDynamicConfigAndMapPrivacy(t *testing.T) {
 		t.Fatal("invalid static Cloudflare address")
 	}
 }
+
+func TestCredentialNotificationWithoutRevocation(t *testing.T) {
+	c, v := fixture(t)
+	c.EnableApply = true
+	c.Blockfile = nil
+	var revoked, notified atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/identity":
+			revoked.Add(1)
+		case "/generic", "/slack", "/feishu":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			if r.URL.Path == "/generic" && body["scope"] != "credential" && body["scope"] != "session" {
+				t.Error("unknown scope")
+			}
+			notified.Add(1)
+		default:
+			t.Error("unexpected endpoint")
+		}
+		w.WriteHeader(204)
+	}))
+	defer server.Close()
+	c.Identity = &IdentityConfig{Tenant: v.TenantRef, EndpointURL: server.URL + "/identity", SigningKey: strings.Repeat("x", 32)}
+	for _, kind := range []string{"generic", "slack", "feishu"} {
+		c.Notify = append(c.Notify, NotifyConfig{Kind: kind, URL: server.URL + "/" + kind})
+	}
+	d := open(t, c)
+	idp := d.adapters["identity"]
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	credential := v
+	credential.Scope, credential.TargetRef = enforce.ScopeCredential, "cred_"+strings.Repeat("A", 43)
+	receipt := Receipt{TenantRef: v.TenantRef, DecisionID: v.DecisionID, Scope: credential.Scope, TargetRef: credential.TargetRef, Adapter: "identity"}
+	if valid(receipt) || idp.accepts(credential) || idp.canRecover(receipt) || idp.execute(ctx, &receipt) == nil {
+		t.Fatal("identity adapter accepted credential")
+	}
+	for _, scope := range []enforce.Scope{enforce.Network, enforce.FingerprintNet, enforce.HoneyKey, "unknown"} {
+		if idp.accepts(enforce.DecisionRecord{Scope: scope, TenantRef: v.TenantRef}) {
+			t.Fatal("non-session accepted")
+		}
+	}
+	if !idp.accepts(v) || idp.accepts(enforce.DecisionRecord{Scope: enforce.Session, TenantRef: "other"}) {
+		t.Fatal("session tenant boundary")
+	}
+	if err := d.Submit(credential); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if notified.Load() != 3 || revoked.Load() != 0 {
+		t.Fatal("unexpected deliveries", notified.Load(), revoked.Load())
+	}
+	for _, r := range d.Receipts() {
+		if r.Scope != enforce.ScopeCredential || r.TargetRef != credential.TargetRef || r.Adapter == "identity" {
+			t.Fatal("invalid credential receipt")
+		}
+	}
+	v.DecisionID = "two"
+	if err := d.Submit(v); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if revoked.Load() != 1 {
+		t.Fatal("verified session not revoked")
+	}
+}
+
+func TestCredentialCannotUseGeoBlockfile(t *testing.T) {
+	cfg, _ := fixture(t)
+	cfg.Blockfile.Scope = enforce.ScopeCredential
+	cfg.Blockfile.Format = "geo"
+	cfg.Blockfile.AllowDynamicIP = true
+	if _, err := blockfile(*cfg.Blockfile, nil, false); err == nil {
+		t.Fatal("credential accepted for IP blocking")
+	}
+	cfg.Blockfile.Format = "json"
+	if _, err := blockfile(*cfg.Blockfile, nil, false); err != nil {
+		t.Fatal(err)
+	}
+}
