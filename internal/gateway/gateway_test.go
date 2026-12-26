@@ -167,3 +167,45 @@ func TestPerimeterObservation(t *testing.T) {
 		}
 	}
 }
+
+func TestCredentialAuthorizationAndObservation(t *testing.T) {
+	c, err := live.New(live.Options{Mode: enforce.ModeEnforce, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	s, err := New("", "envoy", []byte("test-only"), shield.Config{Tenant: "local", CredentialHeaders: []string{"default"}}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorize := func() *httptest.ResponseRecorder {
+		r := request("/v1/authorize", "/api/items")
+		r.Header.Set("X-Trailglass-Auth", "Bearer test-only")
+		r.Header.Set("Authorization", "Bearer example-client")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return w
+	}
+	w := authorize()
+	digest := w.Header().Get("X-Trailglass-Credential")
+	if w.Code != 200 || !enforce.ValidCredentialRef(digest) || w.Header().Get("X-Trailglass-Session") != "" {
+		t.Fatal("wrong external identity")
+	}
+	observe := func(ref string) int {
+		body := fmt.Sprintf(`{"request_id":%q,"credential_ref":%q,"status":403,"trusted_violation":true,"policy_violation_ref":"p1"}`, w.Header().Get("X-Trailglass-Request"), ref)
+		r := httptest.NewRequest("POST", "/v1/observe", bytes.NewBufferString(body))
+		r.Header.Set("Authorization", "Bearer test-only")
+		result := httptest.NewRecorder()
+		s.ServeHTTP(result, r)
+		return result.Code
+	}
+	if observe("example-client") != 400 || observe(digest) != 202 || authorize().Code != 403 {
+		t.Fatal("credential observation scope not enforced")
+	}
+	r := request("/v1/authorize", "/api/items")
+	out := httptest.NewRecorder()
+	s.ServeHTTP(out, r)
+	if out.Code != 200 || out.Header().Get("X-Trailglass-Credential") != "" {
+		t.Fatal("gateway authentication used for client correlation")
+	}
+}

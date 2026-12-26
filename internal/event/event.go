@@ -43,6 +43,8 @@ type Event struct {
 	PolicyRef       string     `json:"policy_ref,omitempty"`
 	IndicatorRef    string     `json:"indicator_ref,omitempty"`
 	WorkloadClass   string     `json:"workload_class,omitempty"`
+	// Live behavioral correlation only. Never accept this field from replay JSON.
+	CredentialRef string `json:"-"`
 }
 
 var (
@@ -70,7 +72,7 @@ func (e Event) Normalize() (Event, error) {
 			return Event{}, ErrInvalid
 		}
 	}
-	for _, v := range []string{e.ActorRef, e.SessionRef, e.NetworkRef, e.RouteGroup, e.MarkerRef, e.PolicyRef, e.IndicatorRef, e.WorkloadClass} {
+	for _, v := range []string{e.ActorRef, e.SessionRef, e.CredentialRef, e.NetworkRef, e.RouteGroup, e.MarkerRef, e.PolicyRef, e.IndicatorRef, e.WorkloadClass} {
 		if v != "" && !ValidRef(v) {
 			return Event{}, ErrInvalid
 		}

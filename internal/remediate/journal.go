@@ -57,7 +57,7 @@ const maxActions = 65536
 var errJournal = errors.New("remediation journal invalid or unavailable")
 
 func valid(r Receipt) bool {
-	if !validReferences(r) || !validRef(r.Adapter) {
+	if !validReferences(r) || !validRef(r.Adapter) || r.Adapter == "identity" && r.Scope != enforce.ScopeSession {
 		return false
 	}
 	// Older journals contain only blocks and omit the decision action.

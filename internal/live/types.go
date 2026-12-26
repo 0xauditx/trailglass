@@ -49,6 +49,7 @@ type RequestFacts struct {
 	RouteGroup           string    `json:"route_group"`
 	ObjectID             string    `json:"object_id"`
 	SessionRef           string    `json:"session_ref"`
+	CredentialRef        string    `json:"credential_ref,omitempty"`
 	ActorRef             string    `json:"actor_ref"`
 	NetworkRef           string    `json:"network_ref"`
 	JA4                  string    `json:"ja4"`
@@ -84,6 +85,7 @@ type ResponseFacts struct {
 	RequestID             string        `json:"request_id"`
 	ObservedAt            time.Time     `json:"observed_at"`
 	SessionRef            string        `json:"session_ref"`
+	CredentialRef         string        `json:"credential_ref,omitempty"`
 	NetworkRef            string        `json:"network_ref"`
 	RouteTemplate         string        `json:"route_template"`
 	RouteGroup            string        `json:"route_group"`
@@ -156,7 +158,7 @@ func (f RequestFacts) Response() ResponseFacts {
 	return ResponseFacts{
 		ja4: f.JA4, paginationStep: f.PaginationStep, excludeProfile: f.IsDecoyRoute || f.HoneyKeyValid || f.MarkerValid || f.GraphQLIntrospection,
 		PathHash: f.PathHash, ReservedCost: f.ReservedCost, BudgetRouteKey: f.BudgetRouteKey, BudgetWindow: f.BudgetWindow,
-		Tenant: f.Tenant, RequestID: f.RequestID, SessionRef: f.SessionRef, NetworkRef: f.NetworkRef, FingerprintRef: f.FingerprintRef(),
+		Tenant: f.Tenant, RequestID: f.RequestID, SessionRef: f.SessionRef, CredentialRef: f.CredentialRef, NetworkRef: f.NetworkRef, FingerprintRef: f.FingerprintRef(),
 		ActorRef: f.ActorRef, Method: f.Method, RouteTemplate: f.RouteTemplate, RouteGroup: f.RouteGroup,
 		ObjectID: f.ObjectID, WorkloadClass: f.WorkloadClass,
 	}

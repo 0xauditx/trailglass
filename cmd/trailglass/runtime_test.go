@@ -285,3 +285,41 @@ func TestRuntimeSIGHUPAndRestart(t *testing.T) {
 	}
 	stop(cmd)
 }
+
+func TestCredentialHeaderFlags(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.json")
+	if err := os.WriteFile(path, []byte(`{"credential_headers":["X-Company-Key"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"shield", "authorize"} {
+		for _, tc := range []struct {
+			args []string
+			want string
+		}{
+			{nil, ""},
+			{[]string{"--credential-headers", "default"}, "Authorization,X-API-Key"},
+			{[]string{"--runtime-config", path}, "X-Company-Key"},
+			{[]string{"--runtime-config", path, "--credential-headers=X-Custom, Authorization"}, "X-Custom,Authorization"},
+		} {
+			r, _, err := runtimeFlags(command, tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := edgeConfig(r)
+			if err != nil || strings.Join(cfg.CredentialHeaders, ",") != tc.want {
+				t.Fatal(command, "incorrect credential headers", err)
+			}
+		}
+		for _, bad := range []string{"", " ", ",X-Test", "X-Test, ", "A,,B", "bad name", "X-Key: fixture-value", "X-Key\r\nFoo", "X-Å"} {
+			if _, _, err := runtimeFlags(command, []string{"--credential-headers", bad}); err == nil || strings.Contains(err.Error(), "fixture-value") {
+				t.Fatal("invalid header accepted or reflected")
+			}
+		}
+	}
+	if err := os.WriteFile(path, []byte(`{"credential_headers":[""]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runtimeFlags("shield", []string{"--runtime-config", path}); err == nil {
+		t.Fatal("invalid JSON header accepted")
+	}
+}

@@ -77,9 +77,7 @@ func validRef(s string) bool {
 }
 
 func validReferences(r Receipt) bool {
-	switch r.Scope {
-	case enforce.Network, enforce.FingerprintNet, enforce.Session, enforce.HoneyKey:
-	default:
+	if !r.Scope.Valid() {
 		return false
 	}
 	return validRef(r.DecisionID) && validRef(r.TenantRef) && validRef(r.TargetRef) &&

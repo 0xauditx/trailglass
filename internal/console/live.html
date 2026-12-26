@@ -186,7 +186,7 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
 <details id="raw"><summary>Raw JSON</summary><pre id="data"></pre></details></dialog>
 <dialog id="login"><form method="dialog"><h2>Operator authentication</h2><label>Local operator token<input type="password" id="secret" autocomplete="off" required maxlength="4096"></label><small>Held in memory for this page only.</small><div class="row"><button type="button" id="cancelAuth">Cancel</button><button class="primary" value="ok">Continue</button></div></form></dialog>
 <dialog id="manual"><form method="dialog" id="newBlock">
-<h2>New scoped block</h2><label>Scope<select id="kind"><option>session</option><option>fingerprint_net</option><option>honey_key</option><option>network</option></select></label>
+<h2>New scoped block</h2><label>Scope<select id="kind"><option>session</option><option>credential</option><option>fingerprint_net</option><option>honey_key</option><option>network</option></select></label>
 <label>Target ref<input id="target" required maxlength="96" placeholder="Opaque reference only"></label>
 <label>TTL in seconds<input id="ttl" type="number" required value="900" min="1" max="86400"></label>
 <label>Reason code<input id="why" required maxlength="96" placeholder="e.g. incident_042"></label>
@@ -440,7 +440,7 @@ function summary(){
  const high=Math.max(1,...trend);
  $('trend').setAttribute('points',trend.map((v,i)=>[100-4*(trend.length-i-1),33-v/high*30].join(',')).join(' '));
  text('scope',model.known_benign_disrupted!=null?'Labeled demo  ·  Known Benign Disrupted  '+fmt(model.known_benign_disrupted):
-  'Scope Breakdown  ·  session '+(s.session||0)+' / fingerprint_net '+(s.fingerprint_net||0)+' / honey_key '+(s.honey_key||0)+' / network '+(s.network||0));
+  'Scope Breakdown  ·  session '+(s.session||0)+' / credential '+(s.credential||0)+' / fingerprint_net '+(s.fingerprint_net||0)+' / honey_key '+(s.honey_key||0)+' / network '+(s.network||0));
  text('runtime','Rules v'+model.rules_version+' ('+model.rules_hash.slice(0,8)+') · Store: '+model.store_backend);
  text('context',model.tenant_ref+'  ·  '+fmt(model.total_requests)+' requests  ·  revision '+model.revision);
  text('p50',latency(.5));text('p99',latency(.99));

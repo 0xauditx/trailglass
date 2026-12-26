@@ -283,31 +283,31 @@ func (r RequestFacts) FingerprintRef() string {
 }
 
 func (r RequestFacts) ScopeKey() string {
-	if r.SessionRef != "" {
-		return "session." + r.SessionRef
+	target := r.target()
+	if target.Ref == "" {
+		return ""
 	}
-	if fp := r.FingerprintRef(); fp != "" {
-		return "fp." + fp
+	if target.Scope == enforce.FingerprintNet {
+		return "fp." + target.Ref
 	}
-	return ""
+	return string(target.Scope) + "." + target.Ref
 }
 
-func (r RequestFacts) targets() [4]enforce.Target {
-	// A perimeter fingerprint can be shared by authenticated NAT peers.
-	fp := ""
-	if r.SessionRef == "" {
-		fp = r.FingerprintRef()
-	}
+func (r RequestFacts) targets() [3]enforce.Target {
+	// Only the primary identity participates in client restrictions. Keep
+	// explicit network and honey policy independent of that identity.
+	primary := r.target()
+	network := enforce.Target{Tenant: r.Tenant, Scope: enforce.Network, Ref: r.NetworkRef}
 	honey := ""
 	if r.HoneyKeyValid {
 		honey = r.HoneyKeyRef
 	}
-	return [4]enforce.Target{
-		{Tenant: r.Tenant, Scope: enforce.Session, Ref: r.SessionRef},
-		{Tenant: r.Tenant, Scope: enforce.Network, Ref: r.NetworkRef},
-		{Tenant: r.Tenant, Scope: enforce.FingerprintNet, Ref: fp},
-		{Tenant: r.Tenant, Scope: enforce.HoneyKey, Ref: honey},
+	targets := [3]enforce.Target{primary, network, {Tenant: r.Tenant, Scope: enforce.HoneyKey, Ref: honey}}
+	// Preserve network-first precedence for anonymous fingerprint lookups.
+	if primary.Scope == enforce.FingerprintNet {
+		targets[0], targets[1] = network, primary
 	}
+	return targets
 }
 
 func (c *Coordinator) active(r RequestFacts) (enforce.Block, bool) {
@@ -331,16 +331,12 @@ func (c *Coordinator) exempt(r RequestFacts) bool {
 }
 
 func (c *Coordinator) base(r RequestFacts) Decision {
-	d := Decision{
+	target := r.target()
+	return Decision{
 		TenantRef: r.Tenant, Mode: c.mode(), PolicyVersion: c.opt.Engine.PolicyVersion,
-		DecisionID: "d_" + rand.Text(), Scope: enforce.Session, TargetRef: r.SessionRef,
+		DecisionID: "d_" + rand.Text(), Scope: target.Scope, TargetRef: target.Ref,
 		DecidedAt: time.Now().UTC(), JA4: r.JA4,
 	}
-	if d.TargetRef == "" {
-		d.Scope = enforce.FingerprintNet
-		d.TargetRef = r.FingerprintRef()
-	}
-	return d
 }
 
 func basis(d *Decision, r RequestFacts, reason string) enforce.Detector {

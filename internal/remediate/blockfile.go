@@ -93,9 +93,7 @@ func blockfile(c BlockfileConfig, resolver *IPResolver, enabled bool) (*adapter,
 	if c.Path == "" || !event.ValidRef(c.Tenant) || c.Format != "map" && c.Format != "geo" && c.Format != "json" {
 		return nil, errConfig
 	}
-	switch c.Scope {
-	case enforce.Network, enforce.Session, enforce.HoneyKey, enforce.FingerprintNet:
-	default:
+	if !c.Scope.Valid() {
 		return nil, errConfig
 	}
 	if c.Format == "geo" && (c.Scope != enforce.Network || (len(c.Addresses) > 0 || !c.AllowDynamicIP) && !validAddresses(c.Addresses)) {

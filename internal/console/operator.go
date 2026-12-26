@@ -92,9 +92,7 @@ func (cmd operatorCommand) valid(action string) bool {
 	if cmd.Mode != "" || !operatorRef(cmd.TargetRef) {
 		return false
 	}
-	switch cmd.Scope {
-	case enforce.Session, enforce.FingerprintNet, enforce.HoneyKey, enforce.Network:
-	default:
+	if !cmd.Scope.Valid() || cmd.Scope == enforce.ScopeCredential && !enforce.ValidCredentialRef(cmd.TargetRef) {
 		return false
 	}
 	if action == "unblock" {

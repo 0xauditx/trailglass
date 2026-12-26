@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/event"
 	"github.com/0xauditx/trailglass/internal/live"
 	"github.com/0xauditx/trailglass/internal/state"
@@ -22,7 +23,8 @@ func (s *Server) observe(w http.ResponseWriter, r *http.Request) {
 	d.DisallowUnknownFields()
 	var v live.ResponseFacts
 	if d.Decode(&v) != nil || d.Decode(new(any)) != io.EOF || v.Tenant != "" && v.Tenant != s.tenant ||
-		!event.ValidRef(v.RequestID) || (v.SessionRef == "" && v.NetworkRef == "" && v.FingerprintRef == "") || v.Status < 100 || v.Status > 599 || v.RecordCount < 0 || v.SensitiveKeyHits < 0 ||
+		v.CredentialRef != "" && (!s.credentialHeaders || !enforce.ValidCredentialRef(v.CredentialRef)) ||
+		!event.ValidRef(v.RequestID) || (v.SessionRef == "" && v.CredentialRef == "" && v.NetworkRef == "" && v.FingerprintRef == "") || v.Status < 100 || v.Status > 599 || v.RecordCount < 0 || v.SensitiveKeyHits < 0 ||
 		v.TrustedViolation && !event.ValidRef(v.PolicyViolationRef) {
 		w.WriteHeader(400)
 		return
