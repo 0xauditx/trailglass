@@ -45,6 +45,7 @@ func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, 
 	file := f.String("runtime-config", "", "runtime JSON configuration")
 	networkKey := f.String("network-key-file", "", "optional stable network HMAC key")
 	f.StringVar(&r.Listen, "listen", listen, "HTTP listener")
+	f.StringVar(&r.MetricsListen, "metrics-listen", "", "optional read-only HTTP listener for /metrics and /healthz")
 	f.StringVar(&r.TLSCert, "tls-cert", "", "TLS certificate file")
 	f.StringVar(&r.TLSKey, "tls-key", "", "TLS private key file")
 	f.BoolVar(&r.FailOpen, "fail-open", r.FailOpen, "allow on coordinator overload except verified restrictions")
@@ -55,6 +56,7 @@ func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, 
 	f.StringVar(&r.EngineConfig, "config", "", "engine configuration")
 	f.StringVar(&r.StateDir, "state-dir", "", "private directory for keys and local state")
 	f.StringVar(&r.StoreURL, "store-url", "", "Redis state URL")
+	f.StringVar(&r.StoreURLFile, "store-url-file", "", "file containing the Redis state URL")
 	f.StringVar(&r.AuditLog, "audit-log", "", "decision JSONL file or - for stdout")
 	f.StringVar(&r.RulesDir, "rules-dir", "", "rule pack override directory")
 	f.BoolVar(&r.EnableSimulatedWrites, "enable-simulated-writes", false, "isolate simulated writes in every mode")
@@ -98,6 +100,9 @@ func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, 
 			return r, "", err
 		}
 	}
+	if !r.ValidStoreSource() {
+		return r, "", invalid
+	}
 	return r, *networkKey, nil
 }
 
@@ -107,9 +112,32 @@ type realtimeStore interface {
 	store.BudgetStore
 }
 
+func readStoreURL(r config.RuntimeConfig) (string, error) {
+	if r.StoreURLFile == "" {
+		return r.StoreURL, nil
+	}
+	if !r.ValidStoreSource() {
+		return "", invalid
+	}
+	raw, err := readSmall(r.StoreURLFile, 4096)
+	if err != nil {
+		return "", err
+	}
+	defer clear(raw)
+	url := bytes.TrimSpace(raw)
+	if len(url) == 0 {
+		return "", invalid
+	}
+	return string(url), nil
+}
+
 func openRealtimeStore(ctx context.Context, r config.RuntimeConfig) (realtimeStore, string, error) {
-	if r.StoreURL != "" {
-		db, err := store.OpenRedis(ctx, r.StoreURL, 0)
+	url, err := readStoreURL(r)
+	if err != nil {
+		return nil, "", err
+	}
+	if url != "" {
+		db, err := store.OpenRedis(ctx, url, 0)
 		if err != nil {
 			return nil, "", errors.New("Redis unavailable or invalid configuration")
 		}
@@ -228,7 +256,17 @@ func realtime(command string, args []string) (err error) {
 	}
 	defer c.Close()
 	var publish func(*rules.Snapshot) bool
-	var mainServer, review *http.Server
+	var mainServer, review, metrics *http.Server
+	if r.MetricsListen != "" {
+		var dropped func() uint64
+		if dispatcher != nil {
+			dropped = dispatcher.Dropped
+		}
+		metrics, err = console.MetricsServer(r.MetricsListen, c, dropped)
+		if err != nil {
+			return invalid
+		}
+	}
 	if command == "shield" {
 		proxy, err := shield.New(r.Upstream, cfg, c)
 		if err != nil {
@@ -282,7 +320,7 @@ func realtime(command string, args []string) (err error) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return serveRealtime(ctx, mainServer, review, r.TLSCert, r.TLSKey, func() {
+	return serveRealtime(ctx, mainServer, review, metrics, r.TLSCert, r.TLSKey, func() {
 		if audit != nil && audit.Reopen() != nil {
 			fmt.Fprintln(os.Stderr, "trailglass: audit log reopen failed")
 		}
@@ -293,7 +331,7 @@ func realtime(command string, args []string) (err error) {
 	})
 }
 
-func serveRealtime(ctx context.Context, mainServer, review *http.Server, cert, key string, reload ...func()) error {
+func serveRealtime(ctx context.Context, mainServer, review, metrics *http.Server, cert, key string, reload ...func()) error {
 	var certificates *shield.CertReloader
 	if cert != "" || key != "" {
 		var err error
@@ -314,6 +352,9 @@ func serveRealtime(ctx context.Context, mainServer, review *http.Server, cert, k
 	servers := []*http.Server{mainServer}
 	if review != nil {
 		servers = append(servers, review)
+	}
+	if metrics != nil {
+		servers = append(servers, metrics)
 	}
 	var listeners []net.Listener
 	for _, s := range servers {

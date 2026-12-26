@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -86,6 +87,40 @@ type liveView struct {
 	KnownBenignDisrupted *uint64             `json:"known_benign_disrupted,omitempty"`
 }
 
+// MetricsServer exposes only aggregate counters and health, including on
+// non-loopback interfaces. It has no operator routes or console event stream.
+func MetricsServer(addr string, c *live.Coordinator, remediationDrops func() uint64) (*http.Server, error) {
+	if _, port, err := net.SplitHostPort(addr); err != nil || port == "" || c == nil {
+		return nil, errors.New("metrics require a listener address and coordinator")
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/metrics" && r.URL.Path != "/healthz" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		if r.URL.Path == "/healthz" {
+			fmt.Fprintln(w, "ok")
+			return
+		}
+		var drops uint64
+		if remediationDrops != nil {
+			drops = remediationDrops()
+		}
+		writeMetrics(w, c.Snapshot(), drops)
+	})
+	return &http.Server{
+		Addr: addr, Handler: handler, DisableGeneralOptionsHandler: true,
+		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second,
+		WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384,
+	}, nil
+}
+
 func NewLive(addr string, c *live.Coordinator, opts LiveOptions) (*LiveServer, error) {
 	if addr == "" {
 		addr = DefaultAddr
@@ -141,7 +176,9 @@ func NewLive(addr string, c *live.Coordinator, opts LiveOptions) (*LiveServer, e
 	mux.HandleFunc("POST /api/operator/blocks", s.operator)
 	mux.HandleFunc("DELETE /api/operator/blocks", s.operator)
 	mux.HandleFunc("POST /api/operator/allowlist", s.operator)
-	mux.HandleFunc("GET /metrics", s.metrics)
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+		writeMetrics(w, s.coord.Snapshot(), s.remediationDrops())
+	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
 	s.HTTP = &http.Server{Addr: addr, Handler: localOnly(mux), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	if opts.Demo && opts.DemoTrigger != nil {
@@ -291,8 +328,7 @@ func (s *LiveServer) snapshot(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(s.view())
 }
 
-func (s *LiveServer) metrics(w http.ResponseWriter, r *http.Request) {
-	v := s.coord.Snapshot()
+func writeMetrics(w http.ResponseWriter, v live.LiveSnapshot, remediationDrops uint64) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	for _, m := range []struct {
 		name string
@@ -301,7 +337,7 @@ func (s *LiveServer) metrics(w http.ResponseWriter, r *http.Request) {
 		{"requests", v.TotalRequests}, {"allowed", v.Allowed}, {"blocked", v.Blocked},
 		{"challenged", v.Challenged}, {"pow_solved", v.PoWSolved}, {"decoy_isolated", v.DecoyIsolated},
 		{"degraded", v.Degraded}, {"observation_drops", v.Counters["observation_drops"]},
-		{"remediation_drops", s.remediationDrops()},
+		{"remediation_drops", remediationDrops},
 		{"action_drops", v.Counters["action_drops"]},
 		{"audit_log_drops", v.Counters["audit_log_drops"]},
 		{"d10_responses", v.Counters["d10_responses"]},

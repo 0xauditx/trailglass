@@ -94,13 +94,13 @@ func preflight(path string, probe bool) []doctorCheck {
 		ruleCheck = doctorCheck{"rules", pass, fmt.Sprintf("version %s, hash %.12s", pack.Version(), pack.Hash())}
 		edge.Rules = pack
 	}
-	checks := []doctorCheck{checkRuntime(r, edge), ruleCheck, checkState(r), checkStore(r.StoreURL), checkTLS(r.TLSCert, r.TLSKey)}
+	checks := []doctorCheck{checkRuntime(r, edge), ruleCheck, checkState(r), checkStore(r), checkTLS(r.TLSCert, r.TLSKey)}
 	if probe && r.Upstream != "" && pack != nil && checks[0].Status == pass {
 		checks = append(checks, checkOrigin(r.Upstream, edge.DecoyRoutes(pack, true)))
 	}
 	posture := doctorCheck{"safety_posture", pass, "no deployment warnings"}
 	var warnings []string
-	if r.Mode == "enforce" && r.StoreURL == "" && r.StateDir == "" {
+	if r.Mode == "enforce" && r.StoreURL == "" && r.StoreURLFile == "" && r.StateDir == "" {
 		warnings = append(warnings, "enforce mode has no persistent store")
 	}
 	if r.NetworkRemediation && len(r.TrustedProxies) == 0 {
@@ -167,8 +167,12 @@ func checkState(r config.RuntimeConfig) doctorCheck {
 	return doctorCheck{name, pass, "private writable directory and valid keys"}
 }
 
-func checkStore(raw string) doctorCheck {
+func checkStore(r config.RuntimeConfig) doctorCheck {
 	const name = "store_connectivity"
+	raw, err := readStoreURL(r)
+	if err != nil {
+		return doctorCheck{name, fail, "cannot read Redis URL file"}
+	}
 	if raw == "" {
 		return doctorCheck{name, pass, "external store not configured"}
 	}

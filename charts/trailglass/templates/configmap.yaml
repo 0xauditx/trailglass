@@ -1,10 +1,14 @@
 {{- if not (has .Values.mode (list "shadow" "challenge" "enforce")) }}
 {{- fail "mode must be shadow, challenge or enforce" }}
 {{- end }}
-{{- if and .Values.redis.url (or .Values.redis.existingSecret (contains "@" .Values.redis.url)) }}
-{{- fail "Use redis.existingSecret alone for authenticated Redis" }}
+{{- if and .Values.store.existingSecret .Values.redis.existingSecret }}
+{{- fail "Set only one of store.existingSecret and redis.existingSecret" }}
 {{- end }}
-{{- if and (gt (int .Values.replicaCount) 1) (ne .Values.mode "shadow") (or (not .Values.keys.existingSecret) (not (or .Values.redis.url .Values.redis.existingSecret))) }}
+{{- $secret := or .Values.store.existingSecret .Values.redis.existingSecret }}
+{{- if and .Values.redis.url (or $secret (contains "@" .Values.redis.url)) }}
+{{- fail "Use an existing Secret alone for authenticated Redis" }}
+{{- end }}
+{{- if and (gt (int .Values.replicaCount) 1) (ne .Values.mode "shadow") (or (not .Values.keys.existingSecret) (not (or .Values.redis.url $secret))) }}
 {{- fail "Multiple active replicas require keys.existingSecret and shared Redis" }}
 {{- end }}
 apiVersion: v1

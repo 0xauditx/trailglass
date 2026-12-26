@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0xauditx/trailglass/internal/config"
 	embedded "github.com/0xauditx/trailglass/rules"
 )
 
@@ -30,13 +32,111 @@ func TestRuntimeFlags(t *testing.T) {
 	}
 }
 
+func TestRuntimeStoreAndMetricsFlags(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.json")
+	if err := os.WriteFile(path, []byte(`{"store_url_file":"url","metrics_listen":":9090"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"shield", "authorize"} {
+		r, _, err := runtimeFlags(cmd, []string{"--runtime-config", path, "--store-url-file=secret", "--metrics-listen=:9191"})
+		if err != nil || r.StoreURLFile != "secret" || r.StoreURL != "" || r.MetricsListen != ":9191" {
+			t.Fatal(cmd, "store and metrics overrides failed", err)
+		}
+		for _, args := range [][]string{
+			{"--store-url-file=-"},
+			{"--store-url-file=secret", "--store-url=redis://localhost:6379"},
+			{"--runtime-config", path, "--store-url=redis://localhost:6379"},
+		} {
+			if _, _, err := runtimeFlags(cmd, args); !errors.Is(err, invalid) {
+				t.Fatal(cmd, "invalid store source accepted")
+			}
+		}
+	}
+}
+
+func TestRuntimeStoreFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store_url")
+	r := config.RuntimeConfig{StoreURLFile: path}
+	write := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, value := range []string{"", " \t\r\n", strings.Repeat("x", 4097)} {
+		write(value)
+		if _, _, err := openRealtimeStore(t.Context(), r); !errors.Is(err, invalid) {
+			t.Fatal("empty or oversized Redis file was not rejected")
+		}
+	}
+	write("invalid-url-sentinel")
+	if _, _, err := openRealtimeStore(t.Context(), r); err == nil || strings.Contains(err.Error(), "sentinel") {
+		t.Fatal("invalid Redis URL must fail without echoing file content")
+	}
+
+	// OpenRedis verifies PING before returning the store.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	write(" \tredis://" + ln.Addr().String() + "\r\n")
+	done := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err == nil {
+			defer conn.Close()
+			const ping = "*1\r\n$4\r\nPING\r\n"
+			buf := make([]byte, len(ping))
+			if err = conn.SetDeadline(time.Now().Add(time.Second)); err == nil {
+				_, err = io.ReadFull(conn, buf)
+			}
+			if err == nil && string(buf) != ping {
+				err = errors.New("expected Redis PING")
+			}
+			if err == nil {
+				_, err = io.WriteString(conn, "+PONG\r\n")
+			}
+		}
+		done <- err
+	}()
+	db, backend, err := openRealtimeStore(t.Context(), r)
+	ln.Close()
+	serverErr := <-done
+	if err != nil || serverErr != nil || backend != "redis" {
+		t.Fatal("Redis handshake failed", err, serverErr)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHelmDeploymentSecretsAndProbes(t *testing.T) {
+	data, err := os.ReadFile("../../charts/trailglass/templates/deployment.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(data)
+	if strings.Contains(src, "STORE_URL") || strings.Contains(strings.ReplaceAll(src, "--store-url-file=", ""), "--store-url") {
+		t.Fatal("Redis URL must never appear in the environment or arguments")
+	}
+	for _, want := range []string{"--store-url-file=/var/run/trailglass/store/", "mountPath: /var/run/trailglass/store\n              readOnly: true", "defaultMode: 0400", "--metrics-listen=:"} {
+		if !strings.Contains(src, want) {
+			t.Errorf("deployment missing %q", want)
+		}
+	}
+	if strings.Count(src, "path: /healthz\n              port: metrics") != 2 || strings.Count(src, "tcpSocket:") != 2 {
+		t.Fatal("both probes must use metrics HTTP health checks or TCP when disabled")
+	}
+}
+
 // Run the real CLI in a child so signals and process restarts are isolated
 // from other tests and the parent never inherits its signal handlers.
 func TestRuntimeWorker(t *testing.T) {
 	if os.Getenv("TRAILGLASS_TEST_CHILD") != "yes" {
 		return
 	}
-	if err := run([]string{"shield", "--listen", os.Getenv("TG_TEST_LISTEN"), "--upstream", os.Getenv("TG_TEST_ORIGIN"), "--rules-dir", os.Getenv("TG_TEST_RULES"), "--state-dir", os.Getenv("TG_TEST_STATE"), "--mode=enforce", "--enable-simulated-writes", "--session-cookie=sid"}); err != nil {
+	if err := run([]string{"shield", "--listen", os.Getenv("TG_TEST_LISTEN"), "--metrics-listen", os.Getenv("TG_TEST_METRICS"), "--upstream", os.Getenv("TG_TEST_ORIGIN"), "--rules-dir", os.Getenv("TG_TEST_RULES"), "--state-dir", os.Getenv("TG_TEST_STATE"), "--mode=enforce", "--enable-simulated-writes", "--session-cookie=sid"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -59,6 +159,13 @@ func TestRuntimeSIGHUPAndRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		addr := ln.Addr().String()
+		metrics, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			ln.Close()
+			t.Fatal(err)
+		}
+		metricsAddr := metrics.Addr().String()
+		metrics.Close()
 		if err = ln.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -66,7 +173,7 @@ func TestRuntimeSIGHUPAndRestart(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		t.Cleanup(cancel)
 		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestRuntimeWorker$")
-		cmd.Env = append(os.Environ(), "TRAILGLASS_TEST_CHILD=yes", "TG_TEST_LISTEN="+addr, "TG_TEST_ORIGIN="+origin.URL, "TG_TEST_STATE="+state, "TG_TEST_RULES="+dir)
+		cmd.Env = append(os.Environ(), "TRAILGLASS_TEST_CHILD=yes", "TG_TEST_LISTEN="+addr, "TG_TEST_METRICS="+metricsAddr, "TG_TEST_ORIGIN="+origin.URL, "TG_TEST_STATE="+state, "TG_TEST_RULES="+dir)
 		if err = cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -80,6 +187,14 @@ func TestRuntimeSIGHUPAndRestart(t *testing.T) {
 			if resp, err := client.Get(base + "/ready"); err == nil {
 				resp.Body.Close()
 				if resp.StatusCode == 204 {
+					health, err := client.Get("http://" + metricsAddr + "/healthz")
+					if err != nil {
+						t.Fatal(err)
+					}
+					health.Body.Close()
+					if health.StatusCode != http.StatusOK {
+						t.Fatal("metrics listener health check failed")
+					}
 					return cmd
 				}
 			}

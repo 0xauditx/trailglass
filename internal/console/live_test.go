@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -64,6 +65,51 @@ func issue(s *LiveServer, r *http.Request) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	s.HTTP.Handler.ServeHTTP(w, r)
 	return w
+}
+
+func TestMetricsServer(t *testing.T) {
+	c, err := live.New(live.Options{Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	s, err := MetricsServer("0.0.0.0:0", c, func() uint64 { return 3 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp4", s.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if !ln.Addr().(*net.TCPAddr).IP.IsUnspecified() {
+		t.Fatal("metrics listener restricted to a single interface")
+	}
+	for _, tc := range []struct {
+		method, path string
+		status       int
+		want         string
+	}{
+		{"GET", "/healthz", 200, "ok\n"},
+		{"GET", "/metrics", 200, "trailglass_live_remediation_drops_total 3\n"},
+		{"HEAD", "/metrics", 200, ""},
+		{"HEAD", "/healthz", 200, ""},
+		{"GET", "/", 404, ""},
+		{"GET", "/api/live/status", 404, ""},
+		{"GET", "/api/live/snapshot", 404, ""},
+		{"GET", "/metrics/", 404, ""},
+		{"POST", "/api/operator/mode", 404, ""},
+		{"POST", "/metrics", 405, ""},
+		{"DELETE", "/healthz", 405, ""},
+		{"OPTIONS", "/metrics", 405, ""},
+	} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(tc.method, tc.path, nil)
+		s.Handler.ServeHTTP(w, r)
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.want) {
+			t.Errorf("%s %s: status %d, expected %d and %q", tc.method, tc.path, w.Code, tc.status, tc.want)
+		}
+	}
 }
 
 func TestLiveConsole(t *testing.T) {
