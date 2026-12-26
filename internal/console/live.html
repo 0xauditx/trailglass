@@ -29,16 +29,19 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
 .chip b{font:600 14px var(--mono);max-width:100%;overflow-wrap:anywhere}
 .chip.hot{color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,#0e1721);border-color:color-mix(in srgb,var(--accent) 30%,var(--border))}
 .amber{--accent:var(--amber)}.red{--accent:var(--red)}.purple{--accent:var(--purple)}.chip.blue{--accent:var(--blue)}
-.lower{grid-template-columns:minmax(0,1.12fr) minmax(0,.88fr);margin-bottom:0}
+.lower{grid-template-columns:minmax(0,1.22fr) minmax(0,.78fr);margin-bottom:0}
 .lower .table{max-height:238px;scrollbar-width:thin}
 .lower th{position:sticky;top:0;z-index:1}
 .lower td,.lower th{padding:7px 9px;font-variant-numeric:tabular-nums}
+.baselines td,.baselines th{padding:7px 6px}
 .lower td:first-child,.lower th:first-child{padding-left:16px}
 .lower td:last-child,.lower th:last-child{padding-right:16px}
+.baselines td:first-child,.baselines th:first-child{padding-left:12px}
+.baselines td:last-child,.baselines th:last-child{padding-right:12px}
 .lower td button{padding:3px 6px;margin-left:5px;font-size:11px}
 #blocks .clip{max-width:16ch}
 .baselines :is(td,th):not(:first-child){text-align:right}
-.baselines .clip{max-width:17ch}
+.baselines .clip{max-width:15ch}
 .baselines th:nth-child(3){white-space:normal;min-width:14ch}
 #baselineWarning{padding:7px 16px;border-bottom:1px solid var(--border)}
 #exportWarning{margin-top:12px}
@@ -177,7 +180,7 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
 <section class="panel baselines">
 <div class="bar"><h2>D10 route exfiltration baselines</h2><button class="small" id="export" disabled>Export behaviors.json</button></div>
 <small class="challenge" id="baselineWarning" role="status"></small>
-<div class="table"><table><thead><tr><th>Route template</th><th>Samples</th><th>P50 / P95 / P99 / Max records</th><th>Max pages</th><th>P95 / Max Bytes</th><th>Truncated</th><th>Skipped</th></tr></thead><tbody id="routes"></tbody></table></div>
+<div class="table"><table><thead><tr><th>Route</th><th>Samples</th><th>P50 / P95 / P99 / Max records</th><th>Pages</th><th>P95 / Max Bytes</th><th>Truncated</th><th>Skipped</th></tr></thead><tbody id="routes"></tbody></table></div>
 </section>
 <section class="panel">
 <div class="bar"><h2>Active scoped blocks</h2><div class="group"><button id="receipts">Receipts</button><button class="primary" id="add">+ Add block</button></div></div>

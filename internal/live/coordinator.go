@@ -289,7 +289,8 @@ func (c *Coordinator) settleBudget(r ResponseFacts) int64 {
 
 func (c *Coordinator) settleLease(lease store.BudgetLease, actual int64) int64 {
 	// Client cancellation must not cancel the accounting for delivered data.
-	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Millisecond)
+	timeout := max(75*time.Millisecond, min(c.opt.Timeout, 250*time.Millisecond))
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	used, err := c.ledger.Settle(ctx, lease, actual)
 	if err != nil {
