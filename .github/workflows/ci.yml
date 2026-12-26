@@ -42,7 +42,9 @@ jobs:
       - run: CGO_ENABLED=0 go build -trimpath ./cmd/trailglass
       - name: Seeded smoke tests
         run: |
+          ./trailglass rules list
           ./trailglass demo --seed 42 --no-serve
           ./trailglass demo --live --no-serve
           ./trailglass eval
+          ./trailglass eval --compare
           ./trailglass bench --profile core --sessions 30000 --seed 42

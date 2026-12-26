@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -369,5 +370,100 @@ func TestLearnPublishesOverInitializedRules(t *testing.T) {
 	after, err := rules.Load(base)
 	if err != nil || after.Hash() != pack.Hash() {
 		t.Fatal("previous rules changed after invalid learn")
+	}
+}
+
+func TestRulesCLI(t *testing.T) {
+	dir := t.TempDir()
+	b, err := embedded.Builtin.ReadFile("behaviors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = bytes.Replace(b, []byte(`"route_overrides": []`), []byte(`"route_overrides": [
+ {"path_prefix":"/api/items/{id}","challenge_pages":4,"block_pages":9,"challenge_records":20,"block_records":60},
+ {"path_prefix":"/api/","challenge_pages":2,"block_pages":3,"challenge_records":5,"block_records":10}]`), 1)
+	if err := os.WriteFile(filepath.Join(dir, "behaviors.json"), b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pack, err := rules.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execute := func(args ...string) string {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := rulesCommand(append(args, "--rules-dir", dir), &buf); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+	list := execute("list")
+	for _, s := range []string{pack.Version(), pack.Hash(), "D08", "D09", "D10", "proxy_mitm_go", "/api/items/{id}", "token_created"} {
+		if !strings.Contains(list, s) {
+			t.Fatal("missing list field", s)
+		}
+	}
+	var report struct {
+		SHA256    string
+		Counts    map[string]int
+		Behaviors rules.Behaviors
+		Decoys    []rules.Decoy
+	}
+	if err := json.Unmarshal([]byte(execute("list", "--json")), &report); err != nil || report.SHA256 != pack.Hash() || report.Counts["profiles"] != len(pack.Profiles()) || report.Counts["behaviors"] != 3 || len(report.Decoys) != report.Counts["decoys"] || report.Behaviors.PathSweep != pack.Behaviors().PathSweep {
+		t.Fatal("list JSON", err)
+	}
+	text := execute("test", "--method", "POST", "--path", "/api/v1/internal/tokens", "--ua", "Mozilla/5.0 Chrome/131", "--ja4", "t13d1516h2_8daaf6152771_ab7e3b40a677", "--enable-simulated-writes")
+	for _, s := range []string{"proxy_mitm_go", "browser_chrome", "contradiction=true", "simulated_write=true", "token_created", "block=10 records"} {
+		if !strings.Contains(text, s) {
+			t.Fatal("missing test field", s)
+		}
+	}
+	raw := execute("test", "--path", "/api/items/123?private=value", "--header", "MCP-Client-Name: Artex", "--header", "X-MCP-Client: artex", "--header", "Cookie: private", "--json")
+	var result struct {
+		Profiles []string     `json:"matched_profiles"`
+		Family   string       `json:"tool_family"`
+		Limits   rules.Limits `json:"d10_limits"`
+	}
+	if err := json.Unmarshal([]byte(raw), &result); err != nil || strings.Join(result.Profiles, ",") != "artex_client,artex_hint" || result.Family != "agent_mcp" || result.Limits != pack.Behaviors().ExfilBudget.RouteOverrides[0].Limits || strings.Contains(raw, "private") {
+		t.Fatal("bad rule projection", err)
+	}
+	if !strings.Contains(execute("test", "--method", "POST", "--json"), `"decoy":false`) || !strings.Contains(execute("test", "--path", "/.env", "--json"), `"decoy":true`) {
+		t.Fatal("decoy opt-in")
+	}
+	for _, args := range [][]string{{"rules"}, {"rules", "bad"}, {"rules", "list", "--method", "GET"}, {"rules", "test", "--path", "https://example.test"}, {"rules", "test", "--header", "Bad Name: v"}, {"rules", "test", "--header", "Accept: v\r\nOther: x"}, {"rules", "test", "--ja4", "invalid"}} {
+		if !errors.Is(run(args), invalid) {
+			t.Fatal("invalid rule arguments accepted")
+		}
+	}
+}
+
+func TestAuditLogConfigAndRedisACL(t *testing.T) {
+	dir := t.TempDir()
+	if err := run([]string{"init", "--out", dir, "--upstream", "https://example.test", "--audit-log", "-", "--store-url", "rediss://reader:" + rand.Text() + "@example.test:6379/1"}); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "runtime.json")
+	checkMode(t, file, 0600)
+	r, _, err := runtimeFlags("shield", []string{"--runtime-config", file})
+	if err != nil || r.AuditLog != "-" {
+		t.Fatal("audit_log configuration", err)
+	}
+	r, _, err = runtimeFlags("authorize", []string{"--runtime-config", file, "--audit-log", "audit.jsonl"})
+	if err != nil || r.AuditLog != "audit.jsonl" {
+		t.Fatal("audit flag override", err)
+	}
+	for _, userinfo := range []string{"reader", "reader:", ":"} {
+		if !errors.Is(run([]string{"init", "--out", t.TempDir(), "--upstream", "https://example.test", "--store-url", "redis://" + userinfo + "@example.test:6379"}), invalid) {
+			t.Fatal("empty Redis password accepted")
+		}
+	}
+}
+
+func BenchmarkRulesTest(b *testing.B) {
+	args := []string{"test", "--ua", "Mozilla/5.0 Chrome/131", "--ja4", "t13d1516h2_8daaf6152771_ab7e3b40a677", "--method", "POST", "--path", "/api/v1/internal/tokens", "--enable-simulated-writes"}
+	for b.Loop() {
+		if err := rulesCommand(args, io.Discard); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

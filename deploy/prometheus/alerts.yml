@@ -1,0 +1,56 @@
+groups:
+  - name: trailglass.live
+    interval: 30s
+    rules:
+      - alert: TrailglassHighBlockBurst
+        expr: rate(trailglass_live_blocked_total[2m]) > 20
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Sustained block burst on {{ $labels.instance }}'
+          description: 'More than 20 requests/s blocked. Compare detector rates with recent policy changes and the decision log.'
+
+      - alert: TrailglassD10ExfiltrationCircuitBreakerFired
+        expr: increase(trailglass_live_d10_exfil_blocks_total[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: 'D10 enforced an exfiltration budget on {{ $labels.instance }}'
+          description: 'Review api_exfiltration_budget decisions and effective D10 route limits.'
+
+      - alert: TrailglassCoordinatorDegraded
+        expr: |
+          increase(trailglass_live_degraded_total[5m]) > 0
+          or increase(trailglass_live_observation_drops_total[5m]) > 0
+          or increase(trailglass_live_action_drops_total[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Coordinator degradation or queue saturation on {{ $labels.instance }}'
+          description: 'Inspect decision latency, store health and observation and action queue drops.'
+
+      - alert: TrailglassAuditLogDrops
+        expr: increase(trailglass_live_audit_log_drops_total[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Decision log loss on {{ $labels.instance }}'
+          description: 'Check disk capacity, log rotation permissions and stdout collector throughput.'
+
+      - alert: TrailglassHighInspectionSkipRate
+        # Exclude expected skips such as non-JSON, HEAD and streaming responses.
+        expr: |
+          (
+            sum without (reason) (
+              rate(trailglass_live_d10_responses_skipped_total{reason=~"unsupported_encoding|global_budget_exceeded|other"}[5m])
+            )
+            / rate(trailglass_live_d10_responses_total[5m]) > 0.10
+          )
+          and increase(trailglass_live_d10_responses_total[5m]) >= 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'D10 inspection skips exceed 10% on {{ $labels.instance }}'
+          description: 'At least 100 responses were observed in five minutes. Check response encodings and inspection memory limits.'

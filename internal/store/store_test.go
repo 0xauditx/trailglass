@@ -380,7 +380,7 @@ func startRedis(t *testing.T) *mockRedis {
 					}
 					var reply string
 					switch {
-					case args[0] == "AUTH" && args[1] == "test:pass":
+					case reflect.DeepEqual(args, []string{"AUTH", "test:pass"}), reflect.DeepEqual(args, []string{"AUTH", "test@acl", "acl:pass"}):
 						authenticated = true
 						m.auth.Add(1)
 						reply = "+OK\r\n"
@@ -745,5 +745,28 @@ func TestCacheKeepsLastSnapshot(t *testing.T) {
 	}
 	if rows, err := client.List(ctx); err != nil || len(rows) != 1 || rows[0].Kind != "allowlist" {
 		t.Fatal("incomplete flush", err)
+	}
+}
+
+func TestRedisAuthForms(t *testing.T) {
+	m := startRedis(t)
+	for _, user := range []string{":test%3Apass", "test%40acl:acl%3Apass"} {
+		db, err := OpenRedis(t.Context(), "redis://"+user+"@"+m.addr+"/3", time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m.auth.Load() != 2 || m.selected.Load() != 2 {
+		t.Fatal("expected AUTH followed by SELECT for both connections")
+	}
+	for _, scheme := range []string{"redis", "rediss"} {
+		for _, user := range []string{"", "user", "user:", ":"} {
+			if _, err := OpenRedis(t.Context(), scheme+"://"+user+"@"+m.addr+"/3", time.Second); !errors.Is(err, ErrInvalid) {
+				t.Fatal("empty password accepted")
+			}
+		}
 	}
 }

@@ -1,0 +1,165 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/0xauditx/trailglass/internal/enforce"
+	"github.com/0xauditx/trailglass/internal/fingerprint"
+	"github.com/0xauditx/trailglass/internal/live"
+	"github.com/0xauditx/trailglass/internal/rules"
+	"github.com/0xauditx/trailglass/internal/store"
+)
+
+type ruleInput struct {
+	method, path, ua, ja4 string
+	headers               http.Header
+	writes                bool
+}
+
+func (in *ruleInput) addHeader(raw string) error {
+	name, value, ok := strings.Cut(raw, ":")
+	if !ok || name == "" || strings.ContainsAny(raw, "\r\n") {
+		return invalid
+	}
+	for _, c := range name {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("!#$%&'*+-.^_`|~", c)) {
+			return invalid
+		}
+	}
+	for _, c := range value {
+		if c < 32 && c != '\t' || c == 127 {
+			return invalid
+		}
+	}
+	in.headers.Add(name, strings.TrimSpace(value))
+	return nil
+}
+
+func rulesCommand(args []string, out io.Writer) error {
+	if len(args) == 0 || (args[0] != "list" && args[0] != "test") {
+		return invalid
+	}
+	f := flags("rules " + args[0])
+	dir := f.String("rules-dir", "", "rule pack override directory")
+	asJSON := f.Bool("json", false, "emit JSON")
+	in := ruleInput{headers: make(http.Header)}
+	if args[0] == "test" {
+		f.StringVar(&in.method, "method", "GET", "HTTP method")
+		f.StringVar(&in.path, "path", "/api/v1/internal/tokens", "request path")
+		f.StringVar(&in.ua, "ua", "", "User-Agent")
+		f.StringVar(&in.ja4, "ja4", "unknown", "JA4 fingerprint")
+		f.Func("header", "request header (Key: Value), repeatable", in.addHeader)
+		f.BoolVar(&in.writes, "enable-simulated-writes", false, "include simulated write decoys")
+	}
+	if err := parse(f, args[1:]); err != nil {
+		return err
+	}
+	pack, err := rules.Load(*dir)
+	if err != nil {
+		return fmt.Errorf("%w: rule packs", invalid)
+	}
+	if args[0] == "list" {
+		return listRules(out, pack, *asJSON)
+	}
+	return testRules(out, pack, in, *asJSON)
+}
+
+func listRules(out io.Writer, pack *rules.Snapshot, asJSON bool) error {
+	profiles, decoys, b := pack.Profiles(), pack.Decoys(true), pack.Behaviors()
+	p, m, e := b.PathSweep, b.MultiToolchain, b.ExfilBudget
+	if asJSON {
+		// Window implements text decoding only. Use the same duration strings as the pack.
+		return json.NewEncoder(out).Encode(map[string]any{
+			"version": pack.Version(), "sha256": pack.Hash(),
+			"counts":   map[string]int{"profiles": len(profiles), "behaviors": 3, "decoys": len(decoys)},
+			"profiles": profiles, "decoys": decoys, "behaviors": map[string]any{
+				"d08_path_sweep": struct {
+					rules.PathSweep
+					Window string `json:"window"`
+				}{p, time.Duration(p.Window).String()},
+				"d09_multi_toolchain": struct {
+					rules.MultiToolchain
+					Window string `json:"window"`
+				}{m, time.Duration(m.Window).String()},
+				"d10_exfil_budget": struct {
+					rules.ExfilBudget
+					Window string `json:"window"`
+				}{e, time.Duration(e.Window).String()},
+			},
+		})
+	}
+	var buf strings.Builder
+	fmt.Fprintf(&buf, "Rule pack %s  SHA-256 %s\n%d profiles · 3 behaviors · %d decoys\n\nProfiles\n", pack.Version(), pack.Hash(), len(profiles), len(decoys))
+	for _, profile := range profiles {
+		if profile.JA4C != "" {
+			fmt.Fprintf(&buf, "  %-24s JA4_c=%s  stack=%s\n", profile.ID, profile.JA4C, profile.Stack)
+			continue
+		}
+		h := profile.Header
+		if h == "" {
+			h = "User-Agent"
+		}
+		fmt.Fprintf(&buf, "  %-24s %s %s %q  family=%s\n", profile.ID, h, profile.Match, profile.Value, profile.Family)
+	}
+	fmt.Fprintf(&buf, "\nBehaviors\n  D08 path sweep  %s  challenge=%d paths/%d errors  block=%d paths/%d errors  discount_429=%t  max_paths=%d\n", time.Duration(p.Window), p.ChallengePaths, p.ChallengeErrors, p.BlockPaths, p.BlockErrors, p.Discount429, p.MaxTrackedPathsPerScope)
+	fmt.Fprintf(&buf, "  D09 multi-toolchain  %s  families=%d  require_non_browser=%t  scanner_plus_browser=%t  action=%s\n", time.Duration(m.Window), m.MinDistinctFamilies, m.RequireNonBrowserFamily, m.ScannerPlusBrowserChallenge, m.Action)
+	fmt.Fprintf(&buf, "  D10 exfiltration  %s  %s  max_inflight=%d  graphql_aliases=%d  block_introspection=%t\n", time.Duration(e.Window), formatLimits(e.Limits), e.MaxInflightPerScope, e.GraphQLMaxAliases, e.GraphQLBlockIntrospection)
+	for _, override := range e.RouteOverrides {
+		fmt.Fprintf(&buf, "      %s  %s\n", override.PathPrefix, formatLimits(override.Limits))
+	}
+	fmt.Fprintln(&buf, "\nDecoy routes")
+	for _, d := range decoys {
+		fmt.Fprintf(&buf, "  %-9s %-30s %d  %s  simulated_write=%t\n", strings.Join(d.Methods, ","), d.Path, d.StatusCode, d.TemplateKind, d.SimulatedWrite)
+	}
+	_, err := io.WriteString(out, buf.String())
+	return err
+}
+
+func formatLimits(l rules.Limits) string {
+	return fmt.Sprintf("challenge=%d records/%d pages  block=%d records/%d pages", l.ChallengeRecords, l.ChallengePages, l.BlockRecords, l.BlockPages)
+}
+
+func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) error {
+	if in.method == "" || !strings.HasPrefix(in.path, "/") || strings.ContainsAny(in.path, "# ") || in.ja4 != "unknown" && !fingerprint.ParseJA4(in.ja4).Valid {
+		return invalid
+	}
+	req, err := http.NewRequest(in.method, in.path, nil)
+	if err != nil {
+		return invalid
+	}
+	req.Header = in.headers
+	if in.ua != "" {
+		if len(req.Header.Values("User-Agent")) > 0 || strings.ContainsAny(in.ua, "\r\n") {
+			return invalid
+		}
+		req.Header.Set("User-Agent", in.ua)
+	}
+	signals := fingerprint.MatchSignals(in.ja4, req.UserAgent(), req, pack.Profiles())
+	mismatch, reasons := fingerprint.HeaderMismatch(in.ja4, req.UserAgent(), req)
+	keys := store.EphemeralKeys()
+	decoy, err := enforce.NewDecoyWithRules(keys.ActiveKeyID, map[string][]byte{keys.ActiveKeyID: keys.HoneySignKey}, keys.HoneyRefKey, pack.Decoys(in.writes))
+	if err != nil {
+		return invalid
+	}
+	matched, write, route := decoy.Match(req.Method, path.Clean(req.URL.Path))
+	limits := live.EffectiveLimits(req.URL.Path, pack.Behaviors().ExfilBudget)
+	if asJSON {
+		return json.NewEncoder(out).Encode(map[string]any{
+			"version": pack.Version(), "sha256": pack.Hash(),
+			"matched_profiles": append([]string{}, signals.MatchedProfileIDs...), "tool_family": signals.ToolFamily,
+			"scanner_detected": signals.ScannerDetected, "ja4_c": signals.JA4C, "stack_mismatch": signals.StackMismatch,
+			"proxy_mitm_suspected": signals.ProxyMITMSuspected, "header_mismatch": mismatch,
+			"reasons": append(append([]string{}, signals.Reasons...), reasons...),
+			"decoy":   matched, "decoy_template": route.TemplateKind, "simulated_write": write, "d10_limits": limits,
+		})
+	}
+	_, err = fmt.Fprintf(out, "Matched profiles %v\nTool family %s  scanner=%t\nJA4_c=%s  contradiction=%t  proxy_mitm_suspected=%t\nHeader mismatch=%t  reasons=%v\nDecoy=%t  simulated_write=%t  template=%s\nD10  %s\n",
+		signals.MatchedProfileIDs, signals.ToolFamily, signals.ScannerDetected, signals.JA4C, signals.StackMismatch, signals.ProxyMITMSuspected, mismatch, append(signals.Reasons, reasons...), matched, write, route.TemplateKind, formatLimits(limits))
+	return err
+}

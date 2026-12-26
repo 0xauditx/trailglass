@@ -3,6 +3,7 @@
 package livedemo
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -21,7 +23,9 @@ import (
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/live"
 	"github.com/0xauditx/trailglass/internal/remediate"
+	"github.com/0xauditx/trailglass/internal/rules"
 	"github.com/0xauditx/trailglass/internal/shield"
+	"github.com/0xauditx/trailglass/internal/store"
 )
 
 const (
@@ -78,7 +82,13 @@ func run(ctx context.Context, addr string, out io.Writer) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, d.actions.Close()) }()
-	d.coord, err = live.New(live.Options{Mode: enforce.ModeEnforce, Timeout: time.Second, SweepThreshold: 12, DenialThreshold: 12, OnAction: d.actions.OnAction})
+	pack, err := rules.Load("")
+	if err != nil {
+		return err
+	}
+	budgets := store.NewMemory(1024)
+	defer func() { err = errors.Join(err, budgets.Close()) }()
+	d.coord, err = live.New(live.Options{Mode: enforce.ModeEnforce, Rules: pack, Budgets: budgets, Timeout: time.Second, SweepThreshold: 12, DenialThreshold: 12, OnAction: d.actions.OnAction})
 	if err != nil {
 		return err
 	}
@@ -99,7 +109,7 @@ func run(ctx context.Context, addr string, out io.Writer) (err error) {
 	}
 	defer origin.close(&err)
 	p, err := shield.New(origin.url, shield.Config{
-		Tenant: tenant, Difficulty: 14, DecoyPaths: enforce.DefaultDecoyPaths,
+		Tenant: tenant, Difficulty: 14, Rules: pack, EnableSimulatedWrites: true,
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
 		SessionHeader:  sessionHeader, WorkloadHeader: "X-Demo-Workload",
 	}, d.coord)
@@ -182,13 +192,47 @@ func (d *demo) backend(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Demo-Origin", "1")
 	w.Header().Set("Content-Type", "application/json")
 	switch path := r.URL.Path; {
-	case path == health, path == profile:
+	case path == "/api/v1/customers":
+		q := r.URL.Query()
+		page, ep := strconv.Atoi(q.Get("page"))
+		limit, el := strconv.Atoi(q.Get("limit"))
+		if ep != nil || el != nil || page < 1 || page > 12 || (limit != 10 && limit != 50) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		rows := make([]customer, limit)
+		for i := range rows {
+			id := (page-1)*limit + i + 1
+			rows[i] = customer{ID: id, Email: fmt.Sprintf("demo%d@example.test", id), Phone: fmt.Sprintf("+1-202-555-01%02d", id%100), Balance: id * 10}
+		}
+		w.Header().Set("Content-Encoding", "gzip")
+		gz := gzip.NewWriter(w)
+		if err := errors.Join(json.NewEncoder(gz).Encode(map[string]any{"page": page, "customers": rows}), gz.Close()); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+		return
+	case path == "/graphql":
+		var request struct{ Query string }
+		if r.Method != "POST" || json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&request) != nil || request.Query == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		io.WriteString(w, `{"data":{"dashboard":{"orders":[{"id":1}]}}}`)
+		return
+	case strings.HasPrefix(path, "/api/v1/probe-"):
+		w.WriteHeader(http.StatusNotFound)
+	case path == health:
+	case path == profile:
+		io.WriteString(w, `{"data":[{"role":"analyst"}]}`)
+		return
 	case path == products:
 		if r.URL.RawQuery == "cached" {
 			if tag, ok := d.cacheTag.Load().(string); ok {
 				w.Header().Set("X-Demo-Cache-Tag", tag)
 			}
 		}
+		io.WriteString(w, `{"items":[{"id":1},{"id":2}]}`)
+		return
 	case strings.HasPrefix(path, users):
 		session := r.Header.Get(sessionHeader)
 		if session != "Browser" && session != "Browser_Preview" {

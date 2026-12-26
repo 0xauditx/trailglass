@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/0xauditx/trailglass/internal/auditlog"
 	"github.com/0xauditx/trailglass/internal/config"
 	"github.com/0xauditx/trailglass/internal/console"
 	"github.com/0xauditx/trailglass/internal/enforce"
@@ -53,6 +55,7 @@ func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, 
 	f.StringVar(&r.EngineConfig, "config", "", "engine configuration")
 	f.StringVar(&r.StateDir, "state-dir", "", "private directory for keys and local state")
 	f.StringVar(&r.StoreURL, "store-url", "", "Redis state URL")
+	f.StringVar(&r.AuditLog, "audit-log", "", "decision JSONL file or - for stdout")
 	f.StringVar(&r.RulesDir, "rules-dir", "", "rule pack override directory")
 	f.BoolVar(&r.EnableSimulatedWrites, "enable-simulated-writes", false, "isolate simulated writes in every mode")
 	f.BoolVar(&r.NetworkRemediation, "network-remediation", false, "escalate high-confidence anonymous blocks to network remediation")
@@ -201,6 +204,15 @@ func realtime(command string, args []string) (err error) {
 		Rules: snap, SyncedBlocks: synced, Budgets: db, StoreBackend: backend,
 		NetworkRemediation: r.NetworkRemediation,
 	}
+	var audit *auditlog.Logger
+	if r.AuditLog != "" {
+		audit, err = auditlog.Open(r.AuditLog)
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, audit.Close()) }()
+		opts.AuditLog = audit
+	}
 	var dispatcher *remediate.Dispatcher
 	if r.RemediateConfig != "" {
 		dispatcher, err = openRemediation(r.RemediateConfig, "", r.EnableApply, cfg.IPResolver)
@@ -271,6 +283,9 @@ func realtime(command string, args []string) (err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return serveRealtime(ctx, mainServer, review, r.TLSCert, r.TLSKey, func() {
+		if audit != nil && audit.Reopen() != nil {
+			fmt.Fprintln(os.Stderr, "trailglass: audit log reopen failed")
+		}
 		next, err := rules.Load(r.RulesDir)
 		if err != nil || !publish(next) || !c.SetRules(next) {
 			fmt.Fprintln(os.Stderr, "trailglass: rule reload rejected, previous rules retained")
@@ -279,8 +294,20 @@ func realtime(command string, args []string) (err error) {
 }
 
 func serveRealtime(ctx context.Context, mainServer, review *http.Server, cert, key string, reload ...func()) error {
+	var certificates *shield.CertReloader
+	if cert != "" || key != "" {
+		var err error
+		certificates, err = shield.NewCertReloader(cert, key)
+		if err != nil {
+			return errors.New("cannot load TLS certificate and key")
+		}
+		if mainServer.TLSConfig == nil {
+			mainServer.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		mainServer.TLSConfig.GetCertificate = certificates.GetCertificate
+	}
 	hup := make(chan os.Signal, 1)
-	if len(reload) > 0 {
+	if len(reload) > 0 || certificates != nil {
 		signal.Notify(hup, syscall.SIGHUP)
 		defer signal.Stop(hup)
 	}
@@ -303,8 +330,8 @@ func serveRealtime(ctx context.Context, mainServer, review *http.Server, cert, k
 	for i, s := range servers {
 		go func() {
 			defer listeners[i].Close()
-			if i == 0 && cert != "" {
-				done <- s.ServeTLS(listeners[i], cert, key)
+			if i == 0 && certificates != nil {
+				done <- s.ServeTLS(listeners[i], "", "")
 			} else {
 				done <- s.Serve(listeners[i])
 			}
@@ -316,7 +343,12 @@ serving:
 	for {
 		select {
 		case <-hup:
-			reload[0]()
+			if certificates != nil && certificates.Reload() != nil {
+				fmt.Fprintln(os.Stderr, "trailglass: TLS reload rejected, previous certificate retained")
+			}
+			for _, fn := range reload {
+				fn()
+			}
 		case <-ctx.Done():
 			break serving
 		case <-done:

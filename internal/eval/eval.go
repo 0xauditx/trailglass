@@ -39,7 +39,9 @@ type Scenario struct {
 	Passed              bool     `json:"passed"`
 	Failures            []string `json:"failures,omitempty"`
 	RequestsSent        int      `json:"requests_sent"`
-	OriginHits          int      `json:"origin_hits"`
+	OriginHits          int      `json:"origin_hits"` // S5 counts the simulated write separately from its replay.
+	ReplayOriginHits    int      `json:"replay_origin_hits"`
+	TotalOriginHits     int      `json:"total_origin_hits"`
 	OriginRecords       int      `json:"records_delivered_by_origin"`
 	Challenged          int      `json:"challenged"`
 	Blocked             int      `json:"blocked"`
@@ -50,7 +52,7 @@ type Scenario struct {
 	JA4CContradiction   bool     `json:"ja4c_browser_contradiction,omitempty"`
 	RecordsAttempted    int      `json:"records_attempted,omitempty"`
 	RecordsDelivered    int      `json:"records_delivered,omitempty"`
-	RecordsPrevented    int      `json:"records_prevented,omitempty"`
+	RecordsPrevented    int      `json:"records_prevented"`
 	RecordsInspected    int      `json:"records_inspected,omitempty"`
 	ResponseWebhook     bool     `json:"response_webhook,omitempty"`
 	IntrospectionStatus int      `json:"introspection_status,omitempty"`
@@ -92,6 +94,7 @@ func (b *measuredBudget) Settle(ctx context.Context, tenant, scope, route string
 }
 
 type harness struct {
+	mode       enforce.Mode
 	ctx        context.Context
 	front      *httptest.Server
 	origin     origin
@@ -106,6 +109,10 @@ type harness struct {
 }
 
 func Run(ctx context.Context) (Report, error) {
+	return runMode(ctx, enforce.ModeEnforce)
+}
+
+func runMode(ctx context.Context, mode enforce.Mode) (Report, error) {
 	report := Report{Passed: true, Disclosure: disclosure}
 	for i, tc := range []struct {
 		name string
@@ -122,7 +129,7 @@ func Run(ctx context.Context) (Report, error) {
 			return Report{}, err
 		}
 		s := Scenario{ID: fmt.Sprintf("S%d", i+1), Name: tc.name}
-		if err := evaluate(ctx, &s, tc.run); err != nil {
+		if err := evaluate(ctx, mode, &s, tc.run); err != nil {
 			return Report{}, fmt.Errorf("%s: %w", s.ID, err)
 		}
 		s.Passed = len(s.Failures) == 0
@@ -134,7 +141,7 @@ func Run(ctx context.Context) (Report, error) {
 
 // Separate state per case keeps network windows, receipts and origin counts
 // independent. Close the coordinator before draining the dispatcher.
-func evaluate(parent context.Context, s *Scenario, run func(*harness, *Scenario) error) (err error) {
+func evaluate(parent context.Context, mode enforce.Mode, s *Scenario, run func(*harness, *Scenario) error) (err error) {
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "trailglass-eval-")
@@ -156,7 +163,7 @@ func evaluate(parent context.Context, s *Scenario, run func(*harness, *Scenario)
 	if err != nil {
 		return err
 	}
-	h := &harness{ctx: ctx, geo: filepath.Join(dir, "deny.geo")}
+	h := &harness{ctx: ctx, mode: mode, geo: filepath.Join(dir, "deny.geo")}
 	h.budget.BudgetStore = db
 	h.receiver.sessionBlock = make(chan string, 1)
 	mock, err := loopback(&h.receiver, false)
@@ -176,7 +183,7 @@ func evaluate(parent context.Context, s *Scenario, run func(*harness, *Scenario)
 	}
 	defer func() { err = errors.Join(err, h.actions.Close()) }()
 	h.coord, err = live.New(live.Options{
-		Mode: enforce.ModeEnforce, Rules: pack, StoreBackend: "file", Budgets: &h.budget, SyncedBlocks: blocks,
+		Mode: mode, Rules: pack, StoreBackend: "file", Budgets: &h.budget, SyncedBlocks: blocks,
 		NetworkRemediation: true, OnAction: h.actions.OnAction, Timeout: time.Second,
 	})
 	if err != nil {
@@ -206,7 +213,8 @@ func evaluate(parent context.Context, s *Scenario, run func(*harness, *Scenario)
 	}
 	snap := h.coord.Snapshot()
 	s.RequestsSent = int(h.sent.Load())
-	s.OriginHits = int(h.origin.hits.Load())
+	s.TotalOriginHits = int(h.origin.hits.Load())
+	s.OriginHits = s.TotalOriginHits - s.ReplayOriginHits
 	s.OriginRecords = int(h.origin.records.Load())
 	s.Challenged, s.Blocked = int(h.challenged.Load()), int(h.blocked.Load())
 	s.check(s.Challenged == int(snap.Challenged) && s.Blocked == int(snap.Blocked), "HTTP outcomes differ from Shield counters")

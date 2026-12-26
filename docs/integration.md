@@ -1,4 +1,4 @@
-# Deploy Trailglass v2.0
+# Deploy Trailglass v3.0
 
 Choose `shield` for inline response inspection or `authorize` to keep your existing gateway in the request path. Start with one tenant and an isolated origin. Commands assume the repository root and the [quickstart](../README.md#quickstart) build on PATH.
 
@@ -13,7 +13,8 @@ trailglass shield --runtime-config examples/config/trailglass.runtime.example.js
 ```
 
 - **Identity.** Trust only proxy CIDRs you control. Require the proxy to replace forwarded headers and remove untrusted workload labels. Prefer an authenticated session reference. Check how route templates group object IDs and how valid exports affect budgets.
-- **Transport.** Set `--tls-cert` and `--tls-key` together for native TLS or terminate at a trusted gateway. Reserve `/__trailglass/pow/verify`. Protect the origin against access that bypasses the chosen edge.
+- **Transport.** Set `--tls-cert` and `--tls-key` together for native TLS or terminate at a trusted gateway. `shield` uses an atomic `CertReloader`: replace certificate/key files on disk and send `SIGHUP` to hot-reload TLS certificates without dropping active connections (invalid or mismatched pairs are rejected while retaining the previous cert). Reserve `/__trailglass/pow/verify`. Protect the origin against access that bypasses the chosen edge.
+- **SIEM decision audit log.** Set `--audit-log FILE` (or `audit_log` in `runtime.json`) to stream structured, opaque NDJSON decision records (`0600` regular file, symlinks rejected via `O_NOFOLLOW`, or `-` for stdout) asynchronously with a bounded 4,096-entry queue so disk I/O never blocks requests. Send `SIGHUP` after `logrotate` to flush and reopen the file cleanly. Monitor `trailglass_live_audit_log_drops_total`.
 - **Rollout.** In `shadow` review proposed actions, queue loss and degraded decisions. In `challenge` exercise verification, cookie handling and API clients. Hard blocks remain advisory until `enforce`. Keep adapter writes off during validation. Returning to shadow does not undo prior external actions.
 
 ### Select state and keys
@@ -22,7 +23,7 @@ trailglass shield --runtime-config examples/config/trailglass.runtime.example.js
 |---|---|
 | Neither store option | Memory only, with fresh keys on restart. Suitable for disposable checks. |
 | `--state-dir DIR` | Give one process a private writable directory (0700). Back up `keys.json` and `state.json` securely. The file store locks the directory for a single writer. |
-| `--store-url URL` | Use a standalone Redis or Valkey service. A credential-free local example is `redis://127.0.0.1:6379/0`. Use `rediss://` for TLS. Password authentication uses an empty username. Put credential-bearing URLs in protected configuration. |
+| `--store-url URL` | Use a standalone Redis or Valkey service. A credential-free local example is `redis://127.0.0.1:6379/0`. Use `rediss://` for TLS. Supports both legacy `AUTH <pass>` (`redis://:password@host:6379/0`) and Redis 6+ / Valkey ACL `AUTH <user> <pass>` (`rediss://username:password@host:6379/0`). Put credential-bearing URLs in protected configuration. |
 | Both | Redis owns restrictions, nonce consumption and D10 budgets. Give each replica its own directory with the same securely provisioned `0600` versioned `keys.json`. Redis does not distribute keys. |
 
 Keep tenant, key material, rules and identity extraction consistent across replicas. Use affinity for local detector histories. Check store latency and decide whether `fail_open` is appropriate. A configured but unavailable Redis endpoint fails startup.
@@ -39,7 +40,7 @@ Use `--rules-dir rules` to load the [source packs](../rules/embed.go) in a check
 
 Without a rules directory, read decoys require explicit selection. With a directory and no `decoy_paths` selection, all pack read routes can become active. Set `decoy_paths` to an empty array to exclude them. **`--enable-simulated-writes` independently activates all configured simulated writes**, including in shadow. Reserve those method/path pairs first.
 
-Stage complete files, then send `SIGHUP` to each live process (for the supplied unit, `systemctl reload trailglass`). Check stderr for rejection and verify expected decisions on test traffic. On Shield, compare `rules_hash` and `rules_version` in `/api/live/snapshot` across replicas. Invalid replacements leave the prior snapshot serving. Restore the previous files and signal again to roll back. Changes to runtime settings, keys or adapters require a restart.
+Stage complete files, dry-test changes with `trailglass rules list --rules-dir DIR` and `trailglass rules test --rules-dir DIR ...`, then send `SIGHUP` to each live process (for the supplied unit, `systemctl reload trailglass`). One `SIGHUP` atomically reloads rule packs, reloads TLS certificates and reopens `--audit-log`. Check stderr for rejection and verify expected decisions on test traffic. On Shield, compare `rules_hash` and `rules_version` in `/api/live/snapshot` across replicas. Invalid replacements leave the prior snapshot serving. Restore the previous files and signal again to roll back. Changes to runtime settings, keys or adapters require a restart.
 
 ## Deployment options
 
@@ -78,13 +79,14 @@ Open the numeric loopback URL. The local operator token is printed once to stder
 
 | Route | Contract |
 |---|---|
-| `GET /api/live/snapshot` | Current mode, revision, decision and evidence history, blocks, recent operator records and adapter receipts. The original `/v1/snapshot` path remains available |
+| `GET /api/live/snapshot` | Current mode, revision, per-detector hit counts (`detector_hits`), D10 skip counts, latency histogram, decision and evidence history, blocks, recent operator records and adapter receipts. The original `/v1/snapshot` path remains available |
+| `GET /api/live/profile` | Live D10 per-route baseline percentiles (`P50`/`P95`/`P99`/`Max` records, max pages and skipped responses) consumed by `trailglass learn` and the War-Room exporter |
 | `GET /api/live/events` | SSE refresh notifications. Read a new snapshot on each update. Maximum 32 subscribers |
 | `POST /api/operator/mode` | JSON containing `revision` and `mode` set to `shadow`, `challenge` or `enforce` |
 | `POST /api/operator/blocks` | `revision`, `scope`, `target_ref`, `ttl_seconds` (1–86400) and an opaque `reason` code |
 | `DELETE /api/operator/blocks` | `revision`, `scope` and `target_ref`. Removes the local block and requests cancellation and reversible cleanup |
 | `POST /api/operator/allowlist` | Same fields as block creation, reason optional. Temporarily exempts a target from sweep, toolchain and budget checks. Remove existing blocks separately |
-| `GET /metrics`, `GET /healthz` | Prometheus counters and liveness |
+| `GET /metrics`, `GET /healthz` | Low-cardinality Prometheus metrics (`trailglass_live_detector_hits_total`, `trailglass_live_d10_records_inspected_total`, `trailglass_live_d10_responses_skipped_total`, `trailglass_live_decide_duration_seconds_bucket`, `trailglass_live_audit_log_drops_total`) and liveness. Import [deploy/grafana/trailglass-dashboard.json](../deploy/grafana/trailglass-dashboard.json) and [deploy/prometheus/alerts.yml](../deploy/prometheus/alerts.yml) |
 
 Every mutation requires `X-Trailglass-Operator`, a matching `Origin` and, when sent, `Sec-Fetch-Site: same-origin`. A stale revision receives 409. Reload the snapshot and review the latest change. The revision serializes operator writes during this process lifetime. Scopes are `session`, `fingerprint_net`, `honey_key` and `network`. Use opaque references throughout. Keep a separate durable incident log if the in-memory operator history is insufficient.
 

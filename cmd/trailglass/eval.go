@@ -11,33 +11,71 @@ import (
 	"github.com/0xauditx/trailglass/internal/eval"
 )
 
+// Normalize the one-shot live demo alias at the CLI boundary. The demo
+// command owns its private FlagSet and already implements --no-serve.
+func init() {
+	if len(os.Args) < 4 || os.Args[1] != "demo" {
+		return
+	}
+	live, once := false, -1
+	for i := 2; i < len(os.Args); i++ {
+		switch os.Args[i] {
+		case "--":
+			return
+		case "--listen", "-listen", "--seed", "-seed":
+			i++ // A flag value is never an alias.
+		case "--live", "-live", "--live=true", "-live=true":
+			live = true
+		case "--once", "-once":
+			once = i
+		}
+	}
+	if live && once >= 0 {
+		os.Args[once] = "--no-serve"
+	}
+}
+
 func evalCommand(args []string) error {
 	f := flags("eval")
 	path := f.String("output", "", "write a new private JSON report file")
+	compare := f.Bool("compare", false, "compare shadow, challenge-only and enforce over local TLS")
 	asJSON := f.Bool("json", false, "print JSON instead of the summary table")
 	if err := parse(f, args); err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	report, err := eval.Run(ctx)
-	if err != nil {
-		return err
+	var report any
+	var table string
+	var passed bool
+	if *compare {
+		r, err := eval.RunCompare(ctx)
+		if err != nil {
+			return err
+		}
+		report, passed, table = r, r.Passed, compareTable(r)
+	} else {
+		r, err := eval.Run(ctx)
+		if err != nil {
+			return err
+		}
+		report, passed, table = r, r.Passed, evalTable(r)
 	}
 	if *path != "" && *path != "-" {
 		if err := writeJSON(*path, report); err != nil {
 			return err
 		}
 	}
+	var err error
 	if *asJSON || *path == "-" {
 		err = writeJSON("", report)
 	} else {
-		_, err = fmt.Fprint(os.Stdout, evalTable(report))
+		_, err = fmt.Fprint(os.Stdout, table)
 	}
 	if err != nil {
 		return err
 	}
-	if !report.Passed {
+	if !passed {
 		return assertion
 	}
 	return nil
@@ -76,5 +114,60 @@ func evalTable(report eval.Report) string {
 		}
 	}
 	fmt.Fprintf(&out, "%d/%d passed · Sent includes verification traffic · Origin counts upstream hits\n%s\n", passed, len(report.Scenarios), report.Disclosure)
+	return out.String()
+}
+
+func compareTable(report eval.CompareReport) string {
+	var out strings.Builder
+	out.WriteString("TRAILGLASS · Local TLS comparison · Shadow observes only · Challenge-Only uses PoW\n")
+	const format = "%-27s %20s %20s %20s\n"
+	row := func(label string, values [3]string) {
+		fmt.Fprintf(&out, format, label, values[0], values[1], values[2])
+	}
+	row("Scenario / metric", [3]string{"Shadow", "Challenge-Only", "Trailglass Enforce"})
+	out.WriteString(strings.Repeat("─", 90) + "\n")
+	const fields = "Sent Hits  429  403"
+	row("", [3]string{fields, fields, fields})
+	passed := 0
+	for i, s := range report.Enforce.Scenarios {
+		if s.Passed {
+			passed++
+		}
+		var counts, records, detail [3]string
+		for j, item := range []eval.Scenario{report.Shadow.Scenarios[i], report.Challenge.Scenarios[i], s} {
+			counts[j] = fmt.Sprintf("%4d %4d %4d %4d", item.RequestsSent, item.TotalOriginHits, item.Challenged, item.Blocked)
+			records[j] = fmt.Sprintf("%d / %d", item.OriginRecords, item.RecordsPrevented)
+			switch s.ID {
+			case "S3":
+				detail[j] = fmt.Sprintf("%t", item.ResponseWebhook)
+			case "S5":
+				detail[j] = fmt.Sprintf("%d (%d) / %d (%d)", item.WriteStatus, item.OriginHits, item.ReplayStatus, item.ReplayOriginHits)
+			case "S6":
+				detail[j] = fmt.Sprintf("%d / %d", item.BenignDisrupted, item.RequestsSent)
+			}
+		}
+		row(s.ID+"  "+s.Name, counts)
+		switch s.ID {
+		case "S3", "S4":
+			if s.ID == "S4" {
+				row("    Delivered / prevented", records)
+			} else {
+				row("    Leaked / prevented", records)
+				row("    Session webhook", detail)
+			}
+		case "S5":
+			row("    Write / replay (hits)", detail)
+		case "S6":
+			row("    Benign disrupted", detail)
+			for j, b := range []*eval.Benign{report.Shadow.Scenarios[i].Benign, report.Challenge.Scenarios[i].Benign, s.Benign} {
+				detail[j] = fmt.Sprintf("%.3f / %+.3f", b.P50MS, b.OverheadP50MS)
+			}
+			row("    P50 / overhead (ms)", detail)
+		}
+		for _, failure := range s.Failures {
+			fmt.Fprintf(&out, "    FAIL %s · %s\n", s.ID, failure)
+		}
+	}
+	fmt.Fprintf(&out, "%d/%d enforce passed · Hits include replay · Sent includes PoW verification\n%s\n", passed, len(report.Enforce.Scenarios), report.Enforce.Disclosure)
 	return out.String()
 }

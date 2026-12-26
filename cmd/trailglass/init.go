@@ -28,14 +28,7 @@ func validPort(raw string) bool {
 }
 
 func validStoreURL(u *url.URL) bool {
-	if (u.Scheme != "redis" && u.Scheme != "rediss") || u.Hostname() == "" || !validPort(u.Port()) || u.User.Username() != "" || u.RawQuery != "" || u.Fragment != "" {
-		return false
-	}
-	if db := strings.TrimPrefix(u.Path, "/"); db != "" {
-		_, err := strconv.ParseUint(db, 10, 31)
-		return err == nil
-	}
-	return true
+	return store.ValidRedisURL(u)
 }
 
 func validRuntime(r config.RuntimeConfig) bool {
@@ -88,6 +81,7 @@ func initCommand(args []string) error {
 	f.StringVar(&r.ConsoleListen, "console-listen", "127.0.0.1:8787", "loopback console listener")
 	f.StringVar(&r.Tenant, "tenant", "production", "tenant reference")
 	f.StringVar(&r.Mode, "mode", r.Mode, "shadow | challenge | enforce")
+	f.StringVar(&r.AuditLog, "audit-log", "", "decision JSONL file or - for stdout")
 	f.StringVar(&r.StoreURL, "store-url", "", "redis:// or rediss:// endpoint")
 	f.StringVar(&r.SessionCookie, "session-cookie", "sid", "session cookie name")
 	trusted := f.String("trusted-proxies", "", "comma-separated trusted gateway CIDRs")

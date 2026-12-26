@@ -270,3 +270,32 @@ func TestUnauthenticatedScope(t *testing.T) {
 		}
 	}
 }
+
+func TestD09SharedNetwork(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		families  []string
+		challenge bool
+	}{
+		{"office NAT", []string{"browser_chrome", "browser_firefox", "script_curl", "script_python"}, false},
+		{"developer", []string{"script_curl", "script_python", "script_go"}, false},
+		{"scanner and browser", []string{"scanner_nuclei", "browser_chrome"}, true},
+		{"agent and script", []string{"agent_mcp", "script_curl"}, true},
+		{"four non-browsers", []string{"script_go", "script_curl", "script_python", "headless_browser"}, true},
+		{"same scanner", []string{"scanner_nuclei", "scanner_nuclei"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := create(t, Options{Mode: enforce.ModeEnforce})
+			for i, family := range tc.families {
+				d := c.Decide(t.Context(), RequestFacts{Tenant: "t", NetworkRef: "office", SessionRef: fmt.Sprintf("user%d", i), ToolFamily: family, IsChallengeEligible: true})
+				if tc.challenge && i == len(tc.families)-1 {
+					if d.Action != enforce.ActionChallenge || d.DetectorID != "D09" {
+						t.Fatalf("%s: expected D09 challenge, got %+v", family, d)
+					}
+				} else if d.Action != enforce.ActionAllow || d.DetectorID == "D09" {
+					t.Fatalf("%s: unexpected decision %+v", family, d)
+				}
+			}
+		})
+	}
+}

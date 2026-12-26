@@ -58,6 +58,7 @@ type RequestFacts struct {
 }
 
 type ResponseFacts struct {
+	ja4                   string
 	paginationStep        string
 	excludeProfile        bool
 	PathHash              uint64        `json:"path_hash"`
@@ -87,7 +88,17 @@ type ResponseFacts struct {
 }
 
 type Decision = enforce.DecisionRecord
+type DurationBucket struct {
+	UpperBound string `json:"le"`
+	Count      uint64 `json:"count"`
+}
+
 type LiveSnapshot struct {
+	DetectorHits        map[string]uint64 `json:"detector_hits"`
+	D10ResponsesSkipped map[string]uint64 `json:"d10_responses_skipped"`
+	DecideDuration      []DurationBucket  `json:"decide_duration_seconds_bucket"`
+	DecideDurationSum   float64           `json:"decide_duration_seconds_sum"`
+
 	RulesVersion       string                  `json:"rules_version"`
 	RulesHash          string                  `json:"rules_hash"`
 	StoreBackend       string                  `json:"store_backend"`
@@ -109,6 +120,12 @@ type LiveSnapshot struct {
 }
 
 type Options struct {
+	// Log may run on a shard. It must copy retained data and never block.
+	AuditLog interface {
+		Log(Decision)
+		Dropped() uint64
+	}
+
 	SyncedBlocks       *store.SyncedBlocks
 	Budgets            store.BudgetStore
 	Rules              *rules.Snapshot
@@ -128,7 +145,7 @@ type Options struct {
 
 func (f RequestFacts) Response() ResponseFacts {
 	return ResponseFacts{
-		paginationStep: f.PaginationStep, excludeProfile: f.IsDecoyRoute || f.HoneyKeyValid || f.MarkerValid || f.GraphQLIntrospection,
+		ja4: f.JA4, paginationStep: f.PaginationStep, excludeProfile: f.IsDecoyRoute || f.HoneyKeyValid || f.MarkerValid || f.GraphQLIntrospection,
 		PathHash: f.PathHash, ReservedCost: f.ReservedCost, BudgetRouteKey: f.BudgetRouteKey, BudgetWindow: f.BudgetWindow,
 		Tenant: f.Tenant, RequestID: f.RequestID, SessionRef: f.SessionRef, NetworkRef: f.NetworkRef, FingerprintRef: f.FingerprintRef(),
 		ActorRef: f.ActorRef, Method: f.Method, RouteTemplate: f.RouteTemplate, RouteGroup: f.RouteGroup,

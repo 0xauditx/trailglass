@@ -48,7 +48,7 @@ func TestEmbedded(t *testing.T) {
 	if time.Duration(p.Window) != time.Minute || p.ChallengePaths != 25 || p.BlockPaths != 40 || p.ChallengeErrors != 10 || p.BlockErrors != 20 || !p.Discount429 || p.MaxTrackedPathsPerScope != 64 {
 		t.Fatal(p)
 	}
-	if time.Duration(m.Window) != 5*time.Minute || m.MinDistinctFamilies != 3 || !m.RequireNonBrowserFamily || !m.ScannerPlusBrowserChallenge || m.Action != "challenge" {
+	if time.Duration(m.Window) != 5*time.Minute || m.MinDistinctFamilies != 4 || !m.RequireNonBrowserFamily || !m.ScannerPlusBrowserChallenge || m.Action != "challenge" {
 		t.Fatal(m)
 	}
 	if time.Duration(e.Window) != time.Minute || e.ChallengeRecords != 250 || e.BlockRecords != 500 || e.ChallengePages != 15 || e.BlockPages != 30 || e.MaxInflightPerScope != 8 || e.GraphQLBlockIntrospection || e.GraphQLMaxAliases != 15 || len(e.SensitiveKeys) != 10 {

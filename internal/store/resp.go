@@ -22,37 +22,47 @@ var errReply = errors.New("invalid or oversized Redis reply")
 var errCommand = errors.New("Redis rejected command")
 
 type Redis struct {
-	address, password, db string
-	tlsConfig             *tls.Config
-	timeout               time.Duration
-	slots                 chan struct{}
-	mu                    sync.Mutex
-	idle                  []net.Conn
-	closed                bool
+	address, username, password, db string
+	tlsConfig                       *tls.Config
+	timeout                         time.Duration
+	slots                           chan struct{}
+	mu                              sync.Mutex
+	idle                            []net.Conn
+	closed                          bool
+}
+
+// ValidRedisURL applies the same endpoint and userinfo checks during init and startup.
+func ValidRedisURL(u *url.URL) bool {
+	if u == nil || (u.Scheme != "redis" && u.Scheme != "rediss") || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if password, _ := u.User.Password(); u.User != nil && password == "" {
+		return false
+	}
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	if err != nil || port == 0 {
+		return false
+	}
+	if db := strings.TrimPrefix(u.Path, "/"); db != "" {
+		_, err = strconv.ParseUint(db, 10, 31)
+		return err == nil
+	}
+	return true
 }
 
 // OpenRedis verifies the endpoint and credentials before admitting traffic.
 // A zero timeout selects 50 ms per command, including pool admission.
 func OpenRedis(ctx context.Context, raw string, timeout time.Duration) (*Redis, error) {
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "redis" && u.Scheme != "rediss") || u.Hostname() == "" || u.User.Username() != "" || u.RawQuery != "" || u.Fragment != "" || timeout < 0 {
-		return nil, ErrInvalid
-	}
-	port, err := strconv.ParseUint(u.Port(), 10, 16)
-	if err != nil || port == 0 {
+	if err != nil || timeout < 0 || !ValidRedisURL(u) {
 		return nil, ErrInvalid
 	}
 	db := strings.TrimPrefix(u.Path, "/")
-	if db != "" {
-		if _, err = strconv.ParseUint(db, 10, 31); err != nil {
-			return nil, ErrInvalid
-		}
-	}
 	if timeout == 0 {
 		timeout = 50 * time.Millisecond
 	}
 	password, _ := u.User.Password()
-	r := &Redis{address: u.Host, password: password, db: db, timeout: timeout, slots: make(chan struct{}, 8)}
+	r := &Redis{address: u.Host, username: u.User.Username(), password: password, db: db, timeout: timeout, slots: make(chan struct{}, 8)}
 	if u.Scheme == "rediss" {
 		r.tlsConfig = &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12}
 	}
@@ -85,11 +95,15 @@ func (r *Redis) connect(ctx context.Context) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, init := range [][2]string{{"AUTH", r.password}, {"SELECT", r.db}} {
+	auth := []string{"AUTH", r.password}
+	if r.username != "" {
+		auth = []string{"AUTH", r.username, r.password}
+	}
+	for _, init := range [][]string{auth, {"SELECT", r.db}} {
 		if init[1] == "" {
 			continue
 		}
-		v, err := exchange(ctx, c, init[0], init[1])
+		v, err := exchange(ctx, c, init...)
 		if err != nil || v != simple("OK") {
 			if err == nil {
 				err = errReply

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/enforce"
@@ -96,6 +98,30 @@ func (d *demo) burst(parent context.Context, out io.Writer) error {
 	if strings.Contains(string(deny), "Sweep") || !strings.Contains(string(deny), "Worker_2") {
 		return errors.New("incorrect scoped blockfile after unblock")
 	}
+	// Keep the original concurrent burst and its exact accounting independent
+	// from the variable ordering of the four toolchain clients.
+	for _, scenario := range []func(context.Context) error{d.simulatedWrite, d.pathSweep, d.toolchain, d.exfiltration} {
+		if err := scenario(ctx); err != nil {
+			return err
+		}
+	}
+	if err := d.actions.Wait(ctx); err != nil {
+		return err
+	}
+	snap = d.coord.Snapshot()
+	if snap.Degraded != 0 || d.disrupted.Load() != 0 || snap.Counters["invalid_events"] != 0 || snap.Counters["observation_drops"] != 0 || snap.Counters["store_errors"] != 0 || snap.Counters["action_drops"] != 0 || d.hits.Load() != d.expected.Load() || snap.PoWSolved != 2 || snap.DecoyIsolated != 3 {
+		return errors.New("extended burst decision or backend accounting mismatch")
+	}
+	want := map[string]string{"Worker_2": enforce.HoneySubmit, "Scanner_Sweep": enforce.PathSweepBlock, "Exfil_Client": enforce.ExfilBlock, "GraphQL_Batch": enforce.GraphQLBlock}
+	for _, b := range snap.ActiveBlocks {
+		if b.Scope != enforce.Session || want[b.Ref] != b.Reason || !d.receipt("generic", b.Ref, "applied") {
+			return fmt.Errorf("unexpected block or missing receipt for %s", b.Ref)
+		}
+		delete(want, b.Ref)
+	}
+	if len(want) != 0 {
+		return fmt.Errorf("missing active demo blocks: %v", want)
+	}
 	_, err = fmt.Fprintf(out, `TRAILGLASS · LIVE SHIELD · loopback HTTP
 PASS  Office NAT + CI + AI   %d/%d HTTP 200 · 0 disruptions
 PASS  A  Honey-key replay    200 decoy → 403 block · 0 origin hits · workers linked
@@ -103,7 +129,11 @@ PASS  B  D05 object sweep    12 origin denials → 429 proof → session block
 PASS  C  Browser recovery    14-bit proof → 303 pass cookie → 200 products
 PASS  D  Cache fanout        %d link revoked · both readers allowed
 PASS  E  Operator unblock    403 → 200 · Nginx entry removed
-6/6 passed · %d origin hits · %d webhook deliveries · %d degraded
+PASS  F  D06 simulated write 201 synthetic key · 0 origin hits
+PASS  G  D08 path sweep      404 → 429 → 403 · active session block
+PASS  H  D09 toolchain       4 concurrent clients → 429 challenge
+PASS  I  D10 gzip + GraphQL  500/600 delivered · page 11 → 403 · 31 aliases → 403 (0 origin hits)
+10/10 passed · %d origin hits · %d webhook deliveries · %d degraded
 `, len(office)*6, len(office)*6, snap.Counters["marker_correlation_revocations"], d.hits.Load(), d.alerts.Load(), snap.Degraded)
 	return err
 }
@@ -172,15 +202,28 @@ func (d *demo) browser(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	c.pass, err = d.solve(ctx, c.session, res)
+	if err != nil {
+		return err
+	}
+	if _, err = d.expect(ctx, call{session: "Browser", path: products, pass: c.pass}, 200, true); err != nil {
+		return err
+	}
+	// Retry the challenged object, proving the cookie changes the decision.
+	_, err = d.expect(ctx, c, 200, true)
+	return err
+}
+
+func (d *demo) solve(ctx context.Context, session string, res result) (*http.Cookie, error) {
 	token := res.header.Get("X-Trailglass-Challenge")
 	fields := strings.Split(token, ".")
 	if len(fields) != 6 || fields[2] != "14" {
-		return errors.New("unexpected browser challenge")
+		return nil, errors.New("unexpected browser challenge")
 	}
 	var solution string
 	for i := 0; i < 1<<22; i++ {
 		if i%1024 == 0 && ctx.Err() != nil {
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 		candidate := strconv.Itoa(i)
 		digest := sha256.Sum256([]byte(token + "." + candidate))
@@ -190,25 +233,19 @@ func (d *demo) browser(ctx context.Context) error {
 		}
 	}
 	if solution == "" {
-		return errors.New("demo proof budget exceeded")
+		return nil, errors.New("demo proof budget exceeded")
 	}
 	proof := url.Values{"token": {token}, "solution": {solution}, "return": {products}}
-	verified, err := d.expect(ctx, call{session: "Browser", path: enforce.VerifyPath, proof: proof}, 303, false)
+	verified, err := d.expect(ctx, call{session: session, path: enforce.VerifyPath, proof: proof}, 303, false)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp := http.Response{Header: verified.header}
 	cookies := resp.Cookies()
 	if len(cookies) != 1 || cookies[0].Name != "tg_pass" || !cookies[0].HttpOnly || verified.header.Get("Location") != products {
-		return errors.New("missing signed pass cookie")
+		return nil, errors.New("missing signed pass cookie")
 	}
-	if _, err = d.expect(ctx, call{session: "Browser", path: products, pass: cookies[0]}, 200, true); err != nil {
-		return err
-	}
-	// Retry the challenged object, proving the cookie changes the decision.
-	c.pass = cookies[0]
-	_, err = d.expect(ctx, c, 200, true)
-	return err
+	return cookies[0], nil
 }
 
 func linked(s live.LiveSnapshot, from, to, state string) bool {
@@ -292,4 +329,123 @@ func (d *demo) unblock(ctx context.Context) error {
 	d.coord.RemoveBlock(k)
 	d.actions.CancelAndRevoke(k.Tenant, k.Scope, k.Ref)
 	return d.get(ctx, "Sweep", profile, 200, true)
+}
+
+func (d *demo) simulatedWrite(ctx context.Context) error {
+	r, err := d.expect(ctx, call{session: "Write_Decoy", path: "/api/v1/internal/tokens", jsonBody: `{"name":"demo"}`}, 201, false)
+	if err != nil {
+		return err
+	}
+	var token struct {
+		Key string `json:"api_key"`
+	}
+	if json.Unmarshal([]byte(r.body), &token) != nil || !strings.HasPrefix(token.Key, "tg_hk_") {
+		return errors.New("missing synthetic write token")
+	}
+	return nil
+}
+
+func (d *demo) pathSweep(ctx context.Context) error {
+	for i := 1; i <= 45; i++ {
+		status := 404
+		switch {
+		case i >= 40:
+			status = 403
+		case i >= 25:
+			status = 429
+		}
+		if err := d.get(ctx, "Scanner_Sweep", fmt.Sprintf("/api/v1/probe-%02d", i), status, status == 404); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *demo) toolchain(ctx context.Context) error {
+	agents := []string{"Go-http-client/1.1", "curl/8.7.1", "nuclei/3.3", "Mozilla/5.0 Chrome/131"}
+	results := make([]result, len(agents))
+	errs := make([]error, len(agents))
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, ua := range agents {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			results[i], errs[i] = d.request(ctx, call{session: "Toolchain", path: health, ua: ua})
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	var challenges uint64
+	for _, r := range results {
+		hit := r.header.Get("X-Demo-Origin") == "1"
+		switch {
+		case r.code == 200 && hit:
+			d.expected.Add(1)
+		case r.code == 429 && !hit && r.header.Get("X-Trailglass-Challenge") != "":
+			challenges++
+		default:
+			return fmt.Errorf("toolchain returned HTTP %d, origin=%t", r.code, hit)
+		}
+	}
+	if challenges == 0 || d.coord.Snapshot().DetectorHits["D09"] != challenges {
+		return errors.New("missing D09 toolchain challenge")
+	}
+	return nil
+}
+
+func (d *demo) exfiltration(ctx context.Context) error {
+	c := call{session: "Exfil_Client"}
+	for page := 1; page <= 12; page++ {
+		c.path = fmt.Sprintf("/api/v1/customers?page=%d&limit=50", page)
+		if page > 10 {
+			if _, err := d.expect(ctx, c, 403, false); err != nil {
+				return err
+			}
+			continue
+		}
+		if page == 6 {
+			r, err := d.expect(ctx, c, 429, false)
+			if err != nil {
+				return err
+			}
+			c.pass, err = d.solve(ctx, c.session, r)
+			if err != nil {
+				return err
+			}
+		}
+		r, err := d.expect(ctx, c, 200, true)
+		if err != nil {
+			return err
+		}
+		var payload struct {
+			Page      int
+			Customers []customer
+		}
+		if !r.gzip || json.Unmarshal([]byte(r.body), &payload) != nil || payload.Page != page || len(payload.Customers) != 50 {
+			return fmt.Errorf("invalid gzip customer page %d", page)
+		}
+		for i, row := range payload.Customers {
+			if row.ID != (page-1)*50+i+1 || row.Email == "" || row.Phone == "" || row.Balance <= 0 {
+				return fmt.Errorf("invalid customer on page %d", page)
+			}
+		}
+	}
+	query := call{session: "GraphQL_Batch", path: "/graphql", jsonBody: dashboard}
+	if _, err := d.expect(ctx, query, 200, true); err != nil {
+		return err
+	}
+	var batch strings.Builder
+	batch.WriteString(`{"query":"{ `)
+	for i := range 31 {
+		fmt.Fprintf(&batch, "page%d: customers(first:1,offset:%d) { id } ", i, i)
+	}
+	batch.WriteString(`}" }`)
+	query.jsonBody = batch.String()
+	_, err := d.expect(ctx, query, 403, false)
+	return err
 }

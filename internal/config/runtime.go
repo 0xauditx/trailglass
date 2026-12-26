@@ -19,6 +19,7 @@ type RuntimeConfig struct {
 	TLSCert                 string   `json:"tls_cert"`
 	TLSKey                  string   `json:"tls_key"`
 	StateDir                string   `json:"state_dir"`
+	AuditLog                string   `json:"audit_log,omitempty"`
 	StoreURL                string   `json:"store_url"`
 	RulesDir                string   `json:"rules_dir"`
 	EngineConfig            string   `json:"engine_config"`

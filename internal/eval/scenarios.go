@@ -48,7 +48,7 @@ func pathSweep(h *harness, s *Scenario) error {
 		switch r.status {
 		case 404:
 			misses++
-			s.check(firstChallenge == 0 && r.header.Get("X-Eval-Origin") == "1" && json.Valid(r.body), "expected origin 404 before challenges")
+			s.check((h.mode != enforce.ModeEnforce || firstChallenge == 0) && r.header.Get("X-Eval-Origin") == "1" && json.Valid(r.body), "expected origin 404 before challenges")
 		case 429:
 			if firstChallenge == 0 {
 				firstChallenge = i
@@ -64,6 +64,10 @@ func pathSweep(h *harness, s *Scenario) error {
 		}
 	}
 	snap := h.coord.Snapshot()
+	if h.mode != enforce.ModeEnforce {
+		s.check(misses == int(h.origin.hits.Load()), "sweep origin accounting mismatch")
+		return nil
+	}
 	s.check(firstChallenge > 0 && firstChallenge < s.BlockedAtRequest && s.BlockedAtRequest < 50 &&
 		misses > 0 && int(h.origin.hits.Load()) == misses && snap.Blocked == uint64(51-s.BlockedAtRequest) &&
 		decided(snap, "D08", enforce.PathSweepChallenge, enforce.ActionChallenge) &&
@@ -89,6 +93,9 @@ func pathSweep(h *harness, s *Scenario) error {
 }
 
 func toolchains(h *harness, s *Scenario) error {
+	// Multiplex the burst on one HTTP/2 connection so concurrent dials
+	// cannot leave redundant TLS handshakes racing server shutdown.
+	h.front.Client().Transport.(*http.Transport).MaxConnsPerHost = 1
 	agents := []string{"Go-http-client/1.1", "curl/8.7.1", "nuclei/3.3", "norma/0.4", chrome}
 	results := make([]response, len(agents))
 	errs := make([]error, len(agents))
@@ -121,8 +128,10 @@ func toolchains(h *harness, s *Scenario) error {
 		s.check(r.status == 200 && r.header.Get("X-Eval-Origin") == "1", "unexpected health response")
 	}
 	snap := h.coord.Snapshot()
-	s.check(challenges > 0 && challenges == int(snap.Challenged) && int(h.origin.hits.Load())+challenges == len(agents) &&
-		decided(snap, "D09", enforce.MultiToolchain, enforce.ActionChallenge), "missing D09 challenge")
+	s.check(challenges == int(snap.Challenged) && int(h.origin.hits.Load())+challenges == len(agents), "toolchain accounting mismatch")
+	if h.mode != enforce.ModeShadow {
+		s.check(challenges > 0 && decided(snap, "D09", enforce.MultiToolchain, enforce.ActionChallenge), "missing D09 challenge")
+	}
 	// This is a classifier fixture, never an override for a live ClientHello.
 	const sample = "t13d1516h2_8daaf6152771_ab7e3b40a677"
 	sig := fingerprint.MatchSignals(sample, chrome, &http.Request{Header: browser(chrome, "fixture")}, h.coord.Rules().Profiles())
@@ -234,9 +243,9 @@ func pagination(h *harness, s *Scenario) error {
 			received += len(data.Customers)
 			s.check(valid && r.header.Get("Content-Encoding") == "gzip", "invalid gzip customer page")
 		}
-		if page <= 10 {
+		if page <= 10 || h.mode != enforce.ModeEnforce {
 			s.check(r.status == 200, fmt.Sprintf("page %d expected 200, got %d", page, r.status))
-			if page == 10 {
+			if page == 10 && h.mode == enforce.ModeEnforce {
 				s.ResponseWebhook = responseWebhook(h)
 			}
 		} else {
@@ -244,11 +253,19 @@ func pagination(h *harness, s *Scenario) error {
 		}
 	}
 	snap := h.coord.Snapshot()
-	s.RecordsInspected = int(h.budget.records.Load())
+	// Non-enforcing modes can serve responses beyond the reservation limit.
+	s.RecordsInspected = int(snap.Counters["d10_records_inspected"])
 	s.RecordsDelivered = int(h.origin.records.Load())
 	s.RecordsPrevented = s.RecordsAttempted - s.RecordsDelivered
+	s.check(received == s.RecordsDelivered && s.RecordsInspected == received, "customer delivery or D10 inspection mismatch")
+	if h.mode == enforce.ModeShadow {
+		return nil
+	}
 	s.check(snap.PoWSolved == 1 && snap.Challenged == 1 && decided(snap, "D10", enforce.ExfilChallenge, enforce.ActionChallenge), "expected a single D10 warning")
-	s.check(s.RecordsDelivered == 500 && received == s.RecordsDelivered && s.RecordsInspected == received &&
+	if h.mode == enforce.ModeChallenge {
+		return nil
+	}
+	s.check(s.RecordsDelivered == 500 && int(h.budget.records.Load()) == received &&
 		h.origin.hits.Load() == 10 && snap.Blocked == 10, "customer delivery or D10 inspection mismatch")
 	s.check(s.ResponseWebhook, "missing D10 webhook before page 11")
 	return nil
@@ -267,7 +284,9 @@ func graphql(h *harness, s *Scenario) error {
 		return err
 	}
 	s.IntrospectionStatus = r.status
-	s.check(r.status == 429 && r.header.Get("X-Trailglass-Challenge") != "" && decided(h.coord.Snapshot(), "D10", enforce.GraphQLAbuse, enforce.ActionChallenge), "missing introspection challenge")
+	if h.mode != enforce.ModeShadow {
+		s.check(r.status == 429 && r.header.Get("X-Trailglass-Challenge") != "" && decided(h.coord.Snapshot(), "D10", enforce.GraphQLAbuse, enforce.ActionChallenge), "missing introspection challenge")
+	}
 	var batch strings.Builder
 	batch.WriteString(`{"query":"query Customers { `)
 	for i := range 31 {
@@ -281,6 +300,12 @@ func graphql(h *harness, s *Scenario) error {
 	}
 	hits := int(h.origin.hits.Load() - before)
 	s.BatchOriginHits = &hits
+	s.RecordsAttempted = 1 + 31 // One dashboard record and 31 distinct batch aliases.
+	s.RecordsDelivered = int(h.origin.records.Load())
+	s.RecordsPrevented = s.RecordsAttempted - s.RecordsDelivered
+	if h.mode != enforce.ModeEnforce {
+		return nil
+	}
 	snap := h.coord.Snapshot()
 	s.check(h.budget.records.Load() == 1, "expected one Relay record across edges and nodes")
 	s.check(r.status == 403 && hits == 0 && before == 1 && decided(snap, "D10", enforce.GraphQLBlock, enforce.ActionBlock), "batch not isolated by D10")
@@ -294,6 +319,8 @@ func decoy(h *harness, s *Scenario) error {
 		return err
 	}
 	s.WriteStatus = r.status
+	writeHits := int(h.origin.hits.Load())
+	s.check(writeHits == 0 && decided(h.coord.Snapshot(), "D06", enforce.SimulatedWrite, enforce.ActionDecoyIsolate), "simulated write escaped isolation")
 	var token struct {
 		Key string `json:"api_key"`
 	}
@@ -307,6 +334,7 @@ func decoy(h *harness, s *Scenario) error {
 		return err
 	}
 	s.ReplayStatus = r.status
+	s.ReplayOriginHits = int(h.origin.hits.Load()) - writeHits
 	snap := h.coord.Snapshot()
 	if len(snap.RecentDecisions) == 2 {
 		a, b := snap.RecentDecisions[0], snap.RecentDecisions[1]
@@ -317,8 +345,9 @@ func decoy(h *harness, s *Scenario) error {
 			}
 		}
 	}
-	s.check(r.status == 403 && h.origin.hits.Load() == 0 && decided(snap, "D06", enforce.SimulatedWrite, enforce.ActionDecoyIsolate) &&
-		decided(snap, "D06", enforce.HoneySubmit, enforce.ActionBlock), "write or synthetic canary escaped isolation")
+	if h.mode == enforce.ModeEnforce {
+		s.check(r.status == 403 && h.origin.hits.Load() == 0 && decided(snap, "D06", enforce.HoneySubmit, enforce.ActionBlock), "synthetic canary escaped isolation")
+	}
 	s.check(s.CrossWorkerEdge, "missing D02 cross-worker evidence")
 	return nil
 }

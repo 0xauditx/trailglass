@@ -64,3 +64,41 @@ func TestCanceled(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestRunCompare(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	report, err := RunCompare(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.Passed || report.Passed != report.Enforce.Passed {
+		t.Fatal("enforce gate failed", report.Enforce.Scenarios)
+	}
+	for mode, r := range map[string]Report{"shadow": report.Shadow, "challenge": report.Challenge, "enforce": report.Enforce} {
+		if len(r.Scenarios) != 6 {
+			t.Fatalf("%s: got %d scenarios", mode, len(r.Scenarios))
+		}
+		for _, s := range r.Scenarios {
+			if !s.Passed {
+				t.Errorf("%s %s: %v", mode, s.ID, s.Failures)
+			}
+		}
+		p, d, b := r.Scenarios[2], r.Scenarios[4], r.Scenarios[5]
+		delivered, challenged, replay := 1000, 1, 1
+		if mode == "enforce" {
+			delivered, replay = 500, 0
+		} else if mode == "shadow" {
+			challenged = 0
+		}
+		if p.OriginRecords != delivered || p.RecordsDelivered != delivered || p.RecordsPrevented != 1000-delivered || p.Challenged != challenged || p.Blocked != (1000-delivered)/50 || p.ResponseWebhook != (mode == "enforce") {
+			t.Errorf("%s pagination: %+v", mode, p)
+		}
+		if d.WriteStatus != 201 || d.OriginHits != 0 || d.ReplayOriginHits != replay || d.TotalOriginHits != replay || d.RequestsSent != 2 {
+			t.Errorf("%s decoy: %+v", mode, d)
+		}
+		if b.Benign == nil || b.BenignDisrupted != 0 || b.OriginHits != 27 || b.P50MS <= 0 {
+			t.Errorf("%s benign traffic: %+v", mode, b)
+		}
+	}
+}

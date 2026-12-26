@@ -48,9 +48,11 @@ lint:
 	go vet ./...
 
 verify: lint test race cover fuzz build
+	$(BIN) rules list
 	$(BIN) demo --seed 42 --no-serve
 	$(BIN) demo --live --no-serve
 	$(BIN) eval
+	$(BIN) eval --compare
 	$(BIN) bench --profile core --sessions 30000 --seed 42
 
 clean:

@@ -11,6 +11,7 @@ import (
 	"github.com/0xauditx/trailglass/internal/engine"
 	"github.com/0xauditx/trailglass/internal/event"
 	"github.com/0xauditx/trailglass/internal/evidence"
+	"github.com/0xauditx/trailglass/internal/rules"
 	"github.com/0xauditx/trailglass/internal/state"
 )
 
@@ -171,7 +172,7 @@ func (w *worker) track(tenant, scopeKey, template, id, denial string, now time.T
 }
 
 func (w *worker) observe(r ResponseFacts, now time.Time) {
-	client := RequestFacts{Tenant: r.Tenant, SessionRef: r.SessionRef, NetworkRef: r.NetworkRef, fingerprint: r.FingerprintRef}
+	client := RequestFacts{JA4: r.ja4, Tenant: r.Tenant, SessionRef: r.SessionRef, NetworkRef: r.NetworkRef, fingerprint: r.FingerprintRef}
 	if r.TrustedViolation && event.ValidRef(r.PolicyViolationRef) {
 		v := baseEvent(r.Tenant, client.engineRef(), r.RequestID, event.Violation, now)
 		v.PolicyRef = r.PolicyViolationRef
@@ -276,4 +277,10 @@ func (w *worker) decide(r RequestFacts, now time.Time) Decision {
 		d.ReasonCodes = append(d.ReasonCodes, enforce.Mismatch)
 	}
 	return d
+}
+
+// EffectiveLimits uses the same normalized route and longest prefix as D10.
+func EffectiveLimits(rawPath string, budget rules.ExfilBudget) rules.Limits {
+	route, _ := NormalizePathTemplate(rawPath)
+	return limitsFor(route, budget)
 }

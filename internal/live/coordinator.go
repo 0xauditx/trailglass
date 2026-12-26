@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"hash/maphash"
+	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,7 +28,38 @@ type job struct {
 	ctx      context.Context
 }
 
+var detectorIDs = [...]string{"D01", "D02", "D03", "D05", "D06", "D07", "D08", "D09", "D10"}
+var skipReasons = [...]string{"head", "upgrade", "no_body", "sse", "non_json", "unsupported_encoding", "global_budget_exceeded", "other"}
+var durationBounds = [...]time.Duration{100 * time.Microsecond, 500 * time.Microsecond, time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond, 25 * time.Millisecond, 50 * time.Millisecond}
+
+// Both request decisions and response-triggered restrictions pass through Add.
+// Remediation callbacks may be dropped or expanded into multiple actions.
+type decisionAudit struct {
+	*enforce.Audit
+	hits        [len(detectorIDs)]atomic.Uint64
+	exfilBlocks atomic.Uint64
+	log         func(Decision)
+}
+
+func (a *decisionAudit) Add(d Decision) {
+	a.Audit.Add(d)
+	if i := slices.Index(detectorIDs[:], d.DetectorID); i >= 0 {
+		a.hits[i].Add(1)
+	}
+	if d.Action == enforce.ActionBlock && len(d.ReasonCodes) > 0 && d.ReasonCodes[0] == enforce.ExfilBlock {
+		a.exfilBlocks.Add(1)
+	}
+	if a.log != nil {
+		a.log(d)
+	}
+}
+
 type Coordinator struct {
+	responses, recordsInspected atomic.Uint64
+	skipped                     [len(skipReasons)]atomic.Uint64
+	duration                    [len(durationBounds) + 1]atomic.Uint64
+	durationNS                  atomic.Uint64
+
 	rules                    atomic.Pointer[rules.Snapshot]
 	actions                  chan responseAction
 	actionsDone              chan struct{}
@@ -34,7 +67,7 @@ type Coordinator struct {
 	opt                      Options
 	current                  atomic.Value
 	blocks                   *enforce.Blocks
-	audit                    *enforce.Audit
+	audit                    decisionAudit
 	seed                     maphash.Seed
 	shards                   [8]chan job
 	stop                     chan struct{}
@@ -85,7 +118,10 @@ func New(o Options) (*Coordinator, error) {
 	if o.StoreBackend == "" {
 		o.StoreBackend = "memory"
 	}
-	c := &Coordinator{opt: o, audit: enforce.NewAudit(o.Engine.MaxAuditRecords), seed: maphash.MakeSeed(), stop: make(chan struct{})}
+	c := &Coordinator{opt: o, audit: decisionAudit{Audit: enforce.NewAudit(o.Engine.MaxAuditRecords)}, seed: maphash.MakeSeed(), stop: make(chan struct{})}
+	if o.AuditLog != nil {
+		c.audit.log = o.AuditLog.Log
+	}
 	if !c.SetRules(o.Rules) {
 		return nil, config.ErrInvalid
 	}
@@ -205,6 +241,20 @@ func (w *worker) run() {
 }
 
 func (c *Coordinator) Observe(r ResponseFacts) {
+	// Inspection has completed even if the observation queue is saturated.
+	if r.Status != 0 {
+		c.responses.Add(1)
+	}
+	if r.SkippedReason != "" {
+		i := slices.Index(skipReasons[:], r.SkippedReason)
+		if i < 0 {
+			i = len(skipReasons) - 1
+		}
+		c.skipped[i].Add(1)
+	} else if r.RecordCount > 0 {
+		c.recordsInspected.Add(uint64(r.RecordCount))
+	}
+
 	if r.RequestID == "" {
 		r.RequestID = rand.Text()
 	}
@@ -355,6 +405,7 @@ func (c *Coordinator) fallback(r RequestFacts) Decision {
 }
 
 func (c *Coordinator) Decide(ctx context.Context, r RequestFacts) Decision {
+	start := time.Now()
 	c.requestRate(true)
 	// Keep request-side thresholds and the reservation on the same version.
 	r.pack = c.Rules()
@@ -380,6 +431,10 @@ func (c *Coordinator) Decide(ctx context.Context, r RequestFacts) Decision {
 	}
 	c.audit.Add(d)
 	c.notify(d, r.NetworkRef)
+	elapsed := time.Since(start)
+	i, _ := slices.BinarySearch(durationBounds[:], elapsed)
+	c.duration[i].Add(1)
+	c.durationNS.Add(uint64(elapsed))
 	return d
 }
 
@@ -434,6 +489,32 @@ func (c *Coordinator) Snapshot() LiveSnapshot {
 	s.RPS = c.requestRate(false)
 	s.PoWSolved, s.Degraded = c.solved.Load(), c.degraded.Load()
 	s.Counters["observation_drops"], s.Counters["invalid_events"], s.Counters["would_block"], s.Counters["block_capacity_errors"] = c.dropped.Load(), c.invalid.Load(), c.wouldBlock.Load(), c.overflow.Load()
+	s.DetectorHits = make(map[string]uint64, len(detectorIDs))
+	for i, id := range detectorIDs {
+		s.DetectorHits[id] = c.audit.hits[i].Load()
+	}
+	s.D10ResponsesSkipped = make(map[string]uint64, len(skipReasons))
+	for i, reason := range skipReasons {
+		s.D10ResponsesSkipped[reason] = c.skipped[i].Load()
+	}
+	s.Counters["d10_responses"] = c.responses.Load()
+	s.Counters["d10_records_inspected"] = c.recordsInspected.Load()
+	s.Counters["d10_exfil_blocks"] = c.audit.exfilBlocks.Load()
+	if c.opt.AuditLog != nil {
+		s.Counters["audit_log_drops"] = c.opt.AuditLog.Dropped()
+	}
+	// Count a decision in exactly one bin, then accumulate at scrape time so
+	// concurrent updates cannot make the exported histogram non-monotonic.
+	var count uint64
+	for i := range c.duration {
+		le := "+Inf"
+		if i < len(durationBounds) {
+			le = strconv.FormatFloat(durationBounds[i].Seconds(), 'f', -1, 64)
+		}
+		count += c.duration[i].Load()
+		s.DecideDuration = append(s.DecideDuration, DurationBucket{UpperBound: le, Count: count})
+	}
+	s.DecideDurationSum = float64(c.durationNS.Load()) / float64(time.Second)
 	s.ActiveBlocks = c.blocks.List()
 	s.Counters["action_drops"] = c.actionDrops.Load()
 	s.Counters["store_errors"] = c.storeErrors.Load()

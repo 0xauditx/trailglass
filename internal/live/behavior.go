@@ -138,19 +138,22 @@ func (w *worker) tools(r RequestFacts, now time.Time, m rules.MultiToolchain) bo
 		families = new(distinct[string])
 	}
 	window := time.Duration(m.Window)
-	count := families.track(r.ToolFamily, now, now.Add(-window), 64)
+	families.track(r.ToolFamily, now, now.Add(-window), 64)
 	w.families.Put(k, families, now.Add(window))
-	var browser, scanner, other bool
+	var browser, scannerOrAgent bool
+	nonBrowserCount := 0
 	for family := range families.entries {
 		if strings.HasPrefix(family, "browser_") {
 			browser = true
-		} else {
-			other = true
+			continue
 		}
-		scanner = scanner || strings.HasPrefix(family, "scanner_")
+		nonBrowserCount++
+		if strings.HasPrefix(family, "scanner_") || strings.HasPrefix(family, "agent_") {
+			scannerOrAgent = true
+		}
 	}
-	return count >= m.MinDistinctFamilies && (!m.RequireNonBrowserFamily || other) ||
-		m.ScannerPlusBrowserChallenge && scanner && browser
+	return m.ScannerPlusBrowserChallenge && scannerOrAgent && (browser || nonBrowserCount >= 2) ||
+		m.RequireNonBrowserFamily && nonBrowserCount >= m.MinDistinctFamilies
 }
 
 func limitsFor(route string, e rules.ExfilBudget) rules.Limits {

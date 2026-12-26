@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/netip"
 	"os"
@@ -198,9 +199,29 @@ func (s *LiveServer) metrics(w http.ResponseWriter, r *http.Request) {
 		{"challenged", v.Challenged}, {"pow_solved", v.PoWSolved}, {"decoy_isolated", v.DecoyIsolated},
 		{"degraded", v.Degraded}, {"observation_drops", v.Counters["observation_drops"]},
 		{"remediation_drops", s.remediationDrops()},
+		{"action_drops", v.Counters["action_drops"]},
+		{"audit_log_drops", v.Counters["audit_log_drops"]},
+		{"d10_responses", v.Counters["d10_responses"]},
+		{"d10_records_inspected", v.Counters["d10_records_inspected"]},
+		{"d10_exfil_blocks", v.Counters["d10_exfil_blocks"]},
 		{"marker_correlation_revocations", v.Counters["marker_correlation_revocations"]},
 	} {
 		fmt.Fprintf(w, "# TYPE trailglass_live_%s_total counter\ntrailglass_live_%s_total %d\n", m.name, m.name, m.n)
 	}
+	fmt.Fprintln(w, "# TYPE trailglass_live_detector_hits_total counter")
+	for _, id := range slices.Sorted(maps.Keys(v.DetectorHits)) {
+		fmt.Fprintf(w, "trailglass_live_detector_hits_total{detector=%q} %d\n", id, v.DetectorHits[id])
+	}
+	fmt.Fprintln(w, "# TYPE trailglass_live_d10_responses_skipped_total counter")
+	for _, reason := range slices.Sorted(maps.Keys(v.D10ResponsesSkipped)) {
+		fmt.Fprintf(w, "trailglass_live_d10_responses_skipped_total{reason=%q} %d\n", reason, v.D10ResponsesSkipped[reason])
+	}
+	fmt.Fprintln(w, "# TYPE trailglass_live_decide_duration_seconds histogram")
+	var count uint64
+	for _, b := range v.DecideDuration {
+		count = b.Count
+		fmt.Fprintf(w, "trailglass_live_decide_duration_seconds_bucket{le=%q} %d\n", b.UpperBound, count)
+	}
+	fmt.Fprintf(w, "trailglass_live_decide_duration_seconds_sum %g\ntrailglass_live_decide_duration_seconds_count %d\n", v.DecideDurationSum, count)
 	fmt.Fprintf(w, "# TYPE trailglass_live_active_blocks gauge\ntrailglass_live_active_blocks %d\n", len(v.ActiveBlocks))
 }

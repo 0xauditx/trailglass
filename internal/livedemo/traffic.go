@@ -11,7 +11,17 @@ import (
 	"time"
 )
 
+const dashboard = `{"query":"{ dashboard { orders { id } } }"}`
+
+type customer struct {
+	ID      int    `json:"id"`
+	Email   string `json:"email"`
+	Phone   string `json:"phone"`
+	Balance int    `json:"balance"`
+}
+
 type call struct {
+	ua, jsonBody  string
 	session, path string
 	key           string
 	proof         url.Values
@@ -22,6 +32,7 @@ type result struct {
 	code   int
 	header http.Header
 	body   string
+	gzip   bool
 }
 
 func (d *demo) request(ctx context.Context, c call) (result, error) {
@@ -30,6 +41,9 @@ func (d *demo) request(ctx context.Context, c call) (result, error) {
 	if c.proof != nil {
 		method = "POST"
 		body = strings.NewReader(c.proof.Encode())
+	} else if c.jsonBody != "" {
+		method = "POST"
+		body = strings.NewReader(c.jsonBody)
 	}
 	r, err := http.NewRequestWithContext(ctx, method, d.proxyURL+c.path, body)
 	if err != nil {
@@ -37,6 +51,11 @@ func (d *demo) request(ctx context.Context, c call) (result, error) {
 	}
 	if c.proof != nil {
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	} else if c.jsonBody != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	if c.ua != "" {
+		r.Header.Set("User-Agent", c.ua)
 	}
 	if c.pass != nil {
 		r.AddCookie(c.pass)
@@ -48,6 +67,8 @@ func (d *demo) request(ctx context.Context, c call) (result, error) {
 	// These are documentation-only metadata on requests to a loopback peer.
 	exit := "192.0.2.10"
 	switch c.session {
+	case "Toolchain":
+		exit = "198.51.100.77"
 	case "Worker_1":
 		exit = "198.51.100.20"
 	case "Worker_2":
@@ -67,14 +88,14 @@ func (d *demo) request(ctx context.Context, c call) (result, error) {
 		return result{}, err
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<10+1))
 	if err != nil {
 		return result{}, err
 	}
-	if len(b) > 4096 {
+	if len(b) > 16<<10 {
 		return result{}, errors.New("oversized demo response")
 	}
-	return result{resp.StatusCode, resp.Header, string(b)}, nil
+	return result{resp.StatusCode, resp.Header, string(b), resp.Uncompressed}, nil
 }
 
 func (d *demo) expect(ctx context.Context, c call, code int, origin bool) (result, error) {
@@ -117,6 +138,10 @@ var office = []call{
 func (d *demo) traffic(ctx context.Context, done <-chan error) error {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
+	background := append(office,
+		call{session: "Dashboard", path: "/api/v1/customers?page=1&limit=10"},
+		call{session: "Dashboard", path: "/graphql", jsonBody: dashboard},
+	)
 	for tick := 0; ; tick++ {
 		select {
 		case <-ctx.Done():
@@ -125,7 +150,7 @@ func (d *demo) traffic(ctx context.Context, done <-chan error) error {
 			return err
 		case <-ticker.C:
 		}
-		res, err := d.request(ctx, office[tick%len(office)])
+		res, err := d.request(ctx, background[tick%len(background)])
 		if err != nil {
 			return err
 		}

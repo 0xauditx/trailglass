@@ -221,3 +221,69 @@ func TestLiveStream(t *testing.T) {
 		t.Fatal("subscription after close")
 	}
 }
+
+type metricAudit struct{ decisions chan live.Decision }
+
+func (a metricAudit) Log(d live.Decision) { a.decisions <- d.Clone() }
+func (a metricAudit) Dropped() uint64     { return 7 }
+
+func TestLiveDetectorMetrics(t *testing.T) {
+	audit := metricAudit{make(chan live.Decision, 4)}
+	c, err := live.New(live.Options{Mode: enforce.ModeEnforce, Timeout: time.Second, AuditLog: audit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	room, err := NewLive("", c, LiveOptions{Tenant: "local", Demo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer room.Close()
+	f := live.RequestFacts{Tenant: "local", SessionRef: "private_session", JA4: "t13d1516h2_8daaf6152771_ab7e3b40a677", HeaderMismatch: true, RouteTemplate: "/api/private"}
+	c.Decide(t.Context(), f)
+	r := f.Response()
+	r.Status = 200
+	r.RecordCount = 500
+	c.Observe(r)
+	for _, reason := range []string{"unsupported_encoding", "private_label"} {
+		c.Observe(live.ResponseFacts{Tenant: f.Tenant, Status: 200, SkippedReason: reason})
+	}
+	snap := c.Snapshot()
+	if len(snap.DetectorHits) != 9 || snap.DetectorHits["D07"] != 1 || snap.DetectorHits["D10"] != 1 || len(audit.decisions) != 2 {
+		t.Fatal("request or response decision missing", snap.DetectorHits)
+	}
+	if (<-audit.decisions).DetectorID != "D07" {
+		t.Fatal("request not audited")
+	}
+	if d := <-audit.decisions; d.DetectorID != "D10" || d.JA4 != f.JA4 || d.Action != enforce.ActionBlock {
+		t.Fatal("bad response audit")
+	}
+	w := issue(room, localRequest("GET", "/metrics", ""))
+	body := w.Body.String()
+	if w.Code != 200 || strings.Contains(body, "private") || !strings.Contains(w.Header().Get("Content-Type"), "version=0.0.4") {
+		t.Fatal("unsafe metrics")
+	}
+	for _, sample := range []string{
+		`detector_hits_total{detector="D08"} 0`, `detector_hits_total{detector="D10"} 1`, `d10_records_inspected_total 500`,
+		`d10_responses_skipped_total{reason="unsupported_encoding"} 1`, `d10_responses_skipped_total{reason="other"} 1`,
+		"d10_responses_total 3", "d10_exfil_blocks_total 1", "audit_log_drops_total 7", "decide_duration_seconds_count 1", "active_blocks 1",
+	} {
+		if !strings.Contains(body, "\ntrailglass_live_"+sample+"\n") {
+			t.Fatal("missing", sample)
+		}
+	}
+	if len(snap.DecideDuration) != 8 || snap.DecideDurationSum <= 0 {
+		t.Fatal("missing duration data")
+	}
+	var last uint64
+	for i, le := range []string{"0.0001", "0.0005", "0.001", "0.005", "0.01", "0.025", "0.05", "+Inf"} {
+		bucket := snap.DecideDuration[i]
+		if bucket.UpperBound != le || bucket.Count < last || !strings.Contains(body, fmt.Sprintf("trailglass_live_decide_duration_seconds_bucket{le=%q} %d\n", le, bucket.Count)) {
+			t.Fatal("invalid bucket", le)
+		}
+		last = bucket.Count
+	}
+	if last != 1 {
+		t.Fatal("inconsistent histogram")
+	}
+}

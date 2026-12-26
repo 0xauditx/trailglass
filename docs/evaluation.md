@@ -1,30 +1,48 @@
-# Evaluating Trailglass v2.0
+# Evaluating Trailglass v3.0
 
-Use `eval` for live enforcement, `demo --live` for the HTTP operator workflow and `bench` for offline event processing. All three use synthetic traffic. Production false-positive rates, sustained proxy throughput and vendor delivery guarantees remain unmeasured.
+Use `eval` (and `eval --compare`) for live enforcement across modes, `benchmarks/real-world-lab/` for separate OS-process HTTP clients (`curl`, `python3`, `node`), `demo --live` for the 10-scenario HTTP operator workflow and `bench` for offline event processing. All use synthetic traffic. Production false-positive rates, sustained proxy throughput and vendor delivery guarantees remain unmeasured.
 
 ## TLS loopback evaluation
 
-After the [build](../README.md#quickstart), run from the repository root
+After the [build](../README.md#quickstart), run either the enforce suite or the 3-mode comparison from the repository root:
 
 ```sh
 ./build/trailglass eval
+./build/trailglass eval --compare
 ```
 
-One complete run produced the following output. Timings and concurrent request order can vary.
+One complete `--compare` run produced the following output. Timings and concurrent request order can vary.
 
 ```text
-TRAILGLASS · Local loopback evaluation · TLS · enforce
-Test  Scenario                  Sent Origin 429 403  Measurements
-PASS  S1 D08 Path sweep           50     24  15  11  first block #40 in 19.375 ms, dynamic IP remediated=true
-PASS  S2 D09/D07 Tools + JA4_c     5      2   3   0  proxy suspected=true, JA4_c fixture mismatch=true
-PASS  S3 D10 Gzip pagination      22     10   1  10  500/1000 records delivered, 500 prevented, response webhook=true
-PASS  S4 D10 GraphQL               3      1   1   1  introspection=429, batch origin hits=0, body preserved=true
-PASS  S5 D06/D02 Decoy             2      0   0   1  write=201, replay=403, cross-worker evidence=true
-PASS  S6 Office NAT + CI          27     27   0   0  benign disrupted=0/27 (0.00% false positives)
-S6 p50/p99 · through Shield 0.257/1.455 ms · overhead vs direct TLS 0.114/0.610 ms
-6/6 passed · Sent includes verification traffic · Origin counts upstream hits
+TRAILGLASS · Local TLS comparison · Shadow observes only · Challenge-Only uses PoW
+Scenario / metric                         Shadow       Challenge-Only   Trailglass Enforce
+──────────────────────────────────────────────────────────────────────────────────────────
+                             Sent Hits  429  403  Sent Hits  429  403  Sent Hits  429  403
+S1  D08 Path sweep             50   50    0    0    50   35   15    0    50   24   15   11
+S2  D09/D07 Tools + JA4_c       5    5    0    0     5    1    4    0     5    1    4    0
+S3  D10 Gzip pagination        20   20    0    0    22   20    1    0    22   10    1   10
+    Leaked / prevented                  1000 / 0             1000 / 0            500 / 500
+    Session webhook                        false                false                 true
+S4  D10 GraphQL                 3    3    0    0     3    2    1    0     3    1    1    1
+    Delivered / prevented                 32 / 0               32 / 0               1 / 31
+S5  D06/D02 Decoy               2    1    0    0     2    1    0    0     2    0    0    1
+    Write / replay (hits)      201 (0) / 200 (1)    201 (0) / 200 (1)    201 (0) / 403 (0)
+S6  Office NAT + CI            27   27    0    0    27   27    0    0    27   27    0    0
+    Benign disrupted                      0 / 27               0 / 27               0 / 27
+    P50 / overhead (ms)           0.285 / +0.130       0.267 / +0.145       0.321 / +0.183
+6/6 enforce passed · Hits include replay · Sent includes PoW verification
 Measured on local loopback evaluation harness only; validate in shadow mode on production traffic before enforcing.
 ```
+
+## External-process benign client lab (`curl`, `python3`, `node`)
+
+To verify zero false positives and real OS-process proxy overhead outside Go's in-process HTTP client, run [benchmarks/real-world-lab/run_lab.py](../benchmarks/real-world-lab/run_lab.py). Each mode executes 42 real external-process requests sharing `127.0.0.1` across 18 browser-header SPA requests, 6 trusted CI requests and 18 native developer CLI requests (`curl`, `python3` urllib and `node` http with default User-Agents):
+
+```sh
+python3 benchmarks/real-world-lab/run_lab.py --binary build/trailglass
+```
+
+See [benchmarks/real-world-lab/report.example.md](../benchmarks/real-world-lab/report.example.md) for the recorded table (**42/42 valid, 100.0% success, 0 HTTP 429, 0 HTTP 403** across Unprotected, Challenge-Only and Trailglass Enforce).
 
 The [harness](../internal/eval/eval.go) creates a fresh TLS Shield listener, counted HTTP origin, temporary file store, journal, local Cloudflare stand-in and webhook receiver per scenario. It loads embedded packs, enables enforcement, simulated writes and network escalation, and sets a one-second coordinator timeout. It checks actual status codes, origin counters and [scenario-specific assertions](../internal/eval/scenarios.go). No external provider, Nginx process, Redis cluster or browser installation participates.
 

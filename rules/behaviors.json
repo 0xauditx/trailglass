@@ -1,6 +1,6 @@
 {
   "version": "2.0",
-  "description": "Sliding windows. Discount self-throttled 429s. Shared network tool diversity can challenge only and needs a non-browser. Set graphql_block_introspection to true only when introspection is a high signal. Route overrides specify all four limits.",
+  "description": "Sliding windows. Discount self-throttled 429s. D09 challenges mixed scanner or agent traffic and counts only non-browser families toward the diversity threshold. Set graphql_block_introspection to true only when introspection is a high signal. Route overrides specify all four limits.",
   "d08_path_sweep": {
     "window": "60s",
     "challenge_paths": 25,
@@ -12,7 +12,7 @@
   },
   "d09_multi_toolchain": {
     "window": "5m",
-    "min_distinct_families": 3,
+    "min_distinct_families": 4,
     "require_non_browser_family": true,
     "scanner_plus_browser_challenge": true,
     "action": "challenge"

@@ -24,8 +24,52 @@ main{padding:20px 0 32px}.kpis{display:grid;grid-template-columns:repeat(6,1fr);
 .primary{color:#07261f;background:var(--green);font-weight:700;border-color:var(--green)}.primary:hover{background:#7df6d2}footer{padding:12px 2px}.small{padding:5px 10px;font-size:11px}#pages{padding:10px 18px;text-align:right}#pages button{margin-left:10px}
 dialog{padding:20px;color:var(--ink);width:min(650px,94vw)}dialog::backdrop{background:#030710c9;backdrop-filter:blur(4px)}pre{max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:15px;background:var(--bg);border-radius:9px;color:#cae1e9}
 form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{width:min(440px,94vw)}#notice{position:fixed;left:50%;transform:translateX(-50%);bottom:22px;max-width:90%;border-radius:10px;padding:12px 20px;background:#213549;box-shadow:0 3px 20px #0008}#notice:empty{display:none}
+.telemetry{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:7px;margin-bottom:14px}
+.chip{display:flex;justify-content:space-between;align-items:center;gap:5px;min-width:0;padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:#0e1721;font-size:12px;line-height:1.2;color:var(--soft)}
+.chip b{font:600 14px var(--mono);overflow-wrap:anywhere}
+.chip.hot{color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,#0e1721);border-color:color-mix(in srgb,var(--accent) 30%,var(--border))}
+.amber{--accent:var(--amber)}.red{--accent:var(--red)}.purple{--accent:var(--purple)}
+.lower{grid-template-columns:minmax(0,.93fr) minmax(0,1.07fr);margin-bottom:0}
+.lower .table{max-height:238px;scrollbar-width:thin}
+.lower th{position:sticky;top:0;z-index:1}
+.lower td,.lower th{padding:7px 9px;font-variant-numeric:tabular-nums}
+.lower td:first-child,.lower th:first-child{padding-left:16px}
+.lower td:last-child,.lower th:last-child{padding-right:16px}
+.lower td button{padding:3px 6px;margin-left:5px;font-size:11px}
+#blocks .clip{max-width:16ch}
+.baselines :is(td,th):not(:first-child){text-align:right}
+.baselines td:nth-child(3){color:var(--ink)}
+.baselines td:nth-child(3) b{color:var(--purple);font-weight:600}
+#export{color:var(--green);border-color:#2c6058;background:#112e2d}
+#export:hover{background:#1b403e}
+#copyStatus{position:absolute;top:60px;right:20px;max-width:90%;padding:9px 14px;border-radius:7px;background:#213549;box-shadow:0 3px 20px #0008;color:var(--green);font:12px var(--mono)}
+#copyStatus:empty{display:none}
+@media(min-width:1141px){
+ .top{min-height:62px;padding-block:9px}main{padding:14px 0}
+ .kpis div{padding:12px 16px;gap:7px}.meter{margin:10px 2px}
+ .bar{min-height:50px;padding:8px 16px}.legend{padding:9px 16px}
+ .split{gap:14px}.telemetry+.split{margin-bottom:14px}
+ #stream{height:279px}#graph{min-height:225px}#graph svg{max-height:242px}
+ .entry{padding:8px 14px}.lower .group button{padding:5px 10px}
+}
+@media(max-width:1350px){.telemetry{grid-template-columns:repeat(4,minmax(0,1fr))}.lower{grid-template-columns:1fr}}
 @media(max-width:1140px){.kpis{grid-template-columns:repeat(3,1fr)}.split{grid-template-columns:1fr}.kpis div{padding:13px}#graph svg{max-width:730px}#graph{min-height:220px}}
 @media(max-width:740px){.top{justify-content:center}.kpis{grid-template-columns:repeat(2,1fr);gap:8px}.modes button{padding:6px 12px}.bar{padding:12px}.meter{gap:8px}.group{gap:8px}h1{font-size:14px}.entry{grid-template-columns:58px 94px minmax(0,1fr) minmax(72px,30%);gap:6px;padding:11px 8px;font-size:11px}.entry time,.entry b{font-size:10px}.entry span:last-child{display:none}#graph{justify-content:start}.legend{padding:10px 12px;gap:10px}.legend small{margin-left:0}.kpis span{font-size:12px}td,th{padding:10px}#spark{width:32%}}
+@media(max-width:740px){
+ .telemetry{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+ .chip{padding:8px}.split{grid-template-columns:minmax(0,1fr)}.lower .table{max-height:340px}
+ .lower .bar{gap:8px}.lower h2{font-size:15px}
+ .lower table,.lower tbody{display:block;white-space:normal}
+ .lower thead{display:none}
+ .lower tr{display:grid;gap:6px 10px;grid-template-columns:1fr 1fr;padding:12px;border-bottom:1px solid var(--border)}
+ .lower tr:last-child{border-bottom:0}
+ .lower tr td:nth-child(n){padding:0;text-align:left;border:0;overflow-wrap:anywhere}
+ .lower td:before{content:attr(data-label);display:block;font:11px system-ui;color:var(--soft);margin-bottom:2px}
+ .lower .clip,#blocks .clip{max-width:none;white-space:normal}
+ .lower td.empty,.baselines td:first-child,.baselines td:nth-child(3),#blocks td:last-child{grid-column:1/-1}
+ .baselines td:nth-child(2){grid-row:2}.baselines td:nth-child(4){grid-row:2;grid-column:2}
+ #blocks td:last-child button{margin:2px 6px 0 0;padding:6px 12px}
+}
 </style>
 </head>
 <body>
@@ -48,6 +92,7 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
 <div><span>Degraded / Dropped</span><strong id="drops">—</strong></div>
 </div>
 <div class="meter"><span id="scope"></span><span id="context"></span></div>
+<div class="telemetry" id="telemetry" role="group" aria-label="Detector telemetry"></div>
 <div class="split">
 <section class="panel">
 <div class="bar"><h2>Swarm correlation</h2><button id="edges" class="small">Inspect evidence ↗</button></div>
@@ -59,15 +104,21 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
 <div id="stream" tabindex="0"></div>
 </section>
 </div>
+<div class="split lower">
+<section class="panel baselines">
+<div class="bar"><h2>D10 route exfiltration baselines</h2><button class="small" id="export" disabled>Export behaviors.json</button></div>
+<div class="table"><table><thead><tr><th>Route template</th><th>Samples</th><th>P50 / P95 / P99 / Max records</th><th>Max pages</th><th>Skipped</th></tr></thead><tbody id="routes"></tbody></table></div>
+</section>
 <section class="panel">
 <div class="bar"><h2>Active scoped blocks</h2><div class="group"><button id="receipts">Receipts</button><button class="primary" id="add">+ Add block</button></div></div>
 <div class="table"><table><thead><tr><th>Scope</th><th>Target ref</th><th>Detector / Reason</th><th>TTL</th><th>Operator actions</th></tr></thead><tbody id="blocks"></tbody></table></div>
 <div id="pages"></div>
 </section>
+</div>
 <footer class="row"><small>Allowlist pauses D05 and D08–D10 detection for 15 min. Existing blocks stay in force until unblocked or expired.</small><small id="runtime"></small><small id="stamp"></small></footer>
 </main>
 <div id="notice" role="status"></div>
-<dialog id="details"><div class="row"><h2 id="heading"></h2><button id="close">Close ×</button></div><pre id="data"></pre></dialog>
+<dialog id="details"><div class="row"><h2 id="heading"></h2><div class="group"><button id="copy">Copy JSON</button><button id="close">Close ×</button></div></div><p id="copyStatus" role="status"></p><pre id="data"></pre></dialog>
 <dialog id="login"><form method="dialog"><h2>Operator authentication</h2><label>Local operator token<input type="password" id="secret" autocomplete="off" required maxlength="4096"></label><small>Held in memory for this page only.</small><div class="row"><button type="button" id="cancelAuth">Cancel</button><button class="primary" value="ok">Continue</button></div></form></dialog>
 <dialog id="manual"><form method="dialog" id="newBlock">
 <h2>New scoped block</h2><label>Scope<select id="kind"><option>session</option><option>fingerprint_net</option><option>honey_key</option><option>network</option></select></label>
@@ -89,7 +140,7 @@ function el(tag,value,cls){
 }
 function button(label,fn,cls){
  const b=el('button',label,cls);
- b.onclick=fn;
+ b.addEventListener('click',fn);
  return b;
 }
 function svg(parent,tag,attrs,value){
@@ -100,7 +151,7 @@ function svg(parent,tag,attrs,value){
  return n;
 }
 function inspect(heading,value){
- text('heading',heading);text('data',JSON.stringify(value,null,2));$('details').showModal();
+ text('copyStatus','');text('heading',heading);text('data',JSON.stringify(value,null,2));$('details').showModal();
 }
 const modes=document.querySelectorAll('[data-mode]');
 let model,token='',busy=false,reading=false,page=0,toast;
@@ -118,10 +169,10 @@ async function auth(demo){
  const box=$('login');
  box.returnValue='';box.showModal();
  return new Promise(resolve=>{
-  box.onclose=()=>{
+  box.addEventListener('close',()=>{
    resolve(box.returnValue==='ok'?$('secret').value:'');
    $('secret').value='';
-  };
+  },{once:true});
  });
 }
 async function command(path,body,label,method='POST'){
@@ -140,21 +191,92 @@ async function command(path,body,label,method='POST'){
  }catch{notify('Could not confirm this change. Check the operator log.')}
  finally{busy=false;refresh()}
 }
-for(const b of modes)b.onclick=()=>{
+for(const b of modes)b.addEventListener('click',()=>{
  const mode=b.dataset.mode;
  if(model&&mode!==model.mode)command('mode',{mode},'Mode switched to '+mode);
-};
-$('cancelAuth').onclick=()=>$('login').close();
-$('close').onclick=()=>$('details').close();
-$('audit').onclick=()=>inspect('Operator log',[...(model?.operator_audit||[])].reverse());
-$('receipts').onclick=()=>inspect('Remediation receipts',[...(model?.remediation_receipts||[])].reverse());
-$('edges').onclick=()=>inspect('Evidence history',{edges:model?.edges||[],findings:model?.findings?.slice(-50)||[]});
-$('add').onclick=()=>$('manual').showModal();
-$('cancelBlock').onclick=()=>$('manual').close();
-$('newBlock').onsubmit=e=>{
+});
+$('cancelAuth').addEventListener('click',()=>$('login').close());
+$('close').addEventListener('click',()=>$('details').close());
+$('audit').addEventListener('click',()=>inspect('Operator log',[...(model?.operator_audit||[])].reverse()));
+$('receipts').addEventListener('click',()=>inspect('Remediation receipts',[...(model?.remediation_receipts||[])].reverse()));
+$('edges').addEventListener('click',()=>inspect('Evidence history',{edges:model?.edges||[],findings:model?.findings?.slice(-50)||[]}));
+$('add').addEventListener('click',()=>$('manual').showModal());
+$('cancelBlock').addEventListener('click',()=>$('manual').close());
+$('newBlock').addEventListener('submit',e=>{
  e.preventDefault();$('manual').close();
  command('blocks',{scope:$('kind').value,target_ref:$('target').value,ttl_seconds:Number($('ttl').value),reason:$('why').value},'Scoped block added');
-};
+});
+let copyTimer;
+$('copy').addEventListener('click',async()=>{
+ let message;
+ try{
+  await navigator.clipboard.writeText($('data').textContent);
+  message='JSON copied to clipboard';
+ }catch{message='Clipboard unavailable. Select and copy the JSON below.'}
+ clearTimeout(copyTimer);text('copyStatus',message);
+ copyTimer=setTimeout(()=>text('copyStatus',''),3500);
+});
+const chips=[
+ ['D05 BOLA','D05','amber'],['D06 Decoy','D06','purple'],['D07 JA4_c','D07','amber'],
+ ['D08 Path Sweep','D08','red'],['D09 Toolchain','D09','amber'],['D10 Exfil/GraphQL','D10','red'],
+ ['D10 Inspected','d10_records_inspected','purple'],['Audit Drops','audit_log_drops','red']
+].map(([label,key,color])=>{
+ const chip=el('div',null,'chip '+color),count=el('b','0');
+ chip.append(el('span',label),count);$('telemetry').append(chip);
+ return {chip,count,key};
+});
+function telemetry(){
+ for(const {chip,count,key} of chips){
+  const n=model.detector_hits?.[key]??model.counters[key]??0;
+  count.textContent=fmt(n);chip.classList.toggle('hot',n>0);
+ }
+}
+function calibrated(r){
+ const challenge_records=Math.max(10,Math.ceil(Math.max(r.p95_records,r.p99_records)*1.5));
+ const challenge_pages=Math.max(5,Math.ceil(r.p95_pages*1.5));
+ return {path_prefix:r.route_template,challenge_records,
+  block_records:Math.max(challenge_records+1,Math.ceil(r.max_records*2)),
+  challenge_pages,block_pages:Math.max(challenge_pages+1,Math.ceil(r.max_pages*2))};
+}
+let routes=[];
+$('export').addEventListener('click',()=>{
+ const route_overrides=routes.map(calibrated);
+ if(route_overrides.some(r=>r.block_records>1e9||r.block_pages>1e6)){
+  notify('Calculated limits exceed the rules format. Review the profile before export.');return;
+ }
+ inspect('behaviors.json · D10 overrides',{d10_exfil_budget:{route_overrides}});
+});
+function labelCells(row,body){
+ const headers=$(body).closest('table').tHead.rows[0].cells;
+ for(const cell of row.cells)cell.dataset.label=headers[cell.cellIndex].textContent;
+}
+function baselines(list){
+ const rows=[];
+ for(const r of list||[]){
+  const tr=el('tr'),route=el('td',null,'blue'),records=el('td');
+  route.title=r.route_template;route.append(el('span',r.route_template,'clip'));
+  records.append([r.p50_records,r.p95_records,r.p99_records].map(fmt).join(' / ')+' / ',el('b',fmt(r.max_records)));
+  tr.append(route,el('td',fmt(r.samples)),records,el('td',fmt(r.max_pages)),el('td',fmt(r.skipped_responses),r.skipped_responses?'challenge':'muted'));
+  labelCells(tr,'routes');rows.push(tr);
+ }
+ if(!rows.length){
+  const tr=el('tr'),td=el('td',list?'Waiting for successful API responses':'Route profile unavailable','empty');
+  td.colSpan=5;tr.append(td);rows.push(tr);
+ }
+ $('routes').replaceChildren(...rows);
+ routes=(list||[]).filter(r=>r.samples>0&&r.max_records>0);
+ $('export').disabled=!routes.length;
+ $('export').title='Preview D10 overrides for routes with records (minimum 1 sample, 2× headroom)';
+}
+async function refreshProfile(){
+ try{
+  const r=await fetch('/api/live/profile',{signal:AbortSignal.timeout(3000)});
+  if(!r.ok)throw Error();
+  const profile=await r.json();
+  if(!Array.isArray(profile.routes))throw Error();
+  baselines(profile.routes);
+ }catch{baselines(null)}
+}
 function summary(){
  const s=model.blast_radius_summary;
  const n=model.counters.observation_drops+model.counters.remediation_drops;
@@ -177,7 +299,7 @@ let graphRevision;
 function graph(){
  const latest=new Map();
  for(const e of model.edges||[])latest.set(e.edge_id,e);
- text('revoked',fmt(model.counters.marker_correlation_revocations)+' revocations');
+ text('revoked',fmt(model.counters.marker_correlation_revocations)+(model.counters.marker_correlation_revocations===1?' revocation':' revocations'));
  // Retain the latest contaminated edge even as new worker pairs arrive.
  const pairs=new Map();
  for(const e of [...latest.values()].reverse()){
@@ -192,29 +314,29 @@ function graph(){
  graphRevision=revision;
  const box=$('graph');box.replaceChildren();
  if(!rows.length){box.append(el('div','Waiting for verified honey-key observations','empty'));return}
- const h=rows.length*112+30;
+ const compact=rows.length>2,step=compact?56:106,h=rows.length*step+12;
  const g=svg(box,'svg',{viewBox:'0 0 620 '+h,role:'img','aria-label':'Honey-key issuers and observing workers'});
  for(const [i,e] of rows.entries()){
-  const y=72+112*i,revoked=e.state==='revoked',provisional=e.state==='provisional';
+  const y=6+step*(i+.5),revoked=e.state==='revoked',provisional=e.state==='provisional';
   const color=revoked?'#ff888a':provisional?'#fac369':e.state==='window_complete'?'#58e4bf':'#a4b5c8';
   const line={x1:177,y1:y,x2:440,y2:y,stroke:color,'stroke-width':2};
   svg(g,'line',{...line,opacity:revoked?1:.3,'stroke-dasharray':revoked?'6 6':'none'});
   if(!revoked)svg(g,'line',{...line,class:'links'});
   svg(g,'path',{d:'M435 '+(y-5)+'l9 5-9 5',fill:color});
   for(const [x,ref,title] of [[12,e.from_session_ref,'ISSUER'],[444,e.to_session_ref,'OBSERVER']]){
-   const n=svg(g,'g',{transform:'translate('+x+','+(y-32)+')'});
+   const n=svg(g,'g',{transform:'translate('+x+','+(y-(compact?24:32))+')'});
    svg(n,'title',{},ref);
-   svg(n,'rect',{x:0,y:0,width:164,height:64,rx:9,fill:'#132332',stroke:'#365067'});
-   svg(n,'circle',{cx:17,cy:19,r:4,fill:x===12?'#beacff':color});
-   svg(n,'text',{x:28,y:23},title);
-   svg(n,'text',{x:13,y:46,class:'node'},short(ref));
+   svg(n,'rect',{x:0,y:0,width:164,height:compact?48:64,rx:9,fill:'#132332',stroke:'#365067'});
+   svg(n,'circle',{cx:17,cy:compact?13:19,r:4,fill:x===12?'#beacff':color});
+   svg(n,'text',{x:28,y:compact?17:23},title);
+   svg(n,'text',{x:13,y:compact?36:46,class:'node'},short(ref));
   }
   const marker=svg(g,'g',{transform:'translate(310,'+y+')'});
   svg(marker,'title',{},e.marker_ref);
-  svg(marker,'text',{'text-anchor':'middle',y:-28},'Honey key · '+short(e.marker_ref));
-  svg(marker,'circle',{r:18,fill:'#111f2c',stroke:color});
+  if(!compact)svg(marker,'text',{'text-anchor':'middle',y:-28},'Honey key · '+short(e.marker_ref));
+  svg(marker,'circle',{r:compact?12:18,fill:'#111f2c',stroke:color});
   svg(marker,'path',{d:revoked?'M-6 -6 6 6 M-6 6 6 -6':'M-2 0h12m-2 0v5m-5-5v3M-2 0a4 4 0 1 0-8 0a4 4 0 1 0 8 0',stroke:color,'stroke-width':2,fill:'none'});
-  svg(marker,'text',{'text-anchor':'middle',y:37},revoked?'AUTO-REVOKED · CONTAMINATED':e.state.replaceAll('_',' ').toUpperCase());
+  svg(marker,'text',{'text-anchor':'middle',y:compact?25:37},revoked?'AUTO-REVOKED · CONTAMINATED':e.state.replaceAll('_',' ').toUpperCase());
  }
 }
 const reasons={
@@ -239,7 +361,7 @@ function stream(){
  box.replaceChildren(...(nodes.length?nodes:[el('div','No matching decisions','empty')]));
  if(focus)nodes.find(b=>b.dataset.decision===focus)?.focus({preventScroll:true});
 }
-$('filter').onchange=stream;
+$('filter').addEventListener('change',stream);
 function blocks(){
  if(!model||$('blocks').querySelector(':active'))return;
  const focus=document.activeElement?.dataset?.command;
@@ -259,7 +381,7 @@ function blocks(){
   unblock.dataset.command='unblock:'+b.scope+':'+b.target_ref;
   allow.dataset.command='allow:'+b.scope+':'+b.target_ref;
   actions.append(unblock,allow);
-  row.append(el('td',b.scope,'blue'),ref,el('td',reason),el('td',Math.floor(ttl/60)+'m '+ttl%60+'s'),actions);rows.push(row);
+  row.append(el('td',b.scope,'blue'),ref,el('td',reason),el('td',Math.floor(ttl/60)+'m '+ttl%60+'s'),actions);labelCells(row,'blocks');rows.push(row);
  }
  if(!all.length){const tr=el('tr'),td=el('td','No active scoped blocks','empty');td.colSpan=5;tr.append(td);rows.push(tr)}
  $('blocks').replaceChildren(...rows);
@@ -270,13 +392,14 @@ function blocks(){
 async function refresh(){
  if(reading)return;
  reading=true;
+ const profile=refreshProfile();
  try{
   const r=await fetch('/api/live/snapshot',{signal:AbortSignal.timeout(8000)});
   if(!r.ok)throw Error();
   model=await r.json();
-  summary();graph();stream();blocks();
+  summary();telemetry();graph();stream();blocks();
   $('status').className='status green';text('status',model.demo?'Local demo':'Live');
- }catch{offline()}finally{reading=false}
+ }catch{offline()}finally{await profile;reading=false}
 }
 function offline(){$('status').className='status challenge';text('status','Feed interrupted')}
 const events=new EventSource('/api/live/events');
