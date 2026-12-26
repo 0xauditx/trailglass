@@ -37,6 +37,8 @@ type RuntimeConfig struct {
 	SessionHeader           string   `json:"session_header"`
 	ActorHeader             string   `json:"actor_header"`
 	WorkloadHeader          string   `json:"workload_header"`
+	GraphQLPaths            []string `json:"graphql_paths,omitzero"`
+	MCPPaths                []string `json:"mcp_paths,omitzero"`
 	RouteTemplates          []string `json:"route_templates,omitzero"`
 	DecoyPaths              []string `json:"decoy_paths,omitzero"`
 	EnableSimulatedWrites   bool     `json:"enable_simulated_writes"`

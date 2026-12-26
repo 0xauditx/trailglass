@@ -112,6 +112,7 @@ func learnCommand(args []string) error {
 	file := f.String("from-file", "", "saved profile JSON")
 	dir := f.String("rules-dir", "", "base rule pack directory")
 	headroom := f.Float64("headroom", 2, "budget multiplier (1.2..10)")
+	allowTruncated := f.Bool("allow-truncated", false, "allow calibration when more than 20% of inspected responses are truncated")
 	minSamples := f.Int("min-samples", 3, "minimum session windows per route")
 	dest := f.String("output", "", "behaviors.json file to publish atomically (default stdout)")
 	if err := parse(f, args); err != nil {
@@ -145,7 +146,8 @@ func learnCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	overrides := base.Behaviors().ExfilBudget.RouteOverrides
+	budgetRules := base.Behaviors().ExfilBudget
+	overrides := budgetRules.RouteOverrides
 	if overrides == nil {
 		overrides = []rules.RouteOverride{}
 	}
@@ -156,25 +158,41 @@ func learnCommand(args []string) error {
 
 	var summary bytes.Buffer
 	table := tabwriter.NewWriter(&summary, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "ROUTE\tSAMPLES\tP99/MAX\tRECORDS CHALLENGE/BLOCK\tPAGES CHALLENGE/BLOCK")
+	fmt.Fprintln(table, "ROUTE\tSAMPLES\tCOMPLETE\tTRUNCATED\tSKIPPED\tP95/MAX BYTES\tP99/MAX\tRECORDS CHALLENGE/BLOCK\tPAGES CHALLENGE/BLOCK\tSTATUS")
 	seen := make(map[string]bool)
 	for _, r := range profile.Routes {
-		if seen[r.RouteTemplate] || r.Samples < 0 || r.MaxRecords < 0 || r.P95Records < 0 || r.P99Records < 0 || r.P95Pages < 0 ||
+		if seen[r.RouteTemplate] || r.Samples < 0 || r.P95Bytes < 0 || r.P95Bytes > r.MaxBytes || r.MaxRecords < 0 || r.P95Records < 0 || r.P99Records < 0 || r.P95Pages < 0 ||
 			r.P95Pages > r.MaxPages || max(r.P95Records, r.P99Records) > r.MaxRecords || r.MaxRecords > 1_000_000_000 || r.MaxPages > 1_000_000 {
 			return invalid
 		}
 		seen[r.RouteTemplate] = true
+		fmt.Fprintf(table, "%q\t%d\t%d\t%d\t%d\t%d/%d\t%d/%d\t", r.RouteTemplate, r.Samples, r.CompleteResponses, r.TruncatedResponses, r.SkippedResponses, r.P95Bytes, r.MaxBytes, r.P99Records, r.MaxRecords)
+		// Equivalent to truncated / (complete + truncated) > 20%, without overflow.
+		highTruncation := r.TruncatedResponses > r.CompleteResponses/4
+		if highTruncation && !*allowTruncated {
+			fmt.Fprintln(table, "-\t-\tWARNING >20% truncated, skipped (use --allow-truncated to override)")
+			continue
+		}
 		if r.Samples < *minSamples || r.MaxRecords == 0 {
+			fmt.Fprintln(table, "-\t-\tinsufficient samples or no records")
 			continue
 		}
 		l := calibrated(r, *headroom)
+		// Learning only calibrates records and pages. Preserve byte policy even
+		// when a new route would shadow a broader override.
+		prev := live.EffectiveLimits(r.RouteTemplate, budgetRules)
+		l.ChallengeBytes, l.BlockBytes = prev.ChallengeBytes, prev.BlockBytes
 		o := rules.RouteOverride{PathPrefix: r.RouteTemplate, Limits: l}
 		if i, ok := index[r.RouteTemplate]; ok {
 			overrides[i] = o
 		} else {
 			overrides = append(overrides, o)
 		}
-		fmt.Fprintf(table, "%s\t%d\t%d/%d\t%d/%d\t%d/%d\n", r.RouteTemplate, r.Samples, r.P99Records, r.MaxRecords, l.ChallengeRecords, l.BlockRecords, l.ChallengePages, l.BlockPages)
+		status := "calibrated"
+		if highTruncation {
+			status = "WARNING >20% truncated, allowed"
+		}
+		fmt.Fprintf(table, "%d/%d\t%d/%d\t%s\n", l.ChallengeRecords, l.BlockRecords, l.ChallengePages, l.BlockPages, status)
 	}
 	if err := table.Flush(); err != nil {
 		return err

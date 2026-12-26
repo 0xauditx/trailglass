@@ -151,10 +151,14 @@ func TestSkips(t *testing.T) {
 				t.Errorf("%+v: %+v", tc, s)
 			}
 		})
-		if calls != 1 || r.Body != orig {
+		immediate := tc.reason == "head" || tc.reason == "upgrade" || tc.reason == "no_body"
+		if (r.Body == orig) != immediate || (calls == 1) != immediate {
 			t.Fatal(tc)
 		}
 		r.Body.Close()
+		if calls != 1 {
+			t.Fatal(tc, calls)
+		}
 	}
 }
 
@@ -452,7 +456,7 @@ func TestMCPSkip(t *testing.T) {
 		{"PUT", "/mcp", "application/json", ""},
 		{"POST", "/mcp", "text/plain", ""},
 		{"POST", "/rpc", "application/graphql", ""},
-		{"POST", "/messages", "application/json", "gzip"},
+		{"POST", "/messages", "application/json", "br"},
 	} {
 		reader := strings.NewReader(body)
 		r := httptest.NewRequest(tc.method, tc.path, reader)

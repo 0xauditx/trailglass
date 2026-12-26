@@ -219,9 +219,9 @@ func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, used int64, now 
 	if w.pathSweep(client, r.PathHash, r.Status, now, cfg.PathSweep) == enforce.PathSweepBlock {
 		w.responseBlock(client, enforce.PathSweepBlock)
 	}
-	if r.RecordCount > 0 || used > 0 {
+	if r.RecordCount > 0 || used > 0 || r.BytesObserved > 0 {
 		client.RouteTemplate = r.RouteTemplate
-		if w.exfil(client, r.RecordCount, used, now, cfg.ExfilBudget) == enforce.ExfilBlock {
+		if w.exfil(client, r.RecordCount, used, r.BytesObserved, now, cfg.ExfilBudget) == enforce.ExfilBlock {
 			w.responseBlock(client, enforce.ExfilBlock)
 		}
 	}

@@ -2,7 +2,6 @@ package inspect
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/json"
 	"io"
 	"strings"
@@ -15,57 +14,68 @@ const (
 
 var defaultSensitive = []string{"email", "phone", "ssn", "token", "secret", "password", "api_key", "credit_card", "balance", "address"}
 
+// DefaultCollectionKeys returns a fresh list for each rule snapshot.
+func DefaultCollectionKeys() []string {
+	return []string{"data", "items", "results", "records", "users", "customers", "orders", "accounts"}
+}
+
 // ScanJSON counts complete elements of outermost collection arrays. A nested
 // array in an already counted record contributes field telemetry, not records.
 func ScanJSON(data []byte, opt Options) Summary {
-	opt = opt.normalized()
-	s := Summary{Truncated: len(data) > opt.MaxBytes}
-	var r io.Reader = bytes.NewReader(data[:min(len(data), opt.MaxBytes)])
-	var limited *io.LimitedReader
-	switch strings.ToLower(strings.TrimSpace(opt.ContentEncoding)) {
-	case "", "identity":
-	case "gzip":
-		gz, err := gzip.NewReader(r)
-		if err != nil {
-			return Summary{Truncated: true}
-		}
-		defer gz.Close()
-		limited = &io.LimitedReader{R: gz, N: int64(opt.MaxDecompressedBytes)}
-		r = limited
-	default:
-		return Summary{SkippedReason: "unsupported_encoding"}
+	return scanPrefix(data, opt.normalized(), "application/json", false)
+}
+
+func newScanner(opt Options) jsonScanner {
+	if len(opt.CollectionKeys) == 0 {
+		opt.CollectionKeys = DefaultCollectionKeys()
 	}
 	keys := opt.SensitiveKeys
 	if keys == nil {
 		keys = defaultSensitive
 	}
-	scanner := jsonScanner{dec: json.NewDecoder(r), sensitive: make(map[string]bool, len(keys))}
-	scanner.dec.UseNumber()
+	j := jsonScanner{sensitive: make(map[string]bool, len(keys)), collections: make(map[string]bool, len(opt.CollectionKeys))}
 	for _, key := range keys {
-		scanner.sensitive[strings.ToLower(key)] = false
+		j.sensitive[strings.ToLower(key)] = false
 	}
-	if !scanner.value(0, &scanner.records, false) {
+	for _, key := range opt.CollectionKeys {
+		j.collections[key] = true
+	}
+	return j
+}
+
+func (j *jsonScanner) scanJSON(data []byte, s *Summary) {
+	j.dec = json.NewDecoder(bytes.NewReader(data))
+	j.dec.UseNumber()
+	if !j.value(0, &j.records, false) {
 		s.Truncated = true
-	} else if scanner.dec.More() {
-		// More stops at a closing delimiter too, so verify EOF below.
-		s.Truncated = true
-	} else if _, err := scanner.dec.Token(); err != io.EOF {
+	} else if _, err := j.dec.Token(); err != io.EOF {
 		s.Truncated = true
 	}
-	if limited != nil && limited.N == 0 {
-		s.Truncated = true
+}
+
+func (j *jsonScanner) scanNDJSON(data []byte, s *Summary) {
+	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		if line[0] != '{' || !json.Valid(line) {
+			s.Truncated = true
+			continue
+		}
+		j.dec = json.NewDecoder(bytes.NewReader(line))
+		j.dec.UseNumber()
+		if !j.value(0, nil, true) {
+			s.Truncated = true
+			return
+		}
+		j.records++
 	}
-	s.RecordCount = scanner.records
-	s.SensitiveKeyHits = scanner.distinct
-	if scanner.fields > 0 {
-		s.SensitiveFieldDensity = float64(scanner.hits) / float64(scanner.fields)
-	}
-	return s
 }
 
 type jsonScanner struct {
 	dec                                     *json.Decoder
-	sensitive                               map[string]bool
+	sensitive, collections                  map[string]bool
 	tokens, records, fields, hits, distinct int
 }
 
@@ -78,12 +88,15 @@ func (j *jsonScanner) token() (json.Token, bool) {
 	return t, err == nil
 }
 
-func collection(key string) bool {
-	switch key {
-	case "data", "items", "results", "records", "users", "customers", "orders", "accounts":
-		return true
+func (j *jsonScanner) field(key string) {
+	j.fields++
+	if seen, match := j.sensitive[key]; match {
+		j.hits++
+		if !seen {
+			j.sensitive[key] = true
+			j.distinct++
+		}
 	}
-	return false
 }
 
 // count receives the number of complete elements if this value is a collection.
@@ -121,14 +134,7 @@ func (j *jsonScanner) value(depth int, count *int, insideRecord bool) bool {
 				return false
 			}
 			key = strings.ToLower(key)
-			j.fields++
-			if seen, match := j.sensitive[key]; match {
-				j.hits++
-				if !seen {
-					j.sensitive[key] = true
-					j.distinct++
-				}
-			}
+			j.field(key)
 			var target *int
 			if !insideRecord {
 				switch {
@@ -136,7 +142,7 @@ func (j *jsonScanner) value(depth int, count *int, insideRecord bool) bool {
 					target = &edges
 				case key == "nodes":
 					target = &nodes
-				case collection(key):
+				case j.collections[key]:
 					target = &j.records
 				}
 			}

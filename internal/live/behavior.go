@@ -62,18 +62,28 @@ type volume struct {
 // Retaining only the newest suffix reaching the block threshold is exact:
 // older increments expire first and cannot change either decision.
 func (v *volume) count(n, limit int, now, cut time.Time) int64 {
-	if n > 0 {
-		delta := int64(min(n, limit))
-		v.samples = append(v.samples, increment{now, delta})
-		v.total += delta
-	}
+	return v.count64(int64(n), int64(limit), now, cut)
+}
+
+func (v *volume) count64(n, limit int64, now, cut time.Time) int64 {
+	delta := min(max(n, 0), limit)
+	// Drop excess from the oldest samples before adding a potentially
+	// MaxInt64-sized increment. Only the newest limit units can affect expiry.
 	for len(v.samples) > 0 {
 		head := v.samples[0]
-		if head.at.After(cut) && v.total-head.n < int64(limit) {
+		if head.at.After(cut) && v.total-head.n < limit-delta {
+			if excess := v.total - (limit - delta); excess > 0 {
+				v.samples[0].n -= excess
+				v.total -= excess
+			}
 			break
 		}
 		v.total -= head.n
 		v.samples = v.samples[1:]
+	}
+	if delta > 0 {
+		v.samples = append(v.samples, increment{now, delta})
+		v.total += delta
 	}
 	return v.total
 }
@@ -85,6 +95,7 @@ type pathWindow struct {
 type routeWindow struct {
 	pages   distinct[string]
 	records volume
+	bytes   volume
 }
 type mcpWindow struct {
 	toolCalls, sensitiveCalls, enumCalls volume
@@ -218,7 +229,7 @@ func limitsFor(route string, e rules.ExfilBudget) rules.Limits {
 	return limits
 }
 
-func (w *worker) exfil(r RequestFacts, records int, used int64, now time.Time, e rules.ExfilBudget) string {
+func (w *worker) exfil(r RequestFacts, records int, used, observed int64, now time.Time, e rules.ExfilBudget) string {
 	if r.GraphQLIntrospection && e.GraphQLBlockIntrospection || r.GraphQLAliases > 2*e.GraphQLMaxAliases {
 		return enforce.GraphQLBlock
 	}
@@ -226,20 +237,24 @@ func (w *worker) exfil(r RequestFacts, records int, used int64, now time.Time, e
 	if r.ScopeKey() != "" && r.RouteTemplate != "" {
 		k := state.Key{Tenant: r.Tenant, ID: evidence.ID(r.ScopeKey(), r.RouteTemplate)}
 		v, ok := w.routes.Get(k)
-		if ok || r.PaginationStep != "" || records > 0 || used > 0 {
+		l := limitsFor(r.RouteTemplate, e)
+		if ok || r.PaginationStep != "" || records > 0 || used > 0 || observed > 0 && l.BlockBytes > 0 {
 			if !ok {
 				v = new(routeWindow)
 			}
 			window := time.Duration(e.Window)
 			cut := now.Add(-window)
-			l := limitsFor(r.RouteTemplate, e)
 			pages := v.pages.track(r.PaginationStep, now, cut, l.BlockPages)
-			total := v.records.count(records, l.BlockRecords, now, cut)
+			total := max(v.records.count(records, l.BlockRecords, now, cut), used)
+			var bytes int64
+			if l.BlockBytes > 0 {
+				bytes = v.bytes.count64(observed, l.BlockBytes, now, cut)
+			}
 			w.routes.Put(k, v, now.Add(window))
 			switch {
-			case pages >= l.BlockPages || max(total, used) >= int64(l.BlockRecords):
+			case pages >= l.BlockPages || total >= int64(l.BlockRecords) || l.BlockBytes > 0 && bytes >= l.BlockBytes:
 				return enforce.ExfilBlock
-			case !graphql && (pages >= l.ChallengePages || max(total, used) >= int64(l.ChallengeRecords)):
+			case !graphql && (pages >= l.ChallengePages || total >= int64(l.ChallengeRecords) || l.ChallengeBytes > 0 && bytes >= l.ChallengeBytes):
 				return enforce.ExfilChallenge
 			}
 		}
@@ -254,7 +269,7 @@ func (w *worker) behavior(r RequestFacts, now time.Time, prior string) string {
 	b := r.pack.Behaviors()
 	paths := w.pathSweep(r, r.PathHash, 0, now, b.PathSweep)
 	tools := w.tools(r, now, b.MultiToolchain)
-	api := w.exfil(r, 0, 0, now, b.ExfilBudget)
+	api := w.exfil(r, 0, 0, 0, now, b.ExfilBudget)
 	mcp := w.mcpGuard(r, now, b.MCPGuard)
 	switch {
 	case prior == enforce.DeniedSweep:

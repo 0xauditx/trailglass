@@ -21,7 +21,7 @@ func (e *Edge) authorize(w http.ResponseWriter, r *http.Request, challengeStatus
 	if f.PinRules(pack.snapshot) {
 		// The edge and coordinator publish separately. Only a mismatched
 		// overflow classification needs to revisit the replayable prefix.
-		hints := inspect.InspectRequestWithTools(r, 16<<10, e.cfg.GraphQLPaths, pack.snapshot.MatchMCPTool)
+		hints := inspect.InspectRequestWithOptions(r, e.cfg.requestOptions(), pack.snapshot.MatchMCPTool)
 		f.MCPOverflowBlocked, f.MCPOverflowSensitive = hints.MCPOverflowBlocked, hints.MCPOverflowSensitive
 	}
 	if !external && f.RawPath == enforce.VerifyPath && !f.HoneyKeyValid {
@@ -78,9 +78,10 @@ func (e *Edge) observe(resp *http.Response) error {
 	if ticket, ok := resp.Request.Context().Value(responseKey{}).(responseTicket); ok {
 		f := ticket.facts
 		cfg := ticket.pack.Behaviors().ExfilBudget
-		inspect.WrapBody(resp, inspect.Options{SensitiveKeys: cfg.SensitiveKeys, Limiter: e.cfg.InspectLimiter}, func(sum inspect.Summary) {
+		inspect.WrapBody(resp, inspect.Options{CollectionKeys: cfg.CollectionKeys, SensitiveKeys: cfg.SensitiveKeys, Limiter: e.cfg.InspectLimiter}, func(sum inspect.Summary) {
 			f.ObservedAt = time.Now().UTC()
 			f.Status = resp.StatusCode
+			f.BytesObserved = sum.BytesObserved
 			f.RecordCount, f.SensitiveKeyHits = sum.RecordCount, sum.SensitiveKeyHits
 			f.SensitiveFieldDensity = sum.SensitiveFieldDensity
 			f.Truncated, f.SkippedReason = sum.Truncated, sum.SkippedReason

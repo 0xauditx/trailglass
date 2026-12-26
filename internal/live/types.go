@@ -72,6 +72,7 @@ type ResponseFacts struct {
 	paginationStep        string
 	excludeProfile        bool
 	PathHash              uint64        `json:"path_hash"`
+	BytesObserved         int64         `json:"bytes_observed"`
 	RecordCount           int           `json:"record_count"`
 	SensitiveKeyHits      int           `json:"sensitive_key_hits"`
 	SensitiveFieldDensity float64       `json:"sensitive_field_density"`

@@ -81,6 +81,8 @@ func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, 
 		return err
 	})
 	f.Func("decoy-paths", "comma-separated opt-in routes or default", list(&r.DecoyPaths))
+	f.Func("graphql-paths", "comma-separated exact GraphQL paths", list(&r.GraphQLPaths))
+	f.Func("mcp-paths", "comma-separated exact MCP paths", list(&r.MCPPaths))
 	f.Func("route-templates", "comma-separated templates with {id} placeholders", list(&r.RouteTemplates))
 	f.StringVar(&r.SessionCookie, "session-cookie", "", "session cookie to pseudonymize")
 	f.StringVar(&r.SessionHeader, "session-header", "", "trusted session reference header")
@@ -164,6 +166,7 @@ func edgeConfig(r config.RuntimeConfig) (shield.Config, error) {
 		DisableAcceptEncodingNormalization: !r.NormalizeAcceptEncoding,
 		Tenant:                             r.Tenant, SessionCookie: r.SessionCookie, SessionHeader: r.SessionHeader,
 		CredentialHeaders: r.CredentialHeaders, ActorHeader: r.ActorHeader, WorkloadHeader: r.WorkloadHeader, Templates: r.RouteTemplates,
+		GraphQLPaths: r.GraphQLPaths, MCPPaths: r.MCPPaths,
 		DecoyPaths: r.DecoyPaths, Difficulty: r.PoWDifficulty, EnableSimulatedWrites: r.EnableSimulatedWrites,
 		IPResolver: remediate.NewIPResolver(65536),
 	}

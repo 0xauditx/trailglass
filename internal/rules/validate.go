@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/0xauditx/trailglass/internal/fingerprint"
+	"github.com/0xauditx/trailglass/internal/inspect"
 )
 
 type Window time.Duration
@@ -122,10 +123,12 @@ type MultiToolchain struct {
 }
 
 type Limits struct {
-	ChallengeRecords int `json:"challenge_records"`
-	BlockRecords     int `json:"block_records"`
-	ChallengePages   int `json:"challenge_pages"`
-	BlockPages       int `json:"block_pages"`
+	ChallengeBytes   int64 `json:"challenge_bytes,omitempty"`
+	BlockBytes       int64 `json:"block_bytes,omitempty"`
+	ChallengeRecords int   `json:"challenge_records"`
+	BlockRecords     int   `json:"block_records"`
+	ChallengePages   int   `json:"challenge_pages"`
+	BlockPages       int   `json:"block_pages"`
 }
 
 type RouteOverride struct {
@@ -139,6 +142,7 @@ type ExfilBudget struct {
 	MaxInflightPerScope       int             `json:"max_inflight_per_scope"`
 	GraphQLBlockIntrospection bool            `json:"graphql_block_introspection"`
 	GraphQLMaxAliases         int             `json:"graphql_max_aliases"`
+	CollectionKeys            []string        `json:"collection_keys,omitempty"`
 	SensitiveKeys             []string        `json:"sensitive_keys"`
 	RouteOverrides            []RouteOverride `json:"route_overrides"`
 }
@@ -148,7 +152,8 @@ func ordered(challenge, block, limit int) bool {
 }
 
 func (l Limits) valid() bool {
-	return ordered(l.ChallengeRecords, l.BlockRecords, 1_000_000_000) && ordered(l.ChallengePages, l.BlockPages, 1_000_000)
+	return (l.ChallengeBytes == 0 && l.BlockBytes == 0 || l.ChallengeBytes > 0 && l.ChallengeBytes < l.BlockBytes) &&
+		ordered(l.ChallengeRecords, l.BlockRecords, 1_000_000_000) && ordered(l.ChallengePages, l.BlockPages, 1_000_000)
 }
 
 func (b *Behaviors) validate() error {
@@ -175,7 +180,20 @@ func (b *Behaviors) validate() error {
 		len(e.RouteOverrides) > 1024 || len(e.SensitiveKeys) == 0 || len(e.SensitiveKeys) > 256 {
 		return errors.New("invalid d10 exfiltration budget")
 	}
+	if len(e.CollectionKeys) > 64 {
+		return errors.New("too many collection keys")
+	}
+	if len(e.CollectionKeys) == 0 {
+		b.ExfilBudget.CollectionKeys = inspect.DefaultCollectionKeys()
+	}
 	keys := map[string]bool{}
+	for _, key := range e.CollectionKeys {
+		if key == "" || strings.TrimSpace(key) != key || strings.ToLower(key) != key || strings.IndexFunc(key, unicode.IsControl) >= 0 || keys[key] {
+			return errors.New("invalid or duplicate collection key")
+		}
+		keys[key] = true
+	}
+	clear(keys)
 	for _, key := range e.SensitiveKeys {
 		k := strings.ToLower(key)
 		if strings.TrimSpace(k) == "" || len(key) > 128 || keys[k] {

@@ -2,6 +2,7 @@ package inspect
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,14 @@ import (
 )
 
 const defaultPeek = 16 << 10
+const maxDecompressedRequestBytes = 64 << 10
+
+type RequestOptions struct {
+	MaxBodyBytes int
+	GraphQLPaths []string
+	MCPPaths     []string
+	Limiter      *Limiter
+}
 
 // RequestSignals never holds the URL, cursor, query text, or body.
 type RequestSignals struct {
@@ -44,6 +53,10 @@ func InspectRequestWithPaths(r *http.Request, maxBodyBytes int, paths []string) 
 // InspectRequestWithTools classifies calls that cannot fit in the bounded
 // name list immediately. The matcher must not retain the name.
 func InspectRequestWithTools(r *http.Request, maxBodyBytes int, paths []string, matchOverflow func(string) (bool, bool)) RequestSignals {
+	return InspectRequestWithOptions(r, RequestOptions{MaxBodyBytes: maxBodyBytes, GraphQLPaths: paths}, matchOverflow)
+}
+
+func InspectRequestWithOptions(r *http.Request, opt RequestOptions, matchOverflow func(string) (bool, bool)) RequestSignals {
 	var out RequestSignals
 	if r == nil || r.URL == nil {
 		return out
@@ -70,25 +83,27 @@ func InspectRequestWithTools(r *http.Request, maxBodyBytes int, paths []string, 
 		return out
 	}
 	path := strings.ToLower(r.URL.Path)
-	graphql := strings.Contains(path, "graphql") || slices.Contains(paths, r.URL.Path)
-	mcp := strings.Contains(path, "mcp") || strings.Contains(path, "jsonrpc") ||
+	graphql := strings.Contains(path, "graphql") || slices.Contains(opt.GraphQLPaths, r.URL.Path)
+	mcp := slices.Contains(opt.MCPPaths, r.URL.Path) || strings.Contains(path, "mcp") || strings.Contains(path, "jsonrpc") ||
 		strings.Contains(path, "/rpc") || strings.Contains(path, "/messages") ||
 		r.Header.Values("Mcp-Protocol-Version") != nil || r.Header.Values("Mcp-Session-Id") != nil
 	if !graphql && !mcp {
 		return out
 	}
-	if enc := encoding(r.Header); enc != "" && enc != "identity" {
+	enc := encoding(r.Header)
+	if enc != "" && enc != "identity" && enc != "gzip" {
 		return out
 	}
 	t := mediaType(r.Header)
 	if t != "application/json" && !(graphql && t == "application/graphql") {
 		return out
 	}
+	maxBodyBytes := opt.MaxBodyBytes
 	if maxBodyBytes <= 0 {
 		maxBodyBytes = defaultPeek
 	}
 	mcp = mcp && t == "application/json"
-	if mcp {
+	if mcp || enc == "gzip" {
 		maxBodyBytes = min(maxBodyBytes, defaultPeek)
 	}
 	limit := maxBodyBytes
@@ -96,6 +111,17 @@ func InspectRequestWithTools(r *http.Request, maxBodyBytes int, paths []string, 
 		// Only unknown-length streams need a lookahead byte to distinguish
 		// exact fits from truncation. Replay it, but never parse it.
 		limit++
+	}
+	if enc == "gzip" {
+		if opt.Limiter == nil {
+			opt.Limiter = global
+		}
+		charge := int64(limit + maxDecompressedRequestBytes)
+		if !opt.Limiter.reserve(charge) {
+			out.MCPTruncated = mcp
+			return out
+		}
+		defer opt.Limiter.remaining.Add(charge)
 	}
 	orig := r.Body
 	peeked, err := io.ReadAll(io.LimitReader(orig, int64(limit)))
@@ -106,9 +132,20 @@ func InspectRequestWithTools(r *http.Request, maxBodyBytes int, paths []string, 
 		tail = &replayError{Reader: orig, err: err}
 	}
 	r.Body = &replayBody{Reader: io.MultiReader(bytes.NewReader(peeked), tail), Closer: orig}
+	truncated := err != nil || len(peeked) > maxBodyBytes || r.ContentLength > int64(maxBodyBytes)
+	peeked = peeked[:min(len(peeked), maxBodyBytes)]
+	if enc == "gzip" {
+		gz, err := gzip.NewReader(bytes.NewReader(peeked))
+		if err != nil {
+			out.MCPTruncated = mcp
+			return out
+		}
+		defer gz.Close()
+		peeked, err = io.ReadAll(io.LimitReader(gz, maxDecompressedRequestBytes))
+		truncated = truncated || err != nil || len(peeked) == maxDecompressedRequestBytes
+	}
 	if mcp {
-		out.MCPTruncated = len(peeked) > maxBodyBytes || r.ContentLength > int64(maxBodyBytes)
-		peeked = peeked[:min(len(peeked), maxBodyBytes)]
+		out.MCPTruncated = truncated
 		inspectJSONRPC(peeked, &out, matchOverflow)
 	}
 	if t == "application/graphql" {

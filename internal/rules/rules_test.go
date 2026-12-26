@@ -262,3 +262,54 @@ func TestMCPGuardValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectionKeysAndByteLimits(t *testing.T) {
+	compile := func(fields string) (*Snapshot, error) {
+		files := defaults(t)
+		f := files["behaviors.json"]
+		f.Data = bytes.Replace(f.Data, []byte(`"challenge_records":`), []byte(fields+`"challenge_records":`), 1)
+		return Compile(files)
+	}
+	for _, fields := range []string{"", `"collection_keys":[],`, `"challenge_bytes":0,"block_bytes":0,`} {
+		pack, err := compile(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := pack.Behaviors().ExfilBudget
+		if !slices.Equal(e.CollectionKeys, []string{"data", "items", "results", "records", "users", "customers", "orders", "accounts"}) || e.ChallengeBytes != 0 || e.BlockBytes != 0 {
+			t.Fatal(e)
+		}
+	}
+	pack, err := compile(`"collection_keys":["rows","invoices"],"challenge_bytes":100,"block_bytes":200,`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := pack.Behaviors().ExfilBudget
+	e.CollectionKeys[0] = "other"
+	if pack.Behaviors().ExfilBudget.CollectionKeys[0] != "rows" || e.ChallengeBytes != 100 || e.BlockBytes != 200 {
+		t.Fatal(e)
+	}
+	for _, fields := range []string{
+		`"collection_keys":[""],`, `"collection_keys":["Rows"],`, `"collection_keys":[" row"],`,
+		`"collection_keys":["rows "],`, `"collection_keys":["ro\u0000ws"],`, `"collection_keys":["rows","rows"],`,
+		`"challenge_bytes":1,`, `"block_bytes":2,`, `"challenge_bytes":-1,"block_bytes":2,`,
+		`"challenge_bytes":3,"block_bytes":3,`, `"challenge_bytes":4,"block_bytes":3,`,
+	} {
+		if _, err := compile(fields); err == nil {
+			t.Error("accepted", fields)
+		}
+	}
+	keys := make([]string, 65)
+	for i := range keys {
+		keys[i] = strconv.Itoa(i)
+	}
+	for _, n := range []int{64, 65} {
+		data, err := json.Marshal(keys[:n])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := compile(`"collection_keys":` + string(data) + ","); (err == nil) != (n == 64) {
+			t.Fatal(n, err)
+		}
+	}
+}
