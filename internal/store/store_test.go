@@ -127,13 +127,14 @@ func TestFileSnapshot(t *testing.T) {
 	}
 	wg.Wait()
 	q := reservation()
-	if g, err := m.Reserve(ctx, q); err != nil || !g.Allowed {
+	g, err := m.Reserve(ctx, q)
+	if err != nil || !g.Allowed {
 		t.Fatal(g, err)
 	}
-	// Verify durable nonces and restrictions before Close has flushed ephemeral budgets.
+	// Every admitted lease must be recoverable before Close.
 	path := filepath.Join(dir, "state.json")
 	var disk snapshot
-	if err = readPrivate(path, &disk); err != nil || len(disk.Nonces) != 6 || len(disk.Restrictions) != 2 {
+	if err = readPrivate(path, &disk); err != nil || len(disk.Nonces) != 6 || len(disk.Restrictions) != 2 || disk.Budgets[q.key()].Pending[g.Lease.ID] != q.Cost {
 		t.Fatal("incomplete snapshot", err)
 	}
 	if err = m.Close(); err != nil {
@@ -159,8 +160,12 @@ func TestFileSnapshot(t *testing.T) {
 			t.Fatal("replay", err)
 		}
 	}
-	if used, err := m.Settle(ctx, q.Tenant, q.ScopeKey, q.RouteKey, q.Window, 5, 2); err != nil || used != 2 {
+	if used, err := (BudgetLedger{m}).Settle(ctx, g.Lease, 2); err != nil || used != 2 {
 		t.Fatal(used, err)
+	}
+	disk = snapshot{}
+	if err := readPrivate(path, &disk); err != nil || disk.Budgets[q.key()].Used != 2 || len(disk.Budgets[q.key()].Pending) != 0 {
+		t.Fatal("settlement not committed", err)
 	}
 	if err = m.Delete(ctx, block.Kind, block.Target); err != nil {
 		t.Fatal(err)
@@ -242,14 +247,17 @@ func TestMemoryCapacityExpiry(t *testing.T) {
 	q := reservation()
 	q.Cost = math.MaxInt64
 	q.Limit = math.MaxInt64
-	if g, err := m.Reserve(ctx, q); err != nil || !g.Allowed {
+	g, err := m.Reserve(ctx, q)
+	if err != nil || !g.Allowed {
 		t.Fatal(g, err)
 	}
 	q.Cost = 1
 	if g, err := m.Reserve(ctx, q); err != nil || g.Allowed {
 		t.Fatal("overflow", g, err)
 	}
-	if _, err := m.Settle(ctx, q.Tenant, q.ScopeKey, q.RouteKey, q.Window, 1, 2); !errors.Is(err, ErrSettlement) {
+	bad := g.Lease
+	bad.Reserved = 1
+	if _, err := (BudgetLedger{m}).Settle(ctx, bad, 2); !errors.Is(err, ErrSettlement) {
 		t.Fatal(err)
 	}
 	canceled, cancel := context.WithCancel(ctx)
@@ -277,7 +285,8 @@ func exerciseConcurrent(t *testing.T, first, second backend) {
 	clients := []backend{first, second}
 	exp := time.Now().Add(time.Minute)
 	q := reservation()
-	var consumed, grants atomic.Int32
+	var consumed atomic.Int32
+	grants := make(chan BudgetLease, 32)
 	var wg sync.WaitGroup
 	for i := range 32 {
 		wg.Add(1)
@@ -292,29 +301,34 @@ func exerciseConcurrent(t *testing.T, first, second backend) {
 			if g, err := c.Reserve(ctx, q); err != nil {
 				t.Error(err)
 			} else if g.Allowed {
-				grants.Add(1)
+				grants <- g.Lease
 			}
 		}()
 	}
 	wg.Wait()
-	if consumed.Load() != 1 || grants.Load() != 4 {
-		t.Fatal(consumed.Load(), grants.Load())
+	if consumed.Load() != 1 || len(grants) != 4 {
+		t.Fatal(consumed.Load(), len(grants))
 	}
 	if ok, err := second.Consume(ctx, "other", "nonce", exp); err != nil || !ok {
 		t.Fatal("tenant isolation", err)
 	}
-	for i := range 4 {
+	close(grants)
+	var leases []BudgetLease
+	for l := range grants {
+		leases = append(leases, l)
+	}
+	for i := range 32 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := clients[i%2].Settle(ctx, q.Tenant, q.ScopeKey, q.RouteKey, q.Window, q.Cost, 2); err != nil {
+			if _, err := (BudgetLedger{clients[i%2]}).Settle(ctx, leases[(i/2)%4], 2); err != nil {
 				t.Error(err)
 			}
 		}()
 	}
 	wg.Wait()
-	if _, err := first.Settle(ctx, q.Tenant, q.ScopeKey, q.RouteKey, q.Window, 5, 2); !errors.Is(err, ErrSettlement) {
-		t.Fatal(err)
+	if used, err := (BudgetLedger{first}).Settle(ctx, leases[0], 77); err != nil || used != 8 {
+		t.Fatal("duplicate changed usage", used, err)
 	}
 	q.Limit = 12
 	if g, err := first.Reserve(ctx, q); err != nil || g.Allowed || g.Used != 8 || g.Inflight != 0 {
@@ -324,6 +338,15 @@ func exerciseConcurrent(t *testing.T, first, second backend) {
 	if g, err := second.Reserve(ctx, q); err != nil || !g.Allowed || g.Used != 12 || g.Inflight != 1 {
 		t.Fatal(g, err)
 	}
+}
+
+func TestConcurrentFile(t *testing.T) {
+	m, err := OpenFile(t.TempDir(), 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	exerciseConcurrent(t, m, m)
 }
 
 func TestConcurrentMemory(t *testing.T) {
@@ -473,33 +496,62 @@ func (m *mockRedis) handle(a []string) string {
 		}
 		return reply
 	case "EVAL":
-		if len(a) != 9 || a[1] != budgetScript || a[2] != "1" {
+		if len(a) != 12 || a[1] != budgetScript || a[2] != "2" || a[4] != a[3]+":previous" {
 			return "-ERR script\r\n"
 		}
-		b := m.budgets[a[3]]
-		if time.Now().After(b.ExpiresAt) {
-			b = budget{}
-		}
-		delta, _ := strconv.ParseInt(a[5], 10, 64)
-		threshold, _ := strconv.ParseInt(a[6], 10, 64)
-		limit, _ := strconv.Atoi(a[7])
-		ttl, _ := strconv.Atoi(a[8])
-		allowed := 0
-		if a[4] == "reserve" && b.Used <= threshold && (limit == 0 || b.Inflight < limit) {
-			if b.ExpiresAt.IsZero() {
-				b.ExpiresAt = time.Now().Add(time.Duration(ttl) * time.Millisecond)
+		now := time.Now()
+		for key, b := range m.budgets {
+			if !now.Before(b.ExpiresAt.Add(b.Window)) {
+				delete(m.budgets, key)
 			}
-			b.Inflight++
-			allowed = 1
-		} else if a[4] == "settle" && b.Inflight > 0 && b.Used >= threshold {
-			b.Inflight--
-			allowed = 1
 		}
-		if allowed == 1 {
-			b.Used += delta
-			m.budgets[a[3]] = b
+		key, prev, op := a[3], a[4], a[5]
+		delta, _ := strconv.ParseInt(a[6], 10, 64)
+		threshold, _ := strconv.ParseInt(a[7], 10, 64)
+		limit, _ := strconv.Atoi(a[8])
+		ttl, _ := strconv.Atoi(a[9])
+		id, window := a[10], a[11]
+		b := m.budgets[key]
+		allowed := 1
+		switch op {
+		case "reserve":
+			if b.WindowID != "" && !now.Before(b.ExpiresAt) {
+				m.budgets[prev] = b
+				delete(m.budgets, key)
+				b = budget{}
+			}
+			if b.Used > threshold || limit != 0 && b.Inflight >= limit {
+				allowed = 0
+			} else {
+				if b.WindowID == "" {
+					b.WindowID, b.Window = window, time.Duration(ttl)*time.Millisecond
+					b.ExpiresAt, b.Pending = now.Add(b.Window), make(map[string]int64)
+				}
+				b.Pending[id] = delta
+				b.Used += delta
+				b.Inflight++
+				m.budgets[key] = b
+			}
+		case "settle":
+			if b.WindowID != window {
+				key, b = prev, m.budgets[prev]
+			}
+			if b.WindowID != window {
+				b = budget{}
+			} else if reserved, ok := b.Pending[id]; ok {
+				if reserved != threshold {
+					allowed = 0
+				} else {
+					delete(b.Pending, id)
+					b.Used += delta
+					b.Inflight--
+					m.budgets[key] = b
+				}
+			}
+		default:
+			return "-ERR operation\r\n"
 		}
-		return fmt.Sprintf("*3\r\n:%d\r\n", allowed) + bulk(strconv.FormatInt(b.Used, 10)) + bulk(strconv.Itoa(b.Inflight))
+		return fmt.Sprintf("*4\r\n:%d\r\n", allowed) + bulk(strconv.FormatInt(b.Used, 10)) + bulk(strconv.Itoa(b.Inflight)) + bulk(b.WindowID)
 	}
 	return "-ERR command\r\n"
 }
@@ -680,7 +732,8 @@ func TestStoreExpiry(t *testing.T) {
 			defer db.Close()
 			q := reservation()
 			q.Window = 80 * time.Millisecond
-			if g, err := db.Reserve(ctx, q); err != nil || !g.Allowed {
+			g, err := db.Reserve(ctx, q)
+			if err != nil || !g.Allowed {
 				t.Fatal(g, err)
 			}
 			item := sample("block")
@@ -691,11 +744,11 @@ func TestStoreExpiry(t *testing.T) {
 			if ok, err := db.Consume(ctx, "tenant", "nonce", item.ExpiresAt); err != nil || !ok {
 				t.Fatal(err)
 			}
-			time.Sleep(q.Window + 5*time.Millisecond)
+			time.Sleep(2*q.Window + 5*time.Millisecond)
 			if rows, err := db.List(ctx); err != nil || len(rows) != 0 {
 				t.Fatal("expired block returned", err)
 			}
-			if _, err := db.Settle(ctx, q.Tenant, q.ScopeKey, q.RouteKey, q.Window, q.Cost, 2); !errors.Is(err, ErrSettlement) {
+			if used, err := (BudgetLedger{db}).Settle(ctx, g.Lease, 2); err != nil || used != 0 {
 				t.Fatal("settled expired reservation", err)
 			}
 			if g, err := db.Reserve(ctx, q); err != nil || g.Inflight != 1 || g.Used != q.Cost {
@@ -768,5 +821,105 @@ func TestRedisAuthForms(t *testing.T) {
 				t.Fatal("empty password accepted")
 			}
 		}
+	}
+}
+
+// Move the first-grant deadline under the backend lock instead of racing a
+// wall-clock sleep against file syncs and RESP round trips under -race.
+func TestBudgetWindowIsolation(t *testing.T) {
+	for _, name := range []string{"memory", "file", "redis"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			q := reservation()
+			var db BudgetStore
+			var local *Memory
+			var server *mockRedis
+			dir := t.TempDir()
+			open := func() *Memory {
+				m, err := OpenFile(dir, 8)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return m
+			}
+			switch name {
+			case "redis":
+				server = startRedis(t)
+				db = server.client(t)
+			case "file":
+				local = open()
+				db = local
+			case "memory":
+				local = NewMemory(8)
+				db = local
+			}
+			defer func() {
+				if err := db.Close(); err != nil {
+					t.Error(err)
+				}
+			}()
+			reopen := func() {
+				if name == "file" {
+					if err := db.Close(); err != nil {
+						t.Fatal(err)
+					}
+					local = open()
+					db = local
+				}
+			}
+			moveEnd := func(offset time.Duration) {
+				end := time.Now().Add(offset)
+				if local != nil {
+					local.mu.Lock()
+					defer local.mu.Unlock()
+					b := local.budgets[q.key()]
+					b.ExpiresAt = end
+					local.budgets[q.key()] = b
+					local.trackExpiry(end)
+				} else {
+					server.mu.Lock()
+					defer server.mu.Unlock()
+					k := "tg:budget:" + q.key()
+					b := server.budgets[k]
+					b.ExpiresAt = end
+					server.budgets[k] = b
+				}
+			}
+			reserve := func(used int64, inflight int) BudgetLease {
+				t.Helper()
+				g, err := db.Reserve(ctx, q)
+				if err != nil || !g.Allowed || g.Used != used || g.Inflight != inflight ||
+					!g.Lease.valid() || g.Lease.Key != q.key() || g.Lease.Reserved != q.Cost || g.Lease.Window != q.Window {
+					t.Fatal("wrong reservation", g, err)
+				}
+				return g.Lease
+			}
+			settle := func(l BudgetLease, actual, want int64) {
+				t.Helper()
+				if used, err := (BudgetLedger{db}).Settle(ctx, l, actual); err != nil || used != want {
+					t.Fatal("settled usage", used, "want", want, err)
+				}
+			}
+			first := reserve(5, 1)
+			moveEnd(time.Second)
+			late := reserve(10, 2)
+			if first.ID == late.ID || first.WindowID != late.WindowID {
+				t.Fatal("expected distinct leases in the same window")
+			}
+			moveEnd(-time.Second)
+			next := reserve(5, 1)
+			if next.WindowID == late.WindowID {
+				t.Fatal("window did not rotate")
+			}
+			reopen()
+			settle(late, 9, 14)
+			reopen()
+			settle(late, 0, 14)
+			settle(first, 1, 10)
+			reserve(10, 2)
+			settle(next, 2, 7)
+			settle(next, 99, 7)
+			reserve(12, 2)
+		})
 	}
 }

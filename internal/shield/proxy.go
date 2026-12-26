@@ -49,8 +49,8 @@ func New(upstream string, cfg Config, c *live.Coordinator) (*Proxy, error) {
 		},
 		ModifyResponse: e.observe,
 		ErrorHandler: func(w http.ResponseWriter, req *http.Request, _ error) {
-			if f, ok := req.Context().Value(responseKey{}).(live.ResponseFacts); ok && f.ReservedCost > 0 {
-				c.Observe(f)
+			if ticket, ok := req.Context().Value(responseKey{}).(responseTicket); ok && ticket.facts.ReservedCost > 0 {
+				c.ObserveWithRules(ticket.facts, ticket.pack)
 			}
 			http.Error(w, "bad gateway", 502)
 		},
@@ -84,11 +84,12 @@ func stripPrivate(h http.Header) {
 }
 
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	f, allowed := p.edge.Authorize(w, r, 429, false)
+	pack := p.edge.active.Load()
+	f, allowed := p.edge.authorize(w, r, 429, false, pack)
 	if !allowed {
 		return
 	}
-	ctx := context.WithValue(r.Context(), responseKey{}, f.Response())
+	ctx := context.WithValue(r.Context(), responseKey{}, responseTicket{f.Response(), pack.snapshot})
 	p.proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 

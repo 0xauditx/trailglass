@@ -139,61 +139,101 @@ func (r *Redis) List(ctx context.Context) ([]Restriction, error) {
 
 // Keep byte counts as decimal strings: Redis Lua numbers lose integer
 // precision above 2^53. HINCRBY performs checked signed 64-bit arithmetic.
-// A window starts on first grant and settlement never extends its TTL.
+// The first grant starts a window. The second half of its TTL is reserved
+// for late settlements. RENAME preserves that deadline across rollover.
 const budgetScript = `
-local key = KEYS[1]
-local used = redis.call('HGET', key, 'used') or '0'
-local inflight = redis.call('HGET', key, 'inflight') or '0'
+local key, prev = KEYS[1], KEYS[2]
+local op, delta, threshold, limit, duration, id, window = unpack(ARGV)
+local field = 'pending:' .. id
 local function greater(a,b)
   return #a > #b or (#a == #b and a > b)
 end
-if ARGV[1] == 'reserve' then
-  if string.sub(ARGV[3],1,1) == '-' or greater(used,ARGV[3]) or
-     (ARGV[4] ~= '0' and not greater(ARGV[4],inflight)) then
-    return {0,used,inflight}
+local current = redis.call('HGET',key,'window')
+if op == 'reserve' then
+  local ttl = redis.call('PTTL',key)
+  if current and ttl <= tonumber(duration) then
+    redis.call('RENAME',key,prev)
+    current = false
+    ttl = -2
   end
-  local fresh = redis.call('EXISTS',key) == 0
-  redis.call('HINCRBY',key,'used',ARGV[2])
+  local used = redis.call('HGET',key,'used') or '0'
+  local inflight = redis.call('HGET',key,'inflight') or '0'
+  if string.sub(threshold,1,1) == '-' or greater(used,threshold) or
+     (limit ~= '0' and not greater(limit,inflight)) then
+    return {0,used,inflight,''}
+  end
+  if not greater('65536',inflight) then return {-1,used,inflight,''} end
+  redis.call('HINCRBY',key,'used',delta)
   redis.call('HINCRBY',key,'inflight',1)
-  if fresh then redis.call('PEXPIRE',key,ARGV[5]) end
+  redis.call('HSET',key,field,delta)
+  if not current then
+    current = window
+    redis.call('HSET',key,'window',current)
+    if ttl < 0 then ttl = tonumber(duration) end
+    redis.call('PEXPIRE',key,ttl + tonumber(duration))
+  end
 else
-  if inflight == '0' or greater(ARGV[3],used) then return {0,used,inflight} end
-  redis.call('HINCRBY',key,'used',ARGV[2])
-  redis.call('HINCRBY',key,'inflight',-1)
+  if current ~= window then
+    key = prev
+    current = redis.call('HGET',key,'window')
+    if current ~= window then return {1,'0','0',''} end
+  end
+  local pending = redis.call('HGET',key,field)
+  if pending then
+    if pending ~= threshold then return {0,'0','0',''} end
+    redis.call('HINCRBY',key,'used',delta)
+    redis.call('HINCRBY',key,'inflight',-1)
+    redis.call('HDEL',key,field)
+  end
 end
-return {1,redis.call('HGET',key,'used'),redis.call('HGET',key,'inflight')}
+return {1,redis.call('HGET',key,'used'),redis.call('HGET',key,'inflight'),current}
 `
 
-func (r *Redis) budget(ctx context.Context, q BudgetReservation, op string, delta, threshold int64) (BudgetGrant, error) {
-	v, err := r.command(ctx, "EVAL", budgetScript, "1", "tg:budget:"+q.key(), op, strconv.FormatInt(delta, 10), strconv.FormatInt(threshold, 10), strconv.Itoa(q.MaxInflight), milliseconds(q.Window))
+func (r *Redis) budget(ctx context.Context, lease BudgetLease, op string, delta, threshold int64, limit int) (BudgetGrant, error) {
+	key := "tg:budget:" + lease.Key
+	v, err := r.command(ctx, "EVAL", budgetScript, "2", key, key+":previous", op, strconv.FormatInt(delta, 10), strconv.FormatInt(threshold, 10), strconv.Itoa(limit), milliseconds(lease.Window), lease.ID, lease.WindowID)
 	if err != nil {
 		return BudgetGrant{Degraded: true}, err
 	}
 	a, ok := v.([]any)
-	if !ok || len(a) != 3 || (a[0] != int64(0) && a[0] != int64(1)) {
+	if !ok || len(a) != 4 {
 		return BudgetGrant{Degraded: true}, errReply
+	}
+	if a[0] == int64(-1) {
+		return BudgetGrant{Degraded: true}, ErrCapacity
 	}
 	used, _ := a[1].(string)
 	count, _ := a[2].(string)
+	window, ok := a[3].(string)
 	u, err := strconv.ParseInt(used, 10, 64)
 	n, e := strconv.Atoi(count)
-	if err != nil || e != nil || u < 0 || n < 0 {
+	if !ok || err != nil || e != nil || u < 0 || n < 0 || (a[0] != int64(0) && a[0] != int64(1)) {
 		return BudgetGrant{Degraded: true}, errReply
 	}
-	return BudgetGrant{Allowed: a[0] == int64(1), Used: u, Inflight: n}, nil
+	g := BudgetGrant{Allowed: a[0] == int64(1), Used: u, Inflight: n}
+	if op == "reserve" && g.Allowed {
+		if window == "" || n == 0 {
+			return BudgetGrant{Degraded: true}, errReply
+		}
+		lease.WindowID = window
+		g.Lease = lease
+	}
+	return g, nil
 }
+
 func (r *Redis) Reserve(ctx context.Context, q BudgetReservation) (BudgetGrant, error) {
 	if !q.valid() {
 		return BudgetGrant{}, ErrInvalid
 	}
-	return r.budget(ctx, q, "reserve", q.Cost, q.Limit-q.Cost)
+	return r.budget(ctx, q.lease(), "reserve", q.Cost, q.Limit-q.Cost, q.MaxInflight)
 }
-func (r *Redis) Settle(ctx context.Context, tenant, scopeKey, routeKey string, window time.Duration, reserved, actual int64) (int64, error) {
-	q := BudgetReservation{Tenant: tenant, ScopeKey: scopeKey, RouteKey: routeKey, Window: window, Cost: reserved}
-	if !q.valid() || actual < 0 {
+
+func (r *Redis) Settle(ctx context.Context, key, windowID, id string, window time.Duration, reserved, actual int64) (int64, error) {
+	lease := BudgetLease{ID: id, Key: key, WindowID: windowID, Window: window, Reserved: reserved}
+	if !lease.valid() || actual < 0 {
 		return 0, ErrInvalid
 	}
-	g, err := r.budget(ctx, q, "settle", actual-reserved, reserved)
+	g, err := r.budget(ctx, lease, "settle", actual-lease.Reserved, lease.Reserved, 0)
 	if err == nil && !g.Allowed {
 		return 0, ErrSettlement
 	}

@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -38,19 +39,50 @@ type BudgetReservation struct {
 	Cost                       int64
 	MaxInflight                int
 }
+
+// BudgetLease identifies one admission. Key is a digest, never a raw identity.
+// A window accepts new work for Window, then only settlements for one more
+// Window. Neither a new reservation nor a settlement refreshes the deadline.
+type BudgetLease struct {
+	ID, Key, WindowID string
+	Window            time.Duration
+	Reserved          int64
+}
+
+func (q BudgetReservation) lease() BudgetLease {
+	return BudgetLease{ID: rand.Text(), WindowID: rand.Text(), Key: q.key(), Window: q.Window, Reserved: q.Cost}
+}
+
+func (l BudgetLease) valid() bool {
+	return len(l.Key) == 64 && l.ID != "" && l.WindowID != "" && l.Window > 0 && l.Reserved >= 0
+}
+
 type BudgetGrant struct {
+	Lease    BudgetLease
 	Allowed  bool
 	Used     int64
 	Inflight int
 	Degraded bool
 }
 
-// Settle once per successful Reserve, within the same fixed window. The
-// caller must finish before rollover since settlements carry no window ID.
+// BudgetStore issues a lease only on admission. Replaying a consumed or
+// expired lease never decrements another reservation's in-flight count.
 type BudgetStore interface {
 	Reserve(ctx context.Context, req BudgetReservation) (BudgetGrant, error)
-	Settle(ctx context.Context, tenant, scopeKey, routeKey string, window time.Duration, reserved, actual int64) (int64, error)
+	// The evaluation decorator forwards these lease fields positionally.
+	Settle(ctx context.Context, key, windowID, id string, window time.Duration, reserved, actual int64) (int64, error)
 	Close() error
+}
+
+// BudgetLedger keeps the lease intact at call sites, including when a
+// BudgetStore is wrapped by the evaluation harness.
+type BudgetLedger struct{ BudgetStore }
+
+func (b BudgetLedger) Settle(ctx context.Context, lease BudgetLease, actual int64) (int64, error) {
+	if !lease.valid() || actual < 0 {
+		return 0, ErrInvalid
+	}
+	return b.BudgetStore.Settle(ctx, lease.Key, lease.WindowID, lease.ID, lease.Window, lease.Reserved, actual)
 }
 
 var (

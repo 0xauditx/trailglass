@@ -6,6 +6,7 @@ import (
 	"hash/maphash"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,12 +18,15 @@ import (
 	"github.com/0xauditx/trailglass/internal/evidence"
 	"github.com/0xauditx/trailglass/internal/rules"
 	"github.com/0xauditx/trailglass/internal/state"
+	"github.com/0xauditx/trailglass/internal/store"
 )
 
 type job struct {
 	profile  chan map[string]profileCounts
 	req      *RequestFacts
 	resp     *ResponseFacts
+	pack     *rules.Snapshot
+	used     int64
 	reply    chan Decision
 	snapshot chan engine.Snapshot
 	ctx      context.Context
@@ -55,10 +59,12 @@ func (a *decisionAudit) Add(d Decision) {
 }
 
 type Coordinator struct {
-	responses, recordsInspected atomic.Uint64
-	skipped                     [len(skipReasons)]atomic.Uint64
-	duration                    [len(durationBounds) + 1]atomic.Uint64
-	durationNS                  atomic.Uint64
+	responses, recordsInspected, sensitiveHits atomic.Uint64
+	settlementErrors                           atomic.Uint64
+	ledger                                     store.BudgetLedger
+	skipped                                    [len(skipReasons)]atomic.Uint64
+	duration                                   [len(durationBounds) + 1]atomic.Uint64
+	durationNS                                 atomic.Uint64
 
 	rules                    atomic.Pointer[rules.Snapshot]
 	actions                  chan responseAction
@@ -122,6 +128,10 @@ func New(o Options) (*Coordinator, error) {
 	}
 	c := &Coordinator{opt: o, audit: decisionAudit{Audit: enforce.NewAudit(o.Engine.MaxAuditRecords)}, seed: maphash.MakeSeed(), stop: make(chan struct{})}
 	c.audit.hits = make([]atomic.Uint64, len(detectorIDs))
+	if o.Budgets != nil {
+		c.ledger = store.BudgetLedger{BudgetStore: o.Budgets}
+		c.opt.Budgets = budgetAdmission{o.Budgets}
+	}
 	if o.AuditLog != nil {
 		c.audit.log = o.AuditLog.Log
 	}
@@ -218,7 +228,7 @@ func (w *worker) run() {
 			// Finish already admitted observations before the store is closed.
 			for range len(w.jobs) {
 				if j := <-w.jobs; j.resp != nil {
-					w.observe(*j.resp, time.Now().UTC())
+					w.observe(*j.resp, j.pack, j.used, time.Now().UTC())
 				}
 			}
 			return
@@ -237,7 +247,7 @@ func (w *worker) run() {
 			case j.snapshot != nil:
 				j.snapshot <- w.engine.Snapshot()
 			case j.resp != nil:
-				w.observe(*j.resp, now)
+				w.observe(*j.resp, j.pack, j.used, now)
 			case j.ctx.Err() == nil:
 				j.reply <- w.decide(*j.req, now)
 			}
@@ -245,10 +255,63 @@ func (w *worker) run() {
 	}
 }
 
+// The admission policy returns a decision by value. Capture the grant on
+// that call's context so parallel requests never share a pending-lease map.
+type admissionKey struct{}
+type budgetAdmission struct{ store.BudgetStore }
+
+func (b budgetAdmission) Reserve(ctx context.Context, q store.BudgetReservation) (store.BudgetGrant, error) {
+	g, err := b.BudgetStore.Reserve(ctx, q)
+	if err == nil && g.Allowed {
+		*ctx.Value(admissionKey{}).(*store.BudgetLease) = g.Lease
+	}
+	return g, err
+}
+
+// The policy's immediate challenge rollback lacks a lease. Defer that
+// rollback to Decide, which owns the grant and runs before returning.
+func (budgetAdmission) Settle(_ context.Context, _, _, _ string, _ time.Duration, _, actual int64) (int64, error) {
+	if actual != 0 {
+		return 0, store.ErrSettlement
+	}
+	return 0, nil
+}
+
+func (c *Coordinator) settleBudget(r ResponseFacts) int64 {
+	if c.ledger.BudgetStore == nil || r.ReservedCost <= 0 {
+		return 0
+	}
+	key, token, _ := strings.Cut(r.BudgetRouteKey, ".")
+	windowID, id, _ := strings.Cut(token, ".")
+	lease := store.BudgetLease{Key: key, WindowID: windowID, ID: id, Window: r.BudgetWindow, Reserved: r.ReservedCost}
+	return c.settleLease(lease, int64(max(0, r.RecordCount)))
+}
+
+func (c *Coordinator) settleLease(lease store.BudgetLease, actual int64) int64 {
+	// Client cancellation must not cancel the accounting for delivered data.
+	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Millisecond)
+	defer cancel()
+	used, err := c.ledger.Settle(ctx, lease, actual)
+	if err != nil {
+		c.storeErrors.Add(1)
+		c.settlementErrors.Add(1)
+		return 0
+	}
+	return used
+}
+
 func (c *Coordinator) Observe(r ResponseFacts) {
+	c.ObserveWithRules(r, c.Rules())
+}
+
+// ObserveWithRules completes admission accounting before the non-blocking
+// handoff. A full shard can discard profiling, never the settlement.
+func (c *Coordinator) ObserveWithRules(r ResponseFacts, pack *rules.Snapshot) {
+	used := c.settleBudget(r)
 	// Inspection has completed even if the observation queue is saturated.
 	if r.Status != 0 {
 		c.responses.Add(1)
+		c.sensitiveHits.Add(uint64(max(0, r.SensitiveKeyHits)))
 	}
 	if r.SkippedReason != "" {
 		i := slices.Index(skipReasons[:], r.SkippedReason)
@@ -266,7 +329,7 @@ func (c *Coordinator) Observe(r ResponseFacts) {
 	select {
 	case <-c.stop:
 		c.dropped.Add(1)
-	case c.shard(r.Tenant) <- job{resp: &r}:
+	case c.shard(r.Tenant) <- job{resp: &r, pack: pack, used: used}:
 	default:
 		c.dropped.Add(1)
 	}
@@ -391,6 +454,14 @@ func (c *Coordinator) fallback(r RequestFacts) Decision {
 	return d
 }
 
+// PinRules reports whether inline MCP overflow matching used another
+// snapshot while the request body was being read.
+func (r *RequestFacts) PinRules(pack *rules.Snapshot) (rematchOverflow bool) {
+	previous := r.pack
+	r.pack = pack
+	return previous != nil && previous != pack
+}
+
 // MatchMCPOverflow pins the rule version on the first name that cannot be
 // queued. A concurrent reload must not split a batch across two policies.
 func (c *Coordinator) MatchMCPOverflow(r *RequestFacts, name string) (bool, bool) {
@@ -408,8 +479,13 @@ func (c *Coordinator) Decide(ctx context.Context, r RequestFacts) Decision {
 		r.pack = c.Rules()
 	}
 	d := c.dispatch(ctx, r)
+	var lease store.BudgetLease
 	if c.opt.Budgets != nil && d.Action == enforce.ActionAllow && !d.Degraded && r.WorkloadClass != "authorized_batch" && !c.exempt(r) {
-		c.reserve(ctx, r, &d)
+		c.reserve(context.WithValue(ctx, admissionKey{}, &lease), r, &d)
+		if lease.ID != "" && d.ReservedCost == 0 {
+			// A shared-usage warning challenged this request after admission.
+			c.settleLease(lease, 0)
+		}
 	}
 	switch d.Action {
 	case enforce.ActionBlock:
@@ -429,6 +505,11 @@ func (c *Coordinator) Decide(ctx context.Context, r RequestFacts) Decision {
 	}
 	c.audit.Add(d)
 	c.notify(d, r.NetworkRef)
+	if d.ReservedCost > 0 {
+		// Both ingress adapters copy this private transport field. Keep the
+		// settlement token out of audit history and notification callbacks.
+		d.BudgetRouteKey = lease.Key + "." + lease.WindowID + "." + lease.ID
+	}
 	elapsed := time.Since(start)
 	i, _ := slices.BinarySearch(durationBounds[:], elapsed)
 	c.duration[i].Add(1)
@@ -498,7 +579,9 @@ func (c *Coordinator) Snapshot() LiveSnapshot {
 	for i, reason := range skipReasons {
 		s.D10ResponsesSkipped[reason] = c.skipped[i].Load()
 	}
+	s.Counters["d10_settlement_errors"] = c.settlementErrors.Load()
 	s.Counters["d10_responses"] = c.responses.Load()
+	s.Counters["d10_sensitive_key_hits"] = c.sensitiveHits.Load()
 	s.Counters["d10_records_inspected"] = c.recordsInspected.Load()
 	s.Counters["d10_exfil_blocks"] = c.audit.exfilBlocks.Load()
 	if c.opt.AuditLog != nil {

@@ -189,14 +189,13 @@ func (w *worker) track(tenant, scopeKey, template, id, denial string, now time.T
 	return s
 }
 
-func (w *worker) observe(r ResponseFacts, now time.Time) {
+func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, used int64, now time.Time) {
 	client := RequestFacts{JA4: r.ja4, Tenant: r.Tenant, SessionRef: r.SessionRef, CredentialRef: r.CredentialRef, NetworkRef: r.NetworkRef, fingerprint: r.FingerprintRef}
 	if r.TrustedViolation && event.ValidRef(r.PolicyViolationRef) {
 		v := baseEvent(r.Tenant, client.engineRef(), r.RequestID, event.Violation, now)
 		v.PolicyRef = r.PolicyViolationRef
 		w.process(v, client)
 	}
-	used := w.c.settle(r, client.ScopeKey())
 	if r.Status == 0 {
 		return
 	}
@@ -215,7 +214,7 @@ func (w *worker) observe(r ResponseFacts, now time.Time) {
 	if w.c.exempt(client) {
 		return
 	}
-	cfg := w.c.Rules().Behaviors()
+	cfg := pack.Behaviors()
 	w.profile.observe(r, client.ScopeKey(), now, time.Duration(cfg.ExfilBudget.Window), w.c.seed)
 	if w.pathSweep(client, r.PathHash, r.Status, now, cfg.PathSweep) == enforce.PathSweepBlock {
 		w.responseBlock(client, enforce.PathSweepBlock)

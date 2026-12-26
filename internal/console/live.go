@@ -343,6 +343,7 @@ func writeMetrics(w http.ResponseWriter, v live.LiveSnapshot, remediationDrops u
 		{"d10_responses", v.Counters["d10_responses"]},
 		{"d10_records_inspected", v.Counters["d10_records_inspected"]},
 		{"d10_exfil_blocks", v.Counters["d10_exfil_blocks"]},
+		{"d10_settlement_errors", v.Counters["d10_settlement_errors"]},
 		{"marker_correlation_revocations", v.Counters["marker_correlation_revocations"]},
 	} {
 		fmt.Fprintf(w, "# TYPE trailglass_live_%s_total counter\ntrailglass_live_%s_total %d\n", m.name, m.name, m.n)
