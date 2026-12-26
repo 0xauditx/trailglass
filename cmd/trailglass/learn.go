@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing/fstest"
 	"text/tabwriter"
 	"time"
@@ -218,7 +219,7 @@ func learnCommand(args []string) error {
 	if _, err = rules.Compile(packs); err != nil {
 		return fmt.Errorf("%w: generated rules failed validation", invalid)
 	}
-	if err = publishBehaviors(*dest, data); err != nil {
+	if err = publishBehaviors(*dest, data, *dir == ""); err != nil {
 		return err
 	}
 	_, err = summary.WriteTo(os.Stderr)
@@ -227,17 +228,23 @@ func learnCommand(args []string) error {
 
 // Publish only complete, precompiled bytes. A simultaneous SIGHUP sees the
 // old or new file, and the temporary name is ignored by the rules loader.
-func publishBehaviors(dest string, data []byte) (err error) {
+func publishBehaviors(dest string, data []byte, embeddedDefaults bool) (err error) {
 	if dest == "" || dest == "-" {
 		_, err = os.Stdout.Write(data)
 		return err
 	}
-	if info, err := os.Lstat(dest); err == nil {
+	info, err := os.Lstat(dest)
+	if err == nil {
 		if !info.Mode().IsRegular() {
 			return invalid
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if embeddedDefaults && (err == nil || strings.HasSuffix(dest, "behaviors.json")) {
+		if _, err := fmt.Fprintln(os.Stderr, "trailglass: warning: --rules-dir not set; generating from embedded defaults (pass --rules-dir DIR to preserve custom exemptions, MCP rules and thresholds)"); err != nil {
+			return err
+		}
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(dest), ".trailglass-learn-*")
 	if err != nil {

@@ -49,6 +49,39 @@ func main() {
 	os.Exit(code)
 }
 
+const usage = `trailglass — Response-aware HTTP API & MCP exfiltration budget controller
+
+Usage: trailglass <command> [flags]
+
+Inline Protection & Operations
+  shield              Proxy HTTP traffic and inspect upstream responses
+  authorize           Serve gateway authorization and response observations
+  init                Create a runtime configuration, keys and rule packs
+  doctor              Check the configuration and probe the upstream
+  rules list|test     List active rules or test them against a request
+  learn               Calibrate route budgets from a live or saved profile
+  remediate           Process decisions through remediation adapters
+
+Verification & Diagnostics
+  demo                Run a replay demo or try live protection with --live
+  eval                Evaluate detection scenarios and verify expectations
+  bench               Benchmark the engine with synthetic traffic
+  version             Print version and build information as JSON
+
+Offline Log Replay
+  ingest              Analyze events in input order
+  replay              Replay events in time order and simulate containment
+  serve               Start the loopback replay console
+  marker mint|verify  Issue or verify a signed marker
+
+Quick start
+  trailglass demo --live
+  trailglass init --out ./trial --upstream http://127.0.0.1:9000
+  trailglass doctor --runtime-config ./trial/runtime.json
+
+Run "trailglass <command> --help" for command flags.
+`
+
 func run(args []string) error {
 	if len(args) > 0 {
 		switch args[0] {
@@ -85,10 +118,11 @@ func run(args []string) error {
 			}
 		}
 	}
-	fmt.Fprintln(os.Stderr, "usage: trailglass version | demo | replay | bench | eval [--output FILE] [--json] | ingest | serve | marker mint | marker verify | init | doctor | rules list | rules test | learn | shield | authorize | remediate")
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Fprint(os.Stdout, usage)
 		return flag.ErrHelp
 	}
+	fmt.Fprint(os.Stderr, usage)
 	return invalid
 }
 
