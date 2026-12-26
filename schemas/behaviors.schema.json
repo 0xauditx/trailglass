@@ -1,0 +1,172 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/0xauditx/trailglass/schemas/behaviors.schema.json",
+  "title": "Trailglass behavior rule pack",
+  "description": "One UTF-8 behaviors.json file up to 1 MiB. The rule compiler also checks durations, strict challenge < block ordering, byte lengths, normalized paths, unique IDs and prefixes, and reserved reference prefixes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "d08_path_sweep", "d09_multi_toolchain", "d10_exfil_budget"],
+  "properties": {
+    "version": { "type": "string", "const": "2.0" },
+    "description": { "type": "string" },
+    "d08_path_sweep": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Block paths must fit within max_tracked_paths_per_scope.",
+      "required": ["window", "challenge_paths", "challenge_errors", "block_paths", "block_errors", "discount_429", "max_tracked_paths_per_scope"],
+      "properties": {
+        "window": { "$ref": "#/$defs/window" },
+        "challenge_paths": { "type": "integer", "minimum": 1, "maximum": 4095 },
+        "challenge_errors": { "$ref": "#/$defs/challengeCount" },
+        "block_paths": { "type": "integer", "minimum": 2, "maximum": 4096 },
+        "block_errors": { "$ref": "#/$defs/blockCount" },
+        "discount_429": { "type": "boolean", "const": true },
+        "max_tracked_paths_per_scope": { "type": "integer", "minimum": 2, "maximum": 4096 }
+      }
+    },
+    "d09_multi_toolchain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["window", "min_distinct_families", "require_non_browser_family", "action"],
+      "properties": {
+        "window": { "$ref": "#/$defs/window" },
+        "min_distinct_families": { "type": "integer", "minimum": 2, "maximum": 64 },
+        "require_non_browser_family": { "type": "boolean", "const": true },
+        "scanner_plus_browser_challenge": { "type": "boolean" },
+        "action": { "type": "string", "const": "challenge" }
+      }
+    },
+    "d10_exfil_budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "$ref": "#/$defs/bytePair",
+      "required": ["window", "challenge_records", "block_records", "challenge_pages", "block_pages", "max_inflight_per_scope", "graphql_max_aliases", "sensitive_keys"],
+      "properties": {
+        "window": { "$ref": "#/$defs/window" },
+        "challenge_records": { "$ref": "#/$defs/challengeRecords" },
+        "block_records": { "$ref": "#/$defs/blockRecords" },
+        "challenge_pages": { "$ref": "#/$defs/challengeCount" },
+        "block_pages": { "$ref": "#/$defs/blockCount" },
+        "challenge_bytes": { "$ref": "#/$defs/bytes" },
+        "block_bytes": { "$ref": "#/$defs/bytes" },
+        "max_inflight_per_scope": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "graphql_block_introspection": { "type": "boolean" },
+        "graphql_max_aliases": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "collection_keys": {
+          "type": "array", "maxItems": 64, "uniqueItems": true,
+          "description": "Omitted or empty selects the default names.",
+          "default": ["data", "items", "results", "records", "users", "customers", "orders", "accounts"],
+          "items": { "$ref": "#/$defs/lowercase" }
+        },
+        "sensitive_keys": {
+          "type": "array", "minItems": 1, "maxItems": 256, "uniqueItems": true,
+          "description": "Case-insensitively unique names up to 128 UTF-8 bytes each.",
+          "items": { "type": "string", "pattern": "\\S", "maxLength": 128 }
+        },
+        "route_overrides": {
+          "type": "array", "maxItems": 1024, "uniqueItems": true,
+          "items": { "$ref": "#/$defs/routeOverride" }
+        }
+      }
+    },
+    "d11_mcp_guard": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Omit this section to use the built-in MCP guard. Sensitive substrings and blocked exact names share a combined limit of 128 patterns.",
+      "required": ["window", "max_batch_size", "challenge_tool_calls", "block_tool_calls", "challenge_enum_calls", "sensitive_tools", "sensitive_tool_block_calls", "blocked_tools"],
+      "properties": {
+        "window": { "$ref": "#/$defs/window" },
+        "max_batch_size": { "type": "integer", "minimum": 1, "maximum": 1000000 },
+        "challenge_tool_calls": { "$ref": "#/$defs/challengeCount" },
+        "block_tool_calls": { "$ref": "#/$defs/blockCount" },
+        "challenge_enum_calls": { "type": "integer", "minimum": 1, "maximum": 1000000 },
+        "challenge_resource_reads": { "$ref": "#/$defs/challengeCount", "default": 20 },
+        "block_resource_reads": { "$ref": "#/$defs/blockCount", "default": 40 },
+        "sensitive_tools": { "$ref": "#/$defs/toolPatterns" },
+        "sensitive_tool_block_calls": { "type": "integer", "minimum": 1, "maximum": 1000000 },
+        "blocked_tools": { "$ref": "#/$defs/toolPatterns" }
+      }
+    },
+    "exemptions": {
+      "type": "array", "maxItems": 128, "uniqueItems": true,
+      "description": "First matching entry wins. Each entry must restrict at least one scope.",
+      "items": { "$ref": "#/$defs/exemption" }
+    }
+  },
+  "$defs": {
+    "window": {
+      "type": "string",
+      "description": "Go duration from 1s through 24h inclusive.",
+      "pattern": "^\\+?(?:([0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$"
+    },
+    "challengeCount": { "type": "integer", "minimum": 1, "maximum": 999999 },
+    "blockCount": { "type": "integer", "minimum": 2, "maximum": 1000000 },
+    "challengeRecords": { "type": "integer", "minimum": 1, "maximum": 999999999 },
+    "blockRecords": { "type": "integer", "minimum": 2, "maximum": 1000000000 },
+    "bytes": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+    "bytePair": {
+      "description": "Omitted byte limits count as zero. Both must be zero or 0 < challenge_bytes < block_bytes.",
+      "if": { "properties": { "challenge_bytes": { "const": 0 } } },
+      "then": { "properties": { "block_bytes": { "const": 0 } } },
+      "else": { "required": ["block_bytes"], "properties": { "block_bytes": { "minimum": 2 } } }
+    },
+    "lowercase": {
+      "type": "string", "minLength": 1,
+      "description": "Lowercase, without surrounding whitespace or control characters.",
+      "not": { "pattern": "^\\s|\\s$|[A-Z\\u0000-\\u001f\\u007f-\\u009f]" }
+    },
+    "toolPatterns": {
+      "type": "array", "maxItems": 128, "uniqueItems": true,
+      "items": { "$ref": "#/$defs/lowercase", "maxLength": 64, "description": "At most 64 UTF-8 bytes." }
+    },
+    "path": {
+      "type": "string", "maxLength": 1024,
+      "description": "Clean absolute path of at most 1024 UTF-8 bytes.",
+      "pattern": "^/[^?#%\\\\\\s\\u0000-\\u001f\\u007f-\\u009f]*$",
+      "not": { "pattern": "//|/\\.{1,2}(/|$)" }
+    },
+    "routeOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "$ref": "#/$defs/bytePair",
+      "required": ["path_prefix", "challenge_records", "block_records", "challenge_pages", "block_pages"],
+      "properties": {
+        "path_prefix": { "$ref": "#/$defs/path" },
+        "challenge_records": { "$ref": "#/$defs/challengeRecords" },
+        "block_records": { "$ref": "#/$defs/blockRecords" },
+        "challenge_pages": { "$ref": "#/$defs/challengeCount" },
+        "block_pages": { "$ref": "#/$defs/blockCount" },
+        "challenge_bytes": { "$ref": "#/$defs/bytes" },
+        "block_bytes": { "$ref": "#/$defs/bytes" }
+      }
+    },
+    "ref": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,96}$" },
+    "exemption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "detectors", "reason"],
+      "properties": {
+        "id": { "$ref": "#/$defs/ref" },
+        "methods": { "type": "array", "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9-]*$" } },
+        "paths": { "type": "array", "items": { "$ref": "#/$defs/path", "pattern": "^[^*]+(/\\*)?$" } },
+        "source_cidrs": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[0-9a-fA-F:.]+/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$" }
+        },
+        "workload_classes": { "type": "array", "items": { "$ref": "#/$defs/ref" } },
+        "detectors": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": { "type": "string", "enum": ["D01", "D02", "D04", "D05", "D07", "D08", "D09", "D10", "D11"] }
+        },
+        "reason": { "type": "string", "pattern": "\\S", "maxLength": 256 },
+        "expires_at": { "type": "string", "anyOf": [{ "const": "" }, { "format": "date-time" }] }
+      },
+      "anyOf": [
+        { "required": ["methods"], "properties": { "methods": { "minItems": 1 } } },
+        { "required": ["paths"], "properties": { "paths": { "minItems": 1 } } },
+        { "required": ["workload_classes"], "properties": { "workload_classes": { "minItems": 1 } } },
+        { "required": ["source_cidrs"], "properties": { "source_cidrs": { "minItems": 1, "items": { "not": { "pattern": "/0$" } } } } }
+      ]
+    }
+  }
+}

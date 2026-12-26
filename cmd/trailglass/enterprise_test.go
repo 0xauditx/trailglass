@@ -467,3 +467,86 @@ func BenchmarkRulesTest(b *testing.B) {
 		}
 	}
 }
+
+func TestLearnPreservesCustomPolicy(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/live/profile" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `{"routes":[{"route_template":"/items","samples":4,"p99_records":20,"max_records":24}]}`)
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "behaviors.json")
+	raw, err := embedded.Builtin.ReadFile("behaviors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var policy map[string]any
+	if err := json.Unmarshal(raw, &policy); err != nil {
+		t.Fatal(err)
+	}
+	policy["exemptions"] = []any{map[string]any{
+		"id": "daily_import", "methods": []string{"GET"}, "paths": []string{"/imports/*"},
+		"detectors": []string{"D08", "D10"}, "reason": "Scheduled imports",
+	}}
+	policy["d08_path_sweep"].(map[string]any)["challenge_paths"] = 19
+	policy["d09_multi_toolchain"].(map[string]any)["min_distinct_families"] = 7
+	guard := policy["d11_mcp_guard"].(map[string]any)
+	guard["max_batch_size"], guard["blocked_tools"] = 3, []string{"export_all"}
+	budget := policy["d10_exfil_budget"].(map[string]any)
+	budget["collection_keys"] = []string{"entries", "reports"}
+	budget["challenge_bytes"], budget["block_bytes"] = 1024, 2048
+	if err := writeJSON(path, policy); err != nil {
+		t.Fatal(err)
+	}
+	_, diag := runCLI(t, 0, "learn", "--rules-dir", dir, "--from-console", server.URL, "--output", path)
+	if strings.Contains(diag, "warning: --rules-dir") {
+		t.Fatal("unexpected warning with explicit base")
+	}
+	budget["route_overrides"] = []rules.RouteOverride{{PathPrefix: "/items", Limits: rules.Limits{
+		ChallengeRecords: 30, BlockRecords: 48, ChallengePages: 5, BlockPages: 6, ChallengeBytes: 1024, BlockBytes: 2048,
+	}}}
+	want, err := json.Marshal(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, got); err != nil || !bytes.Equal(compact.Bytes(), want) {
+		t.Fatalf("expected only calibrated overrides to change, got %s", got)
+	}
+}
+
+func TestLearnDefaultPolicyWarning(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "profile.json")
+	if err := os.WriteFile(file, []byte(`{"routes":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	existing := filepath.Join(dir, "existing.json")
+	if err := os.WriteFile(existing, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		dest string
+		warn bool
+	}{
+		{existing, true}, {filepath.Join(dir, "behaviors.json"), true},
+		{filepath.Join(dir, "preview.json"), false}, {"-", false},
+	} {
+		out, diag := runCLI(t, 0, "learn", "--from-file", file, "--output", tc.dest)
+		if strings.Contains(diag, "warning: --rules-dir not set") != tc.warn ||
+			tc.warn && (!strings.Contains(diag, "embedded defaults") || !strings.Contains(diag, "--rules-dir DIR")) {
+			t.Errorf("%s: unexpected warning output %q", filepath.Base(tc.dest), diag)
+		}
+		if tc.dest == "-" && !json.Valid([]byte(out)) || tc.dest != "-" && out != "" {
+			t.Errorf("%s: unexpected stdout", filepath.Base(tc.dest))
+		}
+	}
+}

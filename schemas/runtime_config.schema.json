@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/0xauditx/trailglass/schemas/runtime_config.schema.json",
+  "title": "Trailglass shield and authorize runtime configuration",
+  "description": "Optional fields overlay the runtime defaults. Explicit CLI flags take precedence. The file is limited to 1 MiB of UTF-8 JSON with unique keys. Use file paths for keys and tokens.",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "file": { "type": "string", "not": { "const": "-" } },
+    "paths": { "type": "array", "items": { "type": "string" } },
+    "identityHeader": {
+      "type": "string",
+      "description": "Requires trusted proxies when set. Must differ from credential headers. Authorization, Cookie, X-API-Key, Proxy-Authorization and X-Trailglass-* are reserved."
+    }
+  },
+  "properties": {
+    "tenant": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,96}$", "default": "local", "description": "Opaque tenant reference without a secret-like prefix." },
+    "mode": { "type": "string", "enum": ["shadow", "challenge", "enforce"], "default": "shadow" },
+    "listen": { "type": "string", "description": "Defaults to 127.0.0.1:8080 for shield and 127.0.0.1:8790 for authorize." },
+    "upstream": { "type": "string", "pattern": "^$|^[hH][tT][tT][pP][sS]?://", "description": "HTTP(S) origin required by shield." },
+    "upstream_ca_file": { "$ref": "#/$defs/file" },
+    "upstream_tls_cert": { "$ref": "#/$defs/file" },
+    "upstream_tls_key": { "$ref": "#/$defs/file" },
+    "preserve_host": { "type": "boolean", "default": false },
+    "drain_delay_seconds": { "type": "integer", "minimum": 0, "maximum": 300, "default": 0 },
+    "shutdown_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 300, "default": 5 },
+    "console_listen": { "type": "string", "description": "Loopback IP and port for the optional operator console." },
+    "metrics_listen": { "type": "string", "description": "Optional listener for metrics, liveness and readiness only." },
+    "operator_token_file": { "$ref": "#/$defs/file" },
+    "tls_cert": { "type": "string" },
+    "tls_key": { "type": "string" },
+    "state_dir": { "type": "string" },
+    "audit_log": { "type": "string", "description": "Decision NDJSON file, - for stdout, or empty to disable." },
+    "store_url": { "type": "string", "pattern": "^$|^[rR][eE][dD][iI][sS][sS]?://", "description": "Redis URL. Prefer store_url_file for credentials." },
+    "store_url_file": { "$ref": "#/$defs/file", "description": "Redis URL file of at most 4096 bytes. TLS options require rediss." },
+    "store_pool_size": { "type": "integer", "minimum": 0, "maximum": 128, "default": 0, "description": "Zero selects a pool of eight connections." },
+    "store_ca_file": { "$ref": "#/$defs/file" },
+    "store_tls_cert": { "$ref": "#/$defs/file" },
+    "store_tls_key": { "$ref": "#/$defs/file" },
+    "rules_dir": { "type": "string" },
+    "engine_config": { "type": "string" },
+    "remediate_config": { "type": "string" },
+    "enable_apply": { "type": "boolean", "default": false },
+    "normalize_accept_encoding": { "type": "boolean", "default": true },
+    "fail_open": { "type": "boolean", "default": true },
+    "trusted_proxies": { "type": "array", "items": { "type": "string", "description": "IPv4 or IPv6 CIDR prefix." } },
+    "credential_headers": {
+      "type": "array",
+      "description": "Ordered HTTP field names. The singleton default expands to Authorization and X-API-Key. Cookie, forwarding metadata and X-Trailglass-* are reserved.",
+      "items": { "type": "string", "pattern": "^[a-zA-Z0-9!#$%&'*+.^_`|~-]+$" }
+    },
+    "session_cookie": { "type": "string" },
+    "session_header": { "$ref": "#/$defs/identityHeader" },
+    "actor_header": { "$ref": "#/$defs/identityHeader" },
+    "workload_header": { "$ref": "#/$defs/identityHeader" },
+    "graphql_paths": { "$ref": "#/$defs/paths" },
+    "mcp_paths": { "$ref": "#/$defs/paths" },
+    "route_templates": { "$ref": "#/$defs/paths", "description": "Route templates with {id} placeholders." },
+    "decoy_paths": { "$ref": "#/$defs/paths", "description": "Opt-in routes or the singleton default." },
+    "enable_simulated_writes": { "type": "boolean", "default": false },
+    "network_remediation": { "type": "boolean", "default": false },
+    "pow_difficulty": { "type": "integer", "minimum": 12, "maximum": 22, "default": 16 },
+    "adapter": { "type": "string", "enum": ["envoy", "nginx", "traefik"], "default": "envoy" },
+    "token_file": { "$ref": "#/$defs/file", "description": "Gateway bearer token file. Required for observation and off-loopback authorization." }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "store_url_file": { "const": "" } } },
+      "else": { "properties": { "store_url": { "const": "" } } }
+    },
+    {
+      "if": { "properties": { "store_tls_cert": { "const": "" } } },
+      "then": { "properties": { "store_tls_key": { "const": "" } } },
+      "else": { "required": ["store_tls_key"], "properties": { "store_tls_key": { "minLength": 1 } } }
+    },
+    {
+      "if": { "properties": { "store_ca_file": { "const": "" }, "store_tls_cert": { "const": "" } } },
+      "else": { "properties": { "store_url": { "pattern": "^$|^[rR][eE][dD][iI][sS][sS]://" } } }
+    },
+    {
+      "if": { "properties": { "upstream_tls_cert": { "const": "" } } },
+      "then": { "properties": { "upstream_tls_key": { "const": "" } } },
+      "else": { "required": ["upstream_tls_key"], "properties": { "upstream_tls_key": { "minLength": 1 } } }
+    },
+    {
+      "if": { "properties": { "upstream_ca_file": { "const": "" }, "upstream_tls_cert": { "const": "" } } },
+      "else": { "properties": { "upstream": { "pattern": "^$|^[hH][tT][tT][pP][sS]://" } } }
+    },
+    {
+      "if": { "properties": { "tls_cert": { "const": "" } } },
+      "then": { "properties": { "tls_key": { "const": "" } } },
+      "else": { "required": ["tls_key"], "properties": { "tls_key": { "minLength": 1 } } }
+    },
+    {
+      "if": { "required": ["enable_apply"], "properties": { "enable_apply": { "const": true } } },
+      "then": { "required": ["remediate_config"], "properties": { "remediate_config": { "minLength": 1 } } }
+    },
+    {
+      "if": { "properties": { "operator_token_file": { "const": "" } } },
+      "else": { "required": ["console_listen"], "properties": { "console_listen": { "minLength": 1 } } }
+    },
+    {
+      "if": { "properties": { "session_header": { "const": "" }, "actor_header": { "const": "" }, "workload_header": { "const": "" } } },
+      "else": { "required": ["trusted_proxies"], "properties": { "trusted_proxies": { "minItems": 1 } } }
+    }
+  ]
+}

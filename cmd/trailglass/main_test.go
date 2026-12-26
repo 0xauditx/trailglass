@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -92,5 +95,68 @@ func TestReplayAndIngest(t *testing.T) {
 	}
 	if err := run([]string{"ingest", "--input", src, "--strict", "--output", dir + "/strict"}); !errors.Is(err, invalid) {
 		t.Fatal(err)
+	}
+}
+
+// Run the real entry point in a child so os.Exit and both streams are tested.
+func TestCLIEntryPoint(t *testing.T) {
+	if len(os.Args) < 3 || os.Args[1] != "-test.run=^TestCLIEntryPoint$" || os.Args[2] != "--" {
+		return
+	}
+	os.Args = append([]string{os.Args[0]}, os.Args[3:]...)
+	main()
+	os.Exit(0)
+}
+
+func runCLI(t *testing.T, wantCode int, args ...string) (string, string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestCLIEntryPoint$", "--"}, args...)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != wantCode || (wantCode == 0 && err != nil) {
+		t.Fatalf("want exit %d, got %v, stderr %q", wantCode, err, stderr.String())
+	}
+	return stdout.String(), stderr.String()
+}
+
+func TestGroupedHelp(t *testing.T) {
+	for _, arg := range []string{"--help", "-h"} {
+		out, diag := runCLI(t, 0, arg)
+		if diag != "" {
+			t.Errorf("%s wrote to stderr: %q", arg, diag)
+		}
+		for _, part := range []string{
+			"trailglass — Response-aware HTTP API & MCP exfiltration budget controller",
+			"Inline Protection & Operations", "shield", "authorize", "init", "doctor", "rules list|test", "learn", "remediate",
+			"Verification & Diagnostics", "demo", "eval", "bench", "version",
+			"Offline Log Replay", "ingest", "replay", "serve", "marker mint|verify",
+			"trailglass demo --live", "trailglass init ", "trailglass doctor ",
+			`Run "trailglass <command> --help" for command flags.`,
+		} {
+			var found bool
+			_, out, found = strings.Cut(out, part)
+			if !found {
+				t.Fatalf("%s missing or misplaced %q", arg, part)
+			}
+		}
+	}
+	for _, args := range [][]string{nil, {"unknown-command"}} {
+		out, diag := runCLI(t, 2, args...)
+		if out != "" || !strings.HasPrefix(diag, usage) {
+			t.Errorf("%v: expected usage only on stderr", args)
+		}
+	}
+}
+
+func TestCLIVersionJSON(t *testing.T) {
+	out, diag := runCLI(t, 0, "version")
+	want, err := json.Marshal(map[string]string{
+		"version": version, "commit": commit, "build_time": buildTime, "go_version": runtime.Version(),
+	})
+	if err != nil || diag != "" || out != string(want)+"\n" {
+		t.Fatalf("unexpected version output %q, stderr %q", out, diag)
 	}
 }
