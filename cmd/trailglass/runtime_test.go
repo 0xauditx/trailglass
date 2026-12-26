@@ -1,0 +1,172 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	embedded "github.com/0xauditx/trailglass/rules"
+)
+
+func TestRuntimeFlags(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.json")
+	if err := os.WriteFile(path, []byte(`{"listen":"127.0.0.1:9090","tenant":"fixture","mode":"shadow","enable_simulated_writes":true,"decoy_paths":["/trap"],"trusted_proxies":["127.0.0.1/32"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, _, err := runtimeFlags("shield", []string{"--mode=enforce", "--runtime-config", path, "--enable-simulated-writes=false", "--decoy-paths=", "--fail-open=false"})
+	if err != nil || r.Mode != "enforce" || r.EnableSimulatedWrites || r.FailOpen || r.DecoyPaths == nil || len(r.DecoyPaths) != 0 || r.Tenant != "fixture" || r.Listen != "127.0.0.1:9090" || len(r.TrustedProxies) != 1 {
+		t.Fatal("explicit CLI values did not override runtime defaults", err)
+	}
+}
+
+// Run the real CLI in a child so signals and process restarts are isolated
+// from other tests and the parent never inherits its signal handlers.
+func TestRuntimeWorker(t *testing.T) {
+	if os.Getenv("TRAILGLASS_TEST_CHILD") != "yes" {
+		return
+	}
+	if err := run([]string{"shield", "--listen", os.Getenv("TG_TEST_LISTEN"), "--upstream", os.Getenv("TG_TEST_ORIGIN"), "--rules-dir", os.Getenv("TG_TEST_RULES"), "--state-dir", os.Getenv("TG_TEST_STATE"), "--mode=enforce", "--enable-simulated-writes", "--session-cookie=sid"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRuntimeSIGHUPAndRestart(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	defer origin.Close()
+	dir, state := t.TempDir(), t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Timeout: time.Second}
+	defer client.CloseIdleConnections()
+	var base string
+	start := func() *exec.Cmd {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := ln.Addr().String()
+		if err = ln.Close(); err != nil {
+			t.Fatal(err)
+		}
+		base = "http://" + addr
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		t.Cleanup(cancel)
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestRuntimeWorker$")
+		cmd.Env = append(os.Environ(), "TRAILGLASS_TEST_CHILD=yes", "TG_TEST_LISTEN="+addr, "TG_TEST_ORIGIN="+origin.URL, "TG_TEST_STATE="+state, "TG_TEST_RULES="+dir)
+		if err = cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if cmd.ProcessState == nil {
+				cancel()
+				cmd.Wait()
+			}
+		})
+		for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
+			if resp, err := client.Get(base + "/ready"); err == nil {
+				resp.Body.Close()
+				if resp.StatusCode == 204 {
+					return cmd
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("worker startup timed out")
+		return nil
+	}
+	stop := func(cmd *exec.Cmd) {
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := func(method, path, sid, key string) (int, []byte) {
+		t.Helper()
+		req, err := http.NewRequest(method, base+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(&http.Cookie{Name: "sid", Value: sid})
+		if key != "" {
+			req.Header.Set("X-API-Key", key)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, b
+	}
+	cmd := start()
+	code, body := request("POST", "/api/v1/internal/tokens", "issuer", "")
+	var token struct {
+		Key string `json:"api_key"`
+	}
+	if code != 201 || json.Unmarshal(body, &token) != nil || !strings.HasPrefix(token.Key, "tg_hk_") {
+		t.Fatal("missing synthetic credential")
+	}
+	if code, _ = request("GET", "/profile", "blocked", token.Key); code != 403 {
+		t.Fatal("missing persisted block")
+	}
+	stop(cmd)
+	cmd = start()
+	if code, _ = request("GET", "/profile", "blocked", ""); code != 403 {
+		t.Fatal("lost restriction on restart")
+	}
+	if code, _ = request("GET", "/profile", "another", token.Key); code != 403 {
+		t.Fatal("lost signing key on restart")
+	}
+	raw, err := embedded.Builtin.ReadFile("behaviors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(b []byte) {
+		if err := os.WriteFile(filepath.Join(dir, "behaviors.json"), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, _ = request("GET", "/api/items?page=1", "reader", ""); code != 204 {
+		t.Fatal("initial rules")
+	}
+	write(bytes.Replace(raw, []byte(`"challenge_pages": 15`), []byte(`"challenge_pages": 2`), 1))
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		if code, _ = request("GET", "/api/items?page=2", "reader", ""); code == 429 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("SIGHUP did not update thresholds")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	write([]byte("{}"))
+	for range 5 {
+		time.Sleep(10 * time.Millisecond)
+		if code, _ = request("GET", "/api/items?page=2", "reader", ""); code != 429 {
+			t.Fatal("invalid rules replaced known good configuration")
+		}
+	}
+	stop(cmd)
+}

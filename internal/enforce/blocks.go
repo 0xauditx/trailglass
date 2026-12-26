@@ -28,8 +28,18 @@ type Block struct {
 	Reason    string    `json:"reason"`
 }
 
+// RestrictionBackend performs local lookups and queues persistence off-path.
+type RestrictionBackend interface {
+	Lookup(Target) (Block, bool)
+	IsAllowlisted(Target) bool
+	Put(kind string, b Block) error
+	Delete(kind string, k Target) error
+	List() []Block
+}
+
 // Blocks never evicts a live block to admit a new one.
 type Blocks struct {
+	backend        RestrictionBackend
 	mu             sync.RWMutex
 	limit          int
 	blocks, allows map[Target]Block
@@ -37,57 +47,108 @@ type Blocks struct {
 }
 
 func NewBlocks(limit int) *Blocks {
+	return NewBlocksWithBackend(limit, nil)
+}
+
+func NewBlocksWithBackend(limit int, backend RestrictionBackend) *Blocks {
 	if limit <= 0 || limit > 65536 {
 		limit = 65536
 	}
-	return &Blocks{limit: limit, blocks: make(map[Target]Block), allows: make(map[Target]Block)}
+	return &Blocks{backend: backend, limit: limit, blocks: make(map[Target]Block), allows: make(map[Target]Block)}
 }
 
-func (b *Blocks) put(table map[Target]Block, k Target, ttl time.Duration, reason string) bool {
+func (b *Blocks) put(kind string, k Target, ttl time.Duration, reason string) (bool, bool) {
 	if !event.ValidRef(k.Tenant) || !event.ValidRef(k.Ref) || ttl <= 0 {
-		return false
+		return false, false
 	}
 	switch k.Scope {
 	case Session, FingerprintNet, HoneyKey, Network:
 	default:
-		return false
+		return false, false
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := time.Now()
-	if !now.Before(b.nextSweep) {
-		b.sweep(now)
+	entry := Block{k, now.Add(ttl).UTC(), reason}
+	table := b.blocks
+	if kind == "allowlist" {
+		table = b.allows
 	}
-	old, exists := table[k]
-	if !exists && len(table) >= b.limit {
-		return false
+	var old Block
+	var active bool
+	if b.backend != nil {
+		if kind == "block" {
+			old, active = b.backend.Lookup(k)
+		} else {
+			active = b.backend.IsAllowlisted(k)
+		}
+	} else {
+		if !now.Before(b.nextSweep) {
+			b.sweep(now)
+		}
+		v, exists := table[k]
+		if !exists && len(table) >= b.limit {
+			return false, false
+		}
+		old, active = v, exists && v.ExpiresAt.After(now)
 	}
-	if exists && old.ExpiresAt.After(now) && reason != Explicit && (old.Reason == Explicit || old.ExpiresAt.After(now.Add(ttl))) {
-		return true
+	if active && reason != Explicit && (old.Reason == Explicit || old.ExpiresAt.After(entry.ExpiresAt)) {
+		return true, false
 	}
-	table[k] = Block{k, now.Add(ttl).UTC(), reason}
+	if b.backend != nil {
+		if b.backend.Put(kind, entry) != nil {
+			return false, false
+		}
+	} else {
+		table[k] = entry
+	}
+	return true, !active
+}
+
+func (b *Blocks) Add(k Target, ttl time.Duration) bool {
+	ok, _ := b.put("block", k, ttl, Explicit)
+	return ok
+}
+func (b *Blocks) AddDetected(k Target, ttl time.Duration, reason string) bool {
+	ok, _ := b.AddDetectedWithState(k, ttl, reason)
+	return ok
+}
+func (b *Blocks) AddDetectedWithState(k Target, ttl time.Duration, reason string) (ok, addedNew bool) {
+	if k.Scope != Session && k.Scope != FingerprintNet {
+		return false, false
+	}
+	switch reason {
+	case DeniedSweep, Violation, HoneySubmit, PathSweepBlock, ExfilBlock, GraphQLBlock:
+		return b.put("block", k, ttl, reason)
+	}
+	return false, false
+}
+func (b *Blocks) AddAllowlist(k Target, ttl time.Duration) bool {
+	ok, _ := b.put("allowlist", k, ttl, Explicit)
+	return ok
+}
+
+func (b *Blocks) Remove(k Target)          { b.TryRemove(k) }
+func (b *Blocks) TryRemove(k Target) bool  { return b.remove("block", k) }
+func (b *Blocks) RemoveAllowlist(k Target) { b.remove("allowlist", k) }
+func (b *Blocks) remove(kind string, k Target) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.backend != nil {
+		return b.backend.Delete(kind, k) == nil
+	}
+	if kind == "block" {
+		delete(b.blocks, k)
+	} else {
+		delete(b.allows, k)
+	}
 	return true
 }
 
-func (b *Blocks) Add(k Target, ttl time.Duration) bool { return b.put(b.blocks, k, ttl, Explicit) }
-func (b *Blocks) AddDetected(k Target, ttl time.Duration, reason string) bool {
-	if k.Scope != Session && k.Scope != FingerprintNet {
-		return false
-	}
-	switch reason {
-	case DeniedSweep, Violation, HoneySubmit:
-		return b.put(b.blocks, k, ttl, reason)
-	}
-	return false
-}
-
-func (b *Blocks) AddAllowlist(k Target, ttl time.Duration) bool {
-	return b.put(b.allows, k, ttl, Explicit)
-}
-
-func (b *Blocks) Remove(k Target)          { b.mu.Lock(); defer b.mu.Unlock(); delete(b.blocks, k) }
-func (b *Blocks) RemoveAllowlist(k Target) { b.mu.Lock(); defer b.mu.Unlock(); delete(b.allows, k) }
 func (b *Blocks) Lookup(k Target) (Block, bool) {
+	if b.backend != nil {
+		return b.backend.Lookup(k)
+	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	v, ok := b.blocks[k]
@@ -96,6 +157,9 @@ func (b *Blocks) Lookup(k Target) (Block, bool) {
 
 func (b *Blocks) IsBlocked(k Target) bool { _, ok := b.Lookup(k); return ok }
 func (b *Blocks) IsAllowlisted(k Target) bool {
+	if b.backend != nil {
+		return b.backend.IsAllowlisted(k)
+	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	v, ok := b.allows[k]
@@ -103,6 +167,9 @@ func (b *Blocks) IsAllowlisted(k Target) bool {
 }
 
 func (b *Blocks) List() []Block {
+	if b.backend != nil {
+		return b.backend.List()
+	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	now := time.Now()

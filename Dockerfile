@@ -4,6 +4,7 @@ COPY go.mod ./
 COPY cmd/ cmd/
 COPY internal/ internal/
 COPY pkg/ pkg/
+COPY rules/ rules/
 RUN CGO_ENABLED=0 GOPROXY=off go build -trimpath -ldflags="-s -w" -o /out/trailglass ./cmd/trailglass
 
 FROM gcr.io/distroless/static-debian12:nonroot

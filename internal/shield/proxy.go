@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/live"
+	"github.com/0xauditx/trailglass/internal/rules"
 )
 
 type Proxy struct {
@@ -43,10 +44,17 @@ func New(upstream string, cfg Config, c *live.Coordinator) (*Proxy, error) {
 			stripPrivate(p.Out.Header)
 		},
 		ModifyResponse: e.observe,
-		ErrorHandler:   func(w http.ResponseWriter, _ *http.Request, _ error) { http.Error(w, "bad gateway", 502) },
+		ErrorHandler: func(w http.ResponseWriter, req *http.Request, _ error) {
+			if f, ok := req.Context().Value(responseKey{}).(live.ResponseFacts); ok && f.ReservedCost > 0 {
+				c.Observe(f)
+			}
+			http.Error(w, "bad gateway", 502)
+		},
 	}
 	return &Proxy{e, proxy, t}, nil
 }
+
+func (p *Proxy) SetRules(s *rules.Snapshot) bool { return p.edge.SetRules(s) }
 
 func (p *Proxy) Close() { p.transport.CloseIdleConnections() }
 func stripPrivate(h http.Header) {
@@ -76,11 +84,6 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !allowed {
 		return
 	}
-	facts := live.ResponseFacts{
-		Tenant: f.Tenant, RequestID: f.RequestID, SessionRef: f.SessionRef, NetworkRef: f.NetworkRef, FingerprintRef: f.FingerprintRef(),
-		ActorRef: f.ActorRef, Method: f.Method, RouteTemplate: f.RouteTemplate, RouteGroup: f.RouteGroup,
-		ObjectID: f.ObjectID, WorkloadClass: f.WorkloadClass,
-	}
-	ctx := context.WithValue(r.Context(), responseKey{}, facts)
+	ctx := context.WithValue(r.Context(), responseKey{}, f.Response())
 	p.proxy.ServeHTTP(w, r.WithContext(ctx))
 }

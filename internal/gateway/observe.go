@@ -8,6 +8,7 @@ import (
 
 	"github.com/0xauditx/trailglass/internal/event"
 	"github.com/0xauditx/trailglass/internal/live"
+	"github.com/0xauditx/trailglass/internal/state"
 )
 
 func (s *Server) observe(w http.ResponseWriter, r *http.Request) {
@@ -21,7 +22,7 @@ func (s *Server) observe(w http.ResponseWriter, r *http.Request) {
 	d.DisallowUnknownFields()
 	var v live.ResponseFacts
 	if d.Decode(&v) != nil || d.Decode(new(any)) != io.EOF || v.Tenant != "" && v.Tenant != s.tenant ||
-		!event.ValidRef(v.RequestID) || (v.SessionRef == "" && v.NetworkRef == "" && v.FingerprintRef == "") || v.Status < 100 || v.Status > 599 ||
+		!event.ValidRef(v.RequestID) || (v.SessionRef == "" && v.NetworkRef == "" && v.FingerprintRef == "") || v.Status < 100 || v.Status > 599 || v.RecordCount < 0 || v.SensitiveKeyHits < 0 ||
 		v.TrustedViolation && !event.ValidRef(v.PolicyViolationRef) {
 		w.WriteHeader(400)
 		return
@@ -34,6 +35,21 @@ func (s *Server) observe(w http.ResponseWriter, r *http.Request) {
 	}
 	v.Tenant = s.tenant
 	v.ObservedAt = time.Now().UTC()
+	// Only settle reservations created by this gateway, once per request.
+	k := state.Key{Tenant: s.tenant, ID: v.RequestID}
+	s.pendingMu.Lock()
+	s.pending.Advance(v.ObservedAt)
+	pending, ok := s.pending.Get(k)
+	if ok {
+		s.pending.Delete(k)
+	}
+	s.pendingMu.Unlock()
+	if ok {
+		pending.Status, pending.ObservedAt = v.Status, v.ObservedAt
+		pending.RecordCount, pending.SensitiveKeyHits = v.RecordCount, v.SensitiveKeyHits
+		pending.PolicyViolationRef, pending.TrustedViolation = v.PolicyViolationRef, v.TrustedViolation
+		v = pending
+	}
 	s.coord.Observe(v)
 	w.WriteHeader(202)
 }

@@ -1,0 +1,45 @@
+{
+  "version": "2.0",
+  "description": "Corroborating client-stack telemetry only. Never use for definitive attribution, authorization or standalone blocking. JA4_c samples can change with configuration or be shared by many clients. HTTP matches use case-insensitive literals. A proxy sample requires a browser claim or automation hint.",
+  "profiles": [
+    {
+      "id": "proxy_mitm_go", "severity": "corroborating", "stack": "proxy", "ja4_c": "ab7e3b40a677",
+      "source": "Trailglass Wave 1A supplied go-mitmproxy Go TLS stack observation. Not independently verified or unique to that proxy."
+    },
+    {
+      "id": "go_net_http_tls", "severity": "corroborating", "stack": "non_browser", "ja4_c": "e5728521abd4",
+      "source": "Local TLS ClientHello via Go 1.26.4 net/http httptest HTTP/2 client, t13i1311h2_f57a46bbacb6_e5728521abd4"
+    },
+    {
+      "id": "python_requests_tls", "severity": "corroborating", "stack": "non_browser", "ja4_c": "b26ce05bbdd6",
+      "source": "Loopback ClientHello, requests 2.34.2, OpenSSL 3.0.13, t13i4311h1_c7886603b240_b26ce05bbdd6"
+    },
+    {
+      "id": "python_httpx_aiohttp_tls", "severity": "corroborating", "stack": "non_browser", "ja4_c": "d41ae481755e",
+      "source": "Loopback ClientHello, httpx 0.28.1 and aiohttp 3.14.5, OpenSSL 3.0.13, t13i1811h1_85036bcba153_d41ae481755e"
+    },
+    {
+      "id": "curl_tls", "severity": "corroborating", "stack": "non_browser", "ja4_c": "7395dae3b2f3",
+      "source": "Loopback ClientHello, curl 8.7.1 on macOS, t13i4906h2_0d8feac7bc37_7395dae3b2f3"
+    },
+    {"id":"go_http","severity":"corroborating","family":"script_go","match":"prefix","value":"Go-http-client/"},
+    {"id":"python_requests","severity":"corroborating","family":"script_python","match":"prefix","value":"python-requests/"},
+    {"id":"python_httpx","severity":"corroborating","family":"script_python","match":"prefix","value":"python-httpx/"},
+    {"id":"python_aiohttp","severity":"corroborating","family":"script_python","match":"substring","value":"aiohttp/"},
+    {"id":"curl","severity":"corroborating","family":"script_curl","match":"prefix","value":"curl/"},
+    {"id":"nuclei","severity":"corroborating","family":"scanner_nuclei","match":"substring","value":"nuclei"},
+    {"id":"ffuf","severity":"corroborating","family":"scanner_ffuf","match":"substring","value":"ffuf"},
+    {"id":"katana","severity":"corroborating","family":"scanner_katana","match":"substring","value":"katana"},
+    {"id":"sqlmap","severity":"corroborating","family":"scanner_sqlmap","match":"substring","value":"sqlmap"},
+    {"id":"dalfox","severity":"corroborating","family":"scanner_dalfox","match":"substring","value":"dalfox"},
+    {"id":"bbot","severity":"corroborating","family":"scanner_bbot","match":"substring","value":"bbot"},
+    {"id":"httpx","severity":"corroborating","family":"scanner_httpx","match":"prefix","value":"httpx"},
+    {"id":"norma","severity":"corroborating","family":"agent_norma","match":"substring","value":"norma/"},
+    {"id":"artex_ua","severity":"corroborating","family":"agent_mcp","match":"substring","value":"artex"},
+    {"id":"artex_client","severity":"corroborating","family":"agent_mcp","header":"MCP-Client-Name","match":"substring","value":"artex"},
+    {"id":"artex_hint","severity":"corroborating","family":"agent_mcp","header":"X-MCP-Client","match":"substring","value":"artex"},
+    {"id":"headless_ua","severity":"corroborating","family":"headless_browser","match":"substring","value":"headlesschrom"},
+    {"id":"headless_hint","severity":"corroborating","family":"headless_browser","header":"Sec-CH-UA","match":"substring","value":"headless"},
+    {"id":"playwright","severity":"corroborating","family":"headless_browser","match":"substring","value":"playwright"}
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "tenant": "production",
+  "mode": "shadow",
+  "listen": "127.0.0.1:8080",
+  "upstream": "http://127.0.0.1:9000",
+  "console_listen": "127.0.0.1:8787",
+  "state_dir": "/var/lib/trailglass",
+  "store_url": "",
+  "rules_dir": "",
+  "fail_open": true,
+  "trusted_proxies": ["127.0.0.1/32", "10.0.0.0/8"],
+  "session_cookie": "sid",
+  "route_templates": ["/api/v2/customers/{id}", "/api/v2/orders/{id}"],
+  "decoy_paths": ["/.env", "/.git/config", "/api/v1/internal/admin-keys", "/api/v1/mcp/tools", "/swagger-internal.json"],
+  "enable_simulated_writes": false,
+  "network_remediation": false,
+  "pow_difficulty": 16
+}

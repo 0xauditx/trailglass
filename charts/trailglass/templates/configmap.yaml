@@ -1,0 +1,41 @@
+{{- if not (has .Values.mode (list "shadow" "challenge" "enforce")) }}
+{{- fail "mode must be shadow, challenge or enforce" }}
+{{- end }}
+{{- if and .Values.redis.url (or .Values.redis.existingSecret (contains "@" .Values.redis.url)) }}
+{{- fail "Use redis.existingSecret alone for authenticated Redis" }}
+{{- end }}
+{{- if and (gt (int .Values.replicaCount) 1) (ne .Values.mode "shadow") (or (not .Values.keys.existingSecret) (not (or .Values.redis.url .Values.redis.existingSecret))) }}
+{{- fail "Multiple active replicas require keys.existingSecret and shared Redis" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "trailglass.fullname" . }}
+  labels:
+    {{- include "trailglass.labels" . | nindent 4 }}
+data:
+  runtime.json: |
+    {
+      "tenant": {{ .Values.tenant | mustToJson }},
+      "mode": {{ .Values.mode | mustToJson }},
+      "listen": "0.0.0.0:8080",
+      "upstream": {{ required "Set upstream" .Values.upstream | mustToJson }},
+      "console_listen": "127.0.0.1:8787",
+      "state_dir": "/var/lib/trailglass",
+      "store_url": {{ .Values.redis.url | mustToJson }},
+      "rules_dir": {{ ternary "/var/lib/trailglass/rules" "" (not (empty .Values.rules.customPacks)) | mustToJson }},
+      "fail_open": {{ .Values.failOpen | mustToJson }},
+      "trusted_proxies": {{ .Values.trustedProxies | mustToJson }},
+      "session_cookie": {{ .Values.sessionCookie | mustToJson }},
+      "route_templates": {{ .Values.routeTemplates | mustToJson }},
+      "decoy_paths": {{ .Values.decoyPaths | mustToJson }},
+      "enable_simulated_writes": false,
+      "network_remediation": false,
+      "pow_difficulty": {{ .Values.powDifficulty | mustToJson }}
+    }
+  {{- range $name, $pack := .Values.rules.customPacks }}
+  {{- if or (eq $name "runtime.json") (not (regexMatch "^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*[.]json$" $name)) }}
+  {{- fail "Rule pack names must be .json filenames other than runtime.json" }}
+  {{- end }}
+  {{ $name | quote }}: {{ $pack | mustFromJson | mustToJson | quote }}
+  {{- end }}

@@ -1,0 +1,32 @@
+{
+  "version": "2.0",
+  "description": "Sliding windows. Discount self-throttled 429s. Shared network tool diversity can challenge only and needs a non-browser. Set graphql_block_introspection to true only when introspection is a high signal. Route overrides specify all four limits.",
+  "d08_path_sweep": {
+    "window": "60s",
+    "challenge_paths": 25,
+    "challenge_errors": 10,
+    "block_paths": 40,
+    "block_errors": 20,
+    "discount_429": true,
+    "max_tracked_paths_per_scope": 64
+  },
+  "d09_multi_toolchain": {
+    "window": "5m",
+    "min_distinct_families": 3,
+    "require_non_browser_family": true,
+    "scanner_plus_browser_challenge": true,
+    "action": "challenge"
+  },
+  "d10_exfil_budget": {
+    "window": "60s",
+    "challenge_records": 250,
+    "block_records": 500,
+    "challenge_pages": 15,
+    "block_pages": 30,
+    "max_inflight_per_scope": 8,
+    "graphql_block_introspection": false,
+    "graphql_max_aliases": 15,
+    "sensitive_keys": ["email", "phone", "ssn", "token", "secret", "password", "api_key", "credit_card", "balance", "address"],
+    "route_overrides": []
+  }
+}

@@ -4,84 +4,159 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/0xauditx/trailglass/internal/config"
 	"github.com/0xauditx/trailglass/internal/console"
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/gateway"
 	"github.com/0xauditx/trailglass/internal/live"
 	"github.com/0xauditx/trailglass/internal/remediate"
+	"github.com/0xauditx/trailglass/internal/rules"
 	"github.com/0xauditx/trailglass/internal/shield"
+	"github.com/0xauditx/trailglass/internal/store"
 )
 
-func realtime(command string, args []string) (err error) {
+func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, error) {
 	f := flags(command)
-	var cfg shield.Config
-	var upstream, addr, cert, key, consoleAddr, operatorFile, adapter, tokenFile string
-	var failOpen = true
+	r := config.DefaultRuntime()
+	listen := "127.0.0.1:8790"
 	if command == "shield" {
-		f.StringVar(&upstream, "upstream", "", "HTTP(S) origin")
-		f.StringVar(&addr, "listen", "127.0.0.1:8080", "proxy listener")
-		f.StringVar(&cert, "tls-cert", "", "TLS certificate file")
-		f.StringVar(&key, "tls-key", "", "TLS private key file")
-		f.StringVar(&consoleAddr, "console-listen", "", "optional loopback war-room listener (127.0.0.1:8787)")
-		f.StringVar(&operatorFile, "operator-token-file", "", "protected console token file")
-		f.BoolVar(&failOpen, "fail-open", true, "allow on coordinator overload except verified restrictions")
+		listen = "127.0.0.1:8080"
+		f.StringVar(&r.Upstream, "upstream", "", "HTTP(S) origin")
+		f.StringVar(&r.ConsoleListen, "console-listen", "", "optional loopback war-room listener (127.0.0.1:8787)")
+		f.StringVar(&r.OperatorTokenFile, "operator-token-file", "", "protected console token file")
 	} else {
-		f.StringVar(&addr, "listen", "127.0.0.1:8790", "gateway listener")
-		f.StringVar(&adapter, "adapter", "envoy", "envoy | nginx | traefik")
-		f.StringVar(&tokenFile, "token-file", "", "Bearer token for observation and off-loopback authorization")
+		f.StringVar(&r.Adapter, "adapter", r.Adapter, "envoy | nginx | traefik")
+		f.StringVar(&r.TokenFile, "token-file", "", "Bearer token for observation and off-loopback authorization")
 	}
-	f.StringVar(&cfg.Tenant, "tenant", "local", "tenant reference")
-	remediation := f.String("remediate-config", "", "optional adapter configuration (dry run by default)")
-	enable := f.Bool("enable-apply", false, "enable live remediation writes")
-	mode := f.String("mode", "shadow", "shadow | challenge | enforce")
-	configPath := f.String("config", "", "engine configuration")
-	proxies := f.String("trusted-proxies", "", "comma-separated trusted gateway CIDRs")
-	paths := f.String("decoy-paths", "", "comma-separated opt-in routes or default")
-	templates := f.String("route-templates", "", "comma-separated templates with {id} placeholders")
-	f.StringVar(&cfg.SessionCookie, "session-cookie", "", "session cookie to pseudonymize")
-	f.StringVar(&cfg.SessionHeader, "session-header", "", "trusted session reference header")
-	f.StringVar(&cfg.ActorHeader, "actor-header", "", "trusted actor reference header")
-	f.StringVar(&cfg.WorkloadHeader, "workload-header", "", "trusted workload class header")
-	f.IntVar(&cfg.Difficulty, "pow-difficulty", 16, "proof-of-work bits (12..22)")
+	file := f.String("runtime-config", "", "runtime JSON configuration")
 	networkKey := f.String("network-key-file", "", "optional stable network HMAC key")
-	if err := parse(f, args); err != nil {
-		return err
-	}
-	if (cert == "") != (key == "") || addr == "" || *networkKey == "-" || tokenFile == "-" {
-		return invalid
-	}
-	if *proxies != "" {
-		for _, raw := range strings.Split(*proxies, ",") {
-			prefix, err := netip.ParsePrefix(raw)
-			if err != nil {
-				return invalid
+	f.StringVar(&r.Listen, "listen", listen, "HTTP listener")
+	f.StringVar(&r.TLSCert, "tls-cert", "", "TLS certificate file")
+	f.StringVar(&r.TLSKey, "tls-key", "", "TLS private key file")
+	f.BoolVar(&r.FailOpen, "fail-open", r.FailOpen, "allow on coordinator overload except verified restrictions")
+	f.StringVar(&r.Tenant, "tenant", r.Tenant, "tenant reference")
+	f.StringVar(&r.RemediateConfig, "remediate-config", "", "optional adapter configuration (dry run by default)")
+	f.BoolVar(&r.EnableApply, "enable-apply", false, "enable live remediation writes")
+	f.StringVar(&r.Mode, "mode", r.Mode, "shadow | challenge | enforce")
+	f.StringVar(&r.EngineConfig, "config", "", "engine configuration")
+	f.StringVar(&r.StateDir, "state-dir", "", "private directory for keys and local state")
+	f.StringVar(&r.StoreURL, "store-url", "", "Redis state URL")
+	f.StringVar(&r.RulesDir, "rules-dir", "", "rule pack override directory")
+	f.BoolVar(&r.EnableSimulatedWrites, "enable-simulated-writes", false, "isolate simulated writes in every mode")
+	f.BoolVar(&r.NetworkRemediation, "network-remediation", false, "escalate high-confidence anonymous blocks to network remediation")
+	list := func(dst *[]string) func(string) error {
+		return func(value string) error {
+			*dst = []string{}
+			if value != "" {
+				*dst = strings.Split(value, ",")
 			}
-			cfg.TrustedProxies = append(cfg.TrustedProxies, prefix)
+			return nil
 		}
 	}
-	if *paths == "default" {
-		cfg.DecoyPaths = enforce.DefaultDecoyPaths
-	} else if *paths != "" {
-		cfg.DecoyPaths = strings.Split(*paths, ",")
+	f.Func("trusted-proxies", "comma-separated trusted gateway CIDRs", list(&r.TrustedProxies))
+	f.Func("decoy-paths", "comma-separated opt-in routes or default", list(&r.DecoyPaths))
+	f.Func("route-templates", "comma-separated templates with {id} placeholders", list(&r.RouteTemplates))
+	f.StringVar(&r.SessionCookie, "session-cookie", "", "session cookie to pseudonymize")
+	f.StringVar(&r.SessionHeader, "session-header", "", "trusted session reference header")
+	f.StringVar(&r.ActorHeader, "actor-header", "", "trusted actor reference header")
+	f.StringVar(&r.WorkloadHeader, "workload-header", "", "trusted workload class header")
+	f.IntVar(&r.PoWDifficulty, "pow-difficulty", r.PoWDifficulty, "proof-of-work bits (12..22)")
+	if err := parse(f, args); err != nil {
+		return r, "", err
 	}
-	if *templates != "" {
-		cfg.Templates = strings.Split(*templates, ",")
+	if *file != "" {
+		data, err := readSmall(*file, 1<<20)
+		if err != nil {
+			return r, "", err
+		}
+		defer clear(data)
+		r, err = config.LoadRuntime(bytes.NewReader(data))
+		if err != nil {
+			return r, "", invalid
+		}
+		if r.Listen == "" {
+			r.Listen = listen
+		}
+		// All bindings point to fields of r. Reapply only flags present on the
+		// command line, including explicit false, zero and empty values.
+		if err = parse(f, args); err != nil {
+			return r, "", err
+		}
 	}
-	engineConfig, err := loadConfig(*configPath)
+	return r, *networkKey, nil
+}
+
+type realtimeStore interface {
+	store.RestrictionStore
+	store.NonceStore
+	store.BudgetStore
+}
+
+func openRealtimeStore(ctx context.Context, r config.RuntimeConfig) (realtimeStore, string, error) {
+	if r.StoreURL != "" {
+		db, err := store.OpenRedis(ctx, r.StoreURL, 0)
+		if err != nil {
+			return nil, "", errors.New("Redis unavailable or invalid configuration")
+		}
+		return db, "redis", nil
+	}
+	if r.StateDir != "" {
+		db, err := store.OpenFile(r.StateDir, 65536)
+		return db, "file", err
+	}
+	return store.NewMemory(65536), "memory", nil
+}
+
+func realtime(command string, args []string) (err error) {
+	r, networkKey, err := runtimeFlags(command, args)
 	if err != nil {
 		return err
 	}
-	if *networkKey != "" {
-		cfg.NetworkKey, err = readSmall(*networkKey, 4096)
+	if (r.TLSCert == "") != (r.TLSKey == "") || r.Listen == "" || networkKey == "-" || r.TokenFile == "-" || r.EnableApply && r.RemediateConfig == "" || r.OperatorTokenFile != "" && (r.ConsoleListen == "" || r.OperatorTokenFile == "-") || !enforce.Mode(r.Mode).Valid() {
+		return invalid
+	}
+	cfg := shield.Config{
+		Tenant: r.Tenant, SessionCookie: r.SessionCookie, SessionHeader: r.SessionHeader,
+		ActorHeader: r.ActorHeader, WorkloadHeader: r.WorkloadHeader, Templates: r.RouteTemplates,
+		DecoyPaths: r.DecoyPaths, Difficulty: r.PoWDifficulty, EnableSimulatedWrites: r.EnableSimulatedWrites,
+		IPResolver: remediate.NewIPResolver(65536),
+	}
+	for _, raw := range r.TrustedProxies {
+		prefix, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return invalid
+		}
+		cfg.TrustedProxies = append(cfg.TrustedProxies, prefix)
+	}
+	if len(r.DecoyPaths) == 1 && r.DecoyPaths[0] == "default" {
+		cfg.DecoyPaths = enforce.DefaultDecoyPaths
+	}
+	engineConfig, err := loadConfig(r.EngineConfig)
+	if err != nil {
+		return err
+	}
+	snap, err := rules.Load(r.RulesDir)
+	if err != nil {
+		return invalid
+	}
+	// Preserve v1 read-decoy opt-in when no custom pack was configured.
+	cfg.Rules = snap
+	if r.RulesDir == "" && cfg.DecoyPaths == nil {
+		cfg.DecoyPaths = []string{}
+	}
+	if networkKey != "" {
+		cfg.NetworkKey, err = readSmall(networkKey, 4096)
 		if err != nil {
 			return err
 		}
@@ -90,13 +165,35 @@ func realtime(command string, args []string) (err error) {
 			return invalid
 		}
 	}
-	opts := live.Options{Engine: engineConfig, Mode: enforce.Mode(*mode), FailOpen: failOpen}
-	if *enable && *remediation == "" || operatorFile != "" && (consoleAddr == "" || operatorFile == "-") || !opts.Mode.Valid() {
-		return invalid
+	if r.StateDir != "" {
+		keys, err := store.LoadOrCreateKeys(filepath.Join(r.StateDir, "keys.json"))
+		if err != nil {
+			return err
+		}
+		cfg.Keys = &keys
+	}
+	start, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	db, backend, err := openRealtimeStore(start, r)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	synced, err := store.NewSyncedBlocks(start, db, 0)
+	if err != nil {
+		return errors.New("cannot initialize restrictions")
+	}
+	cancel()
+	defer func() { err = errors.Join(err, synced.Close()) }()
+	cfg.Nonces = db
+	opts := live.Options{
+		Engine: engineConfig, Mode: enforce.Mode(r.Mode), FailOpen: r.FailOpen,
+		Rules: snap, SyncedBlocks: synced, Budgets: db, StoreBackend: backend,
+		NetworkRemediation: r.NetworkRemediation,
 	}
 	var dispatcher *remediate.Dispatcher
-	if *remediation != "" {
-		dispatcher, err = openRemediation(*remediation, "", *enable)
+	if r.RemediateConfig != "" {
+		dispatcher, err = openRemediation(r.RemediateConfig, "", r.EnableApply, cfg.IPResolver)
 		if err != nil {
 			return err
 		}
@@ -108,21 +205,23 @@ func realtime(command string, args []string) (err error) {
 		return invalid
 	}
 	defer c.Close()
+	var publish func(*rules.Snapshot) bool
 	var mainServer, review *http.Server
 	if command == "shield" {
-		proxy, err := shield.New(upstream, cfg, c)
+		proxy, err := shield.New(r.Upstream, cfg, c)
 		if err != nil {
 			return invalid
 		}
 		defer proxy.Close()
-		mainServer = shield.Server(addr, proxy)
-		if consoleAddr != "" {
+		publish = proxy.SetRules
+		mainServer = shield.Server(r.Listen, proxy)
+		if r.ConsoleListen != "" {
 			options := console.LiveOptions{Tenant: cfg.Tenant}
 			if dispatcher != nil {
 				options.Remediation = dispatcher
 			}
-			if operatorFile != "" {
-				b, err := readSmall(operatorFile, 4096)
+			if r.OperatorTokenFile != "" {
+				b, err := readSmall(r.OperatorTokenFile, 4096)
 				if err != nil {
 					return err
 				}
@@ -132,7 +231,7 @@ func realtime(command string, args []string) (err error) {
 					return invalid
 				}
 			}
-			ui, err := console.NewLive(consoleAddr, c, options)
+			ui, err := console.NewLive(r.ConsoleListen, c, options)
 			if err != nil {
 				return invalid
 			}
@@ -141,8 +240,8 @@ func realtime(command string, args []string) (err error) {
 		}
 	} else {
 		var token []byte
-		if tokenFile != "" {
-			b, err := readSmall(tokenFile, 4096)
+		if r.TokenFile != "" {
+			b, err := readSmall(r.TokenFile, 4096)
 			if err != nil {
 				return err
 			}
@@ -152,18 +251,29 @@ func realtime(command string, args []string) (err error) {
 				return invalid
 			}
 		}
-		server, err := gateway.New(addr, adapter, token, cfg, c)
+		server, err := gateway.New(r.Listen, r.Adapter, token, cfg, c)
 		if err != nil {
 			return invalid
 		}
+		publish = server.SetRules
 		mainServer = server.HTTP
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return serveRealtime(ctx, mainServer, review, cert, key)
+	return serveRealtime(ctx, mainServer, review, r.TLSCert, r.TLSKey, func() {
+		next, err := rules.Load(r.RulesDir)
+		if err != nil || !publish(next) || !c.SetRules(next) {
+			fmt.Fprintln(os.Stderr, "trailglass: rule reload rejected, previous rules retained")
+		}
+	})
 }
 
-func serveRealtime(ctx context.Context, mainServer, review *http.Server, cert, key string) error {
+func serveRealtime(ctx context.Context, mainServer, review *http.Server, cert, key string, reload ...func()) error {
+	hup := make(chan os.Signal, 1)
+	if len(reload) > 0 {
+		signal.Notify(hup, syscall.SIGHUP)
+		defer signal.Stop(hup)
+	}
 	servers := []*http.Server{mainServer}
 	if review != nil {
 		servers = append(servers, review)
@@ -192,11 +302,18 @@ func serveRealtime(ctx context.Context, mainServer, review *http.Server, cert, k
 	}
 	var result error
 	pending := len(servers)
-	select {
-	case <-ctx.Done():
-	case <-done:
-		pending--
-		result = errors.New("HTTP server failed")
+serving:
+	for {
+		select {
+		case <-hup:
+			reload[0]()
+		case <-ctx.Done():
+			break serving
+		case <-done:
+			pending--
+			result = errors.New("HTTP server failed")
+			break serving
+		}
 	}
 	timeout, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

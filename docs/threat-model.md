@@ -6,6 +6,46 @@ An enterprise API serves people, CI jobs, authorized agents, monitors and retrie
 
 Trailglass assumes an operator controls the gateway, application instrumentation, policy adjudicator, clocks and ingest boundary. Remote clients can influence requests and move information between sessions. Shared infrastructure can also redistribute information unintentionally. A compromised producer can fabricate trusted events. The receiver validates syntax and optional bearer credentials but does not attest to a producer's claim of trust.
 
+## Live enforcement authority
+
+Model the remote client as capable of using valid credentials, running a full browser, solving proof of work and distributing requests across workers. HTTP observations cannot establish AI involvement, operator identity or malicious intent. Protect object access, session integrity and service availability independently.
+
+`shadow` records proposed actions. `challenge` also challenges eligible clients and isolates read decoys, while proposed hard blocks still pass. `enforce` applies hard blocks with HTTP 403. **Enabled simulated writes are isolated in every mode.** A successful proof suppresses eligible challenges for its scope. Application authorization and hard limits still apply.
+
+### Detection and decision boundaries
+
+These are the [shipped thresholds](../rules/behaviors.json). Review them against legitimate bulk exports, QA tools and shared offices before enforcing.
+
+| Signal | Evidence | Authority and possible confusion |
+|---|---|---|
+| D05 · Object sweep | Distinct objects and denials within a route template | Can challenge or block a denied sweep. A malformed client or stale permissions can also produce denials. Keep per-object authorization at the origin. |
+| D06 · Honey-Key submission | A client presents a valid tenant-bound synthetic credential | Can block the submitting scope. Viewing or sharing a decoy response alone does not establish submission. D02 fan-out revocation cannot undo independent D06 evidence. |
+| D07 · Stack contradiction | Browser claims conflict with observed TLS or HTTP signals | Corroboration only. No standalone block or attribution. |
+| D08 · Path sweep and error velocity | Within 60 seconds, 25 distinct cleaned paths **and** 10 errors trigger a challenge. 40 paths **and** 20 errors trigger a block. | Works without route names. Counts 400, 401, 403, 404, 405 and 500 from observations. Default 429 discount avoids feedback from throttling. Outages and broken links can raise error counts. |
+| D09 · Multi-toolchain concurrency | Within five minutes on one network, three distinct families including a non-browser, or a scanner plus a browser | Challenge only. A browser-only office mix is insufficient. Shared tooling and browser traffic can still overlap behind NAT. Temporal overlap does not prove coordination. |
+| D10 · API exfiltration | Per scope and route over 60 seconds, 250 records or 15 distinct pagination steps warn, 500 records or 30 steps block. Reservations also limit concurrent requests to eight per scope and route. | A successful response can trigger a block and asynchronous action before another request. Legitimate exports can cross the same thresholds. Sensitive field names provide context, with no independent blocking authority. |
+| D10 · GraphQL | Introspection or more than 15 aliases warns. More than 30 aliases blocks. `graphql_block_introspection` can make introspection a block. | Request heuristics supplement server-side query cost, authorization and depth limits. Developer tooling can legitimately introspect. |
+
+### Identity and TLS provenance
+
+Prefer a validated session. Anonymous clients share a bucket by tenant, network, JA4 and user-agent class. A session avoids unrelated anonymous fingerprint blocks but remains subject to explicit network restrictions. Never let clients supply trusted workload labels. In particular, `authorized_batch` bypasses behavioral checks and reservations. Restrict that label to authenticated jobs with separate export controls.
+
+JA4 describes the TLS ClientHello seen at the listener. A terminating proxy can replace the original handshake. Shared libraries, corporate inspection and upgrades can all change the relationship between TLS and HTTP. The [fingerprint pack](../rules/fingerprints.json) includes `ab7e3b40a677` as a supplied `go-mitmproxy`-style `JA4_c` observation. Its provenance is not independently verified. A browser claim can produce a mismatch, and automation hints can raise proxy suspicion. Neither establishes which proxy, framework or user sent a request.
+
+### Simulated write isolation
+
+Reserve explicit method/path pairs in [decoys.json](../rules/decoys.json) and enable `--enable-simulated-writes` only after verifying no business route overlaps. Packs support POST, PUT and PATCH. The bundled write examples use POST. Matching uses the cleaned path and method. Unmatched requests follow normal policy.
+
+For an isolated write, Shield returns a synthetic 201 with a fresh Honey-Key, or denies the request. It neither forwards the write to the origin nor persists the submitted payload. A gateway decoy decision uses 403 so a successful subrequest cannot authorize a real write. Require the gateway to respect denials and review its failure policy and access logging. The isolation guarantee does not extend to direct origin access or upstream logging.
+
+### Operator and network authority
+
+Keep operator credentials and loopback access private. Demo sign-in is for disposable fixtures. Treat rule changes and adapter configuration as privileged policy changes. Separate gateway, signing and adapter credentials.
+
+External writes require an enabled adapter and explicit apply permission. Automatic network escalation additionally requires `--network-remediation` and a non-degraded anonymous fingerprint block for a D08 burst, D05 denied sweep or verified Honey-Key submission. D09 challenges, JA4 mismatches and D10 session blocks cannot trigger this escalation. An explicit network block is a separate authority. Validate forwarded client addresses before allowing dynamic resolution. A mistaken network block can deny an entire office.
+
+Restrict egress and list ownership, keep an independent incident log and test [recovery](integration.md#dynamic-remediation). A session revocation cannot be undone by clearing a local block.
+
 ## Replay detector permissions
 
 | Detector | Evidence and constraints | Can start a plan? | Effect on an existing plan |
@@ -56,16 +96,6 @@ Deliberate fan-out can suppress useful correlations. This is an explicit trade-o
 - Keep raw cookies, bearer values, marker tokens, request bodies, paths and query strings outside canonical telemetry. The gateway source files still contain IPs and paths. Protect them before ingestion. Pseudonyms remain linkable data.
 - Keep signing and reference keys outside logs, images and configuration examples. The application verifies the raw marker. The engine receives only a reference and the producer's trust assertion.
 - Limit access to loopback listeners, stored findings, replay inputs and exports. A local writer can claim any tenant. Separate trust domains before submitting canonical records.
-
-## Live authority and abuse boundaries
-
-ARTEX, Cairn, PentAGI and ARTEMIS motivate the multi-worker threat model. HTTP evidence alone cannot attribute a request to any of them. Exercise the system against authorized, labeled traffic before enforcement.
-
-- In shadow mode application traffic reaches the origin, including configured decoy paths. Never put genuine secrets there. Challenge mode serves synthetic responses on registered paths and can require proof for D01 and D05. Enforcement adds local blocks for active restrictions, independent policy violations, denied sweeps and verified honey-key submissions. D07 header mismatch alone cannot block.
-- D05 defaults to more than 12 distinct objects and at least five denials in 30 seconds for a denied sweep. This approximates possible object-level authorization abuse. The application must still authorize every object. A proof changes challenge eligibility only.
-- D06 distinguishes a verified credential submission from a cache observer seeing a marker. D02 revokes contaminated links. It cannot clear a separate D06 submission or restore a revoked session.
-- The operator API changes real policy. Isolate loopback access, guard the token and protect logs. Demo mode deliberately gives local visitors a session for synthetic data. Keep it isolated.
-- Outbound adapters can affect availability. Scope authorization to a single dedicated list, session receiver or file, keep signing and gateway credentials separate, and require an explicit network mapping before any IP change. Limit egress to approved receivers. Review ambiguous deliveries and expired changes against the remote system.
 
 ## Non-goals
 

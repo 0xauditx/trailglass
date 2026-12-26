@@ -1,6 +1,6 @@
 BIN := build/trailglass
 
-.PHONY: build test race cover fuzz bench demo demo-live lint verify clean
+.PHONY: build test race cover fuzz bench demo demo-live eval lint verify clean
 
 build:
 	CGO_ENABLED=0 go build -trimpath -o $(BIN) ./cmd/trailglass
@@ -19,6 +19,7 @@ fuzz:
 	go test -fuzz=FuzzParseNginxLog -fuzztime=3s ./internal/ingest
 	go test -fuzz=FuzzParseEnvoyLog -fuzztime=3s ./internal/ingest
 	go test -fuzz=FuzzJA4 -fuzztime=2s ./internal/fingerprint
+	go test -fuzz=FuzzParseJA4 -fuzztime=2s ./internal/fingerprint
 	go test -fuzz=FuzzVerifyPoW -fuzztime=2s ./internal/enforce
 	go test -fuzz=FuzzParseNginxCombined -fuzztime=2s ./internal/ingest
 	go test -fuzz=FuzzParseAWSALB -fuzztime=2s ./internal/ingest
@@ -38,6 +39,9 @@ demo-live: build
 demo: build
 	$(BIN) demo --seed 42
 
+eval: build
+	$(BIN) eval
+
 lint:
 	@go mod edit -json | grep -Eq '"Require": (null|\[\])' || { echo "go.mod must have zero requirements"; exit 1; }
 	@files=$$(gofmt -l .) && { test -z "$$files" || { echo "$$files"; exit 1; }; }
@@ -46,6 +50,7 @@ lint:
 verify: lint test race cover fuzz build
 	$(BIN) demo --seed 42 --no-serve
 	$(BIN) demo --live --no-serve
+	$(BIN) eval
 	$(BIN) bench --profile core --sessions 30000 --seed 42
 
 clean:

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: trailglass
+description: Trailglass HTTP API Shield and exfiltration circuit breaker
+type: application
+version: 2.0.0
+appVersion: "2.0.0"

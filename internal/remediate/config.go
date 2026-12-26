@@ -19,6 +19,7 @@ import (
 )
 
 type Config struct {
+	Resolver      *IPResolver       `json:"-"`
 	Journal       string            `json:"journal"`
 	EnableApply   bool              `json:"-"`
 	Workers       int               `json:"workers"`
@@ -78,19 +79,20 @@ func request(ctx context.Context, client *http.Client, method, raw string, body 
 }
 
 type adapter struct {
-	name       string
-	reversible bool
-	accepts    func(enforce.DecisionRecord) bool
-	execute    func(context.Context, *Receipt) error
-	close      func()
-	seed       func(Receipt)
-	reconcile  func(context.Context) error
-	breaker    breaker
+	name        string
+	reversible  bool
+	accepts     func(enforce.DecisionRecord) bool
+	recoverable func(Receipt) bool
+	execute     func(context.Context, *Receipt) error
+	close       func()
+	seed        func(Receipt) error
+	reconcile   func(context.Context) error
+	breaker     breaker
 }
 
 func (d *Dispatcher) configure(cfg Config) error {
 	if cfg.Cloudflare != nil {
-		a, err := cloudflare(*cfg.Cloudflare, d.client)
+		a, err := cloudflare(*cfg.Cloudflare, d.client, cfg.Resolver, d.log.write)
 		if err != nil {
 			return err
 		}
@@ -116,7 +118,7 @@ func (d *Dispatcher) configure(cfg Config) error {
 		if err != nil || jerr != nil || block == journal {
 			return errConfig
 		}
-		a, err := blockfile(*cfg.Blockfile)
+		a, err := blockfile(*cfg.Blockfile, cfg.Resolver, cfg.EnableApply)
 		if err != nil {
 			return err
 		}
@@ -126,4 +128,11 @@ func (d *Dispatcher) configure(cfg Config) error {
 		return errConfig
 	}
 	return nil
+}
+
+func (a *adapter) canRecover(r Receipt) bool {
+	if a.recoverable != nil {
+		return a.recoverable(r)
+	}
+	return a.accepts(enforce.DecisionRecord{TenantRef: r.TenantRef, TargetRef: r.TargetRef, Scope: r.Scope})
 }

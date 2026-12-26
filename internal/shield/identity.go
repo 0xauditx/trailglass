@@ -7,22 +7,35 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"net/http"
 	"net/netip"
 	"path"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/event"
 	"github.com/0xauditx/trailglass/internal/fingerprint"
 	"github.com/0xauditx/trailglass/internal/ingest"
+	"github.com/0xauditx/trailglass/internal/inspect"
 	"github.com/0xauditx/trailglass/internal/live"
+	"github.com/0xauditx/trailglass/internal/remediate"
+	"github.com/0xauditx/trailglass/internal/rules"
+	"github.com/0xauditx/trailglass/internal/store"
 )
 
 type Config struct {
+	Keys                  *store.KeySet
+	Nonces                enforce.NonceConsumer
+	Rules                 *rules.Snapshot
+	EnableSimulatedWrites bool
+	IPResolver            *remediate.IPResolver
+	InspectLimiter        *inspect.Limiter
+	GraphQLPaths          []string
 	Tenant                string
 	NetworkKey            []byte
 	SessionCookie         string
@@ -34,25 +47,31 @@ type Config struct {
 	Difficulty            int
 }
 
-type Edge struct {
-	cfg   Config
-	coord *live.Coordinator
-	decoy *enforce.Decoy
-	pow   *enforce.PoW
+type edgeRules struct {
+	snapshot *rules.Snapshot
+	decoy    *enforce.Decoy
 }
-
-func randomKey() []byte {
-	k := make([]byte, 32)
-	rand.Read(k)
-	return k
+type Edge struct {
+	cfg       Config
+	coord     *live.Coordinator
+	active    atomic.Pointer[edgeRules]
+	signing   map[string][]byte
+	signingID string
+	reference []byte
+	pow       *enforce.PoW
 }
 
 func NewEdge(cfg Config, c *live.Coordinator) (*Edge, error) {
 	if c == nil || !event.ValidRef(cfg.Tenant) {
 		return nil, errors.New("invalid edge configuration")
 	}
+	keys := cfg.Keys
+	if keys == nil {
+		k := store.EphemeralKeys()
+		keys = &k
+	}
 	if len(cfg.NetworkKey) == 0 {
-		cfg.NetworkKey = randomKey()
+		cfg.NetworkKey = keys.NetworkKey
 	}
 	if len(cfg.NetworkKey) < 32 {
 		return nil, errors.New("short network key")
@@ -60,21 +79,60 @@ func NewEdge(cfg Config, c *live.Coordinator) (*Edge, error) {
 	cfg.NetworkKey = slices.Clone(cfg.NetworkKey)
 	cfg.TrustedProxies = slices.Clone(cfg.TrustedProxies)
 	cfg.Templates = slices.Clone(cfg.Templates)
+	cfg.GraphQLPaths = slices.Clone(cfg.GraphQLPaths)
+	cfg.DecoyPaths = slices.Clone(cfg.DecoyPaths)
 	for _, name := range []string{cfg.SessionHeader, cfg.ActorHeader, cfg.WorkloadHeader} {
 		lower := strings.ToLower(name)
 		if strings.HasPrefix(lower, "x-trailglass-") || lower == "authorization" || lower == "cookie" || lower == "x-api-key" || lower == "proxy-authorization" || name != "" && len(cfg.TrustedProxies) == 0 {
 			return nil, errors.New("invalid trusted identity configuration")
 		}
 	}
-	d, err := enforce.NewDecoy(cfg.DecoyPaths, randomKey(), randomKey())
+	p, err := enforce.NewPoWWithStore(keys.PoWKey, keys.PreviousPoWKeys, cfg.Difficulty, cfg.Nonces)
 	if err != nil {
 		return nil, err
 	}
-	p, err := enforce.NewPoW(randomKey(), cfg.Difficulty)
-	if err != nil {
-		return nil, err
+	signing := make(map[string][]byte)
+	for id, k := range keys.PreviousHoneySignKeys {
+		signing[id] = slices.Clone(k)
 	}
-	return &Edge{cfg, c, d, p}, nil
+	signing[keys.ActiveKeyID] = slices.Clone(keys.HoneySignKey)
+	cfg.Keys = nil
+	e := &Edge{cfg: cfg, coord: c, pow: p, signing: signing, signingID: keys.ActiveKeyID, reference: slices.Clone(keys.HoneyRefKey)}
+	snap := cfg.Rules
+	if snap == nil {
+		snap = c.Rules()
+	}
+	if !e.install(snap, cfg.Rules != nil) {
+		return nil, errors.New("invalid edge rules or keys")
+	}
+	return e, nil
+}
+
+// Publish the matcher and profiles together. A request retains its original
+// route through authorization, even when an operator reloads mid-request.
+func (e *Edge) SetRules(s *rules.Snapshot) bool {
+	return e.install(s, true)
+}
+
+func (e *Edge) install(s *rules.Snapshot, declarative bool) bool {
+	if s == nil || s.Hash() == "" {
+		return false
+	}
+	var routes []enforce.DecoyRoute
+	for _, r := range s.Decoys(e.cfg.EnableSimulatedWrites) {
+		if r.SimulatedWrite || e.cfg.DecoyPaths == nil && declarative || slices.Contains(e.cfg.DecoyPaths, r.Path) {
+			routes = append(routes, r)
+		}
+	}
+	for _, p := range e.cfg.DecoyPaths {
+		routes = append(routes, enforce.DecoyRoute{Path: p})
+	}
+	d, err := enforce.NewDecoyWithRules(e.signingID, e.signing, e.reference, routes)
+	if err != nil {
+		return false
+	}
+	e.active.Store(&edgeRules{s, d})
+	return true
 }
 
 func Peer(r *http.Request) netip.Addr {
@@ -128,14 +186,26 @@ func (e *Edge) secureOrigin(r *http.Request) bool {
 }
 
 func (e *Edge) Facts(r *http.Request) live.RequestFacts {
+	f, _ := e.facts(r, e.active.Load())
+	return f
+}
+
+func (e *Edge) facts(r *http.Request, pack *edgeRules) (live.RequestFacts, enforce.DecoyRoute) {
 	cfg := e.cfg
+	clientIP := e.ClientIP(r)
 	g := ingest.Gateway{Tenant: cfg.Tenant, Key: cfg.NetworkKey}
 	f := live.RequestFacts{
 		Tenant: cfg.Tenant, RequestID: rand.Text(), ObservedAt: time.Now().UTC(),
 		Method: r.Method, RawPath: r.URL.Path, JA4: JA4(r),
 		UAClass:    fingerprint.ClassifyUA(r.UserAgent()),
-		NetworkRef: g.NetworkRef(e.ClientIP(r)), IsChallengeEligible: true,
+		NetworkRef: g.NetworkRef(clientIP), IsChallengeEligible: true,
 	}
+	if cfg.IPResolver != nil && clientIP.IsValid() {
+		cfg.IPResolver.Observe(cfg.Tenant, f.NetworkRef, clientIP, 30*time.Minute)
+	}
+	clean := path.Clean(f.RawPath)
+	digest := sha256.Sum256([]byte(clean))
+	f.PathHash = binary.BigEndian.Uint64(digest[:])
 	f.RouteGroup = ingest.Route(r.URL.EscapedPath(), r.Method)
 	f.RouteTemplate, f.ObjectID = live.NormalizePathTemplate(f.RawPath, cfg.Templates...)
 	if e.Trusted(Peer(r)) {
@@ -151,8 +221,17 @@ func (e *Edge) Facts(r *http.Request) live.RequestFacts {
 		}
 	}
 	f.HeaderMismatch, _ = fingerprint.HeaderMismatch(f.JA4, r.UserAgent(), r)
-	f.HoneyKeyRef, f.HoneyKeyValid = e.decoy.Verify(r, cfg.Tenant)
-	f.IsDecoyRoute = e.decoy.Registered(path.Clean(f.RawPath))
+	signals := fingerprint.MatchSignals(f.JA4, r.UserAgent(), r, pack.snapshot.Profiles())
+	f.ToolFamily, f.ScannerDetected = signals.ToolFamily, signals.ScannerDetected
+	f.ProxyMITMSuspected, f.MatchedProfiles = signals.ProxyMITMSuspected, signals.MatchedProfileIDs
+	f.HeaderMismatch = f.HeaderMismatch || signals.StackMismatch
+	f.GraphQLRoute = slices.Contains(cfg.GraphQLPaths, r.URL.Path)
+	hints := inspect.InspectRequestWithPaths(r, 16<<10, cfg.GraphQLPaths)
+	f.PaginationStep, f.PageSize = hints.PaginationStep, hints.PageSize
+	f.GraphQLIntrospection, f.GraphQLAliases = hints.GraphQLIntrospection, hints.GraphQLAliases
+	f.HoneyKeyRef, f.HoneyKeyValid = pack.decoy.Verify(r, cfg.Tenant)
+	var route enforce.DecoyRoute
+	f.IsDecoyRoute, f.IsSimulatedWrite, route = pack.decoy.Match(r.Method, clean)
 	f.PoWPassed = e.pow.Passed(r, f.Tenant, f.ScopeKey(), e.secureOrigin(r))
-	return f
+	return f, route
 }

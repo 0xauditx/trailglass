@@ -1,0 +1,136 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "trailglass.fullname" . }}
+  labels:
+    {{- include "trailglass.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "trailglass.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "trailglass.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "trailglass.fullname" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "trailglass.selectorLabels" . | nindent 14 }}
+      {{- if or .Values.keys.existingSecret (not (empty .Values.rules.customPacks)) }}
+      # Projected Secrets and ConfigMaps use symlinks. Stage regular private files.
+      initContainers:
+        - name: stage-state
+          image: {{ .Values.keys.initImage | quote }}
+          command:
+            - sh
+            - -ec
+            - |
+              umask 077
+              {{- if .Values.keys.existingSecret }}
+              cat /keys/keys.json > /var/lib/trailglass/keys.json
+              {{- end }}
+              {{- if not (empty .Values.rules.customPacks) }}
+              mkdir -p /var/lib/trailglass/rules
+              cp -L /etc/trailglass/rules/*.json /var/lib/trailglass/rules/
+              {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            {{- if .Values.keys.existingSecret }}
+            - name: keys
+              mountPath: /keys
+              readOnly: true
+            {{- end }}
+            {{- if not (empty .Values.rules.customPacks) }}
+            - name: config
+              mountPath: /etc/trailglass
+              readOnly: true
+            {{- end }}
+            - name: state
+              mountPath: /var/lib/trailglass
+      {{- end }}
+      containers:
+        - name: shield
+          image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/trailglass"]
+          args:
+            - shield
+            - --runtime-config
+            - /etc/trailglass/runtime.json
+            {{- if .Values.redis.existingSecret }}
+            - --store-url
+            - $(STORE_URL)
+          env:
+            - name: STORE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.redis.existingSecret | quote }}
+                  key: store_url
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+          # Kubelet cannot reach loopback /healthz. Keep the console private.
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 15
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/trailglass
+              readOnly: true
+            - name: state
+              mountPath: /var/lib/trailglass
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "trailglass.fullname" . }}
+            items:
+              - key: runtime.json
+                path: runtime.json
+              {{- range $name, $_ := .Values.rules.customPacks }}
+              - key: {{ $name | quote }}
+                path: rules/{{ $name }}
+              {{- end }}
+        - name: state
+          emptyDir: {}
+        {{- if .Values.keys.existingSecret }}
+        - name: keys
+          secret:
+            secretName: {{ .Values.keys.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: keys.json
+                path: keys.json
+        {{- end }}

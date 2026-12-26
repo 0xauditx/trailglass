@@ -19,13 +19,13 @@ main{padding:20px 0 32px}.kpis{display:grid;grid-template-columns:repeat(6,1fr);
 .panel{display:flex;flex-direction:column;overflow:hidden}.bar{min-height:60px;padding:11px 18px;border-bottom:1px solid var(--border)}.legend{padding:12px 18px;flex-wrap:wrap;border-top:1px solid var(--border);gap:16px}.legend span:before{margin-right:7px}.legend small{margin-left:auto}
 #graph{display:flex;align-items:center;justify-content:center;flex:1;min-height:270px;background:radial-gradient(#223449 .8px,transparent .9px) 0 0/16px 16px,#0b141e;overflow:auto}#graph svg{width:100%;min-width:490px;max-height:320px}svg text{font:12px var(--mono);fill:var(--soft)}svg .node{font-weight:bold;font-size:14px;fill:var(--ink)}
 .links{stroke-dasharray:5 10;animation:trace 2s linear infinite}@keyframes trace{to{stroke-dashoffset:-45}}@media(prefers-reduced-motion:reduce){.links{animation:none}}
-#stream{height:330px;overflow:auto;scrollbar-width:thin}.entry{display:grid;grid-template-columns:70px 109px minmax(0,1fr) 36px 10px;width:100%;align-items:center;gap:10px;padding:11px 16px;border:none;border-radius:0;border-bottom:1px solid var(--border);background:none;text-align:left}.entry:hover{background:#192a3c}.entry:focus-visible{outline-offset:-2px}.entry b{font-size:11px;text-align:center;border-radius:5px;background:color-mix(in srgb,currentColor 11%,transparent);padding:3px 4px}.clip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#stream{height:330px;overflow:auto;scrollbar-width:thin}.entry{display:grid;grid-template-columns:70px 109px minmax(0,1fr) minmax(76px,146px) 10px;width:100%;align-items:center;gap:10px;padding:11px 16px;border:none;border-radius:0;border-bottom:1px solid var(--border);background:none;text-align:left}.entry .muted{overflow-wrap:anywhere}.entry:hover{background:#192a3c}.entry:focus-visible{outline-offset:-2px}.entry b{font-size:11px;text-align:center;border-radius:5px;background:color-mix(in srgb,currentColor 11%,transparent);padding:3px 4px}.clip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .empty{padding:32px 12px;color:var(--soft);text-align:center}.table{overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:left}td,th{padding:11px 18px}th{font:500 12px system-ui;background:#0e1721}td{border-top:1px solid var(--border)}td:last-child,th:last-child{text-align:right}td .clip{max-width:25ch;display:block}td button{padding:5px 10px;margin-left:7px}
 .primary{color:#07261f;background:var(--green);font-weight:700;border-color:var(--green)}.primary:hover{background:#7df6d2}footer{padding:12px 2px}.small{padding:5px 10px;font-size:11px}#pages{padding:10px 18px;text-align:right}#pages button{margin-left:10px}
 dialog{padding:20px;color:var(--ink);width:min(650px,94vw)}dialog::backdrop{background:#030710c9;backdrop-filter:blur(4px)}pre{max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:15px;background:var(--bg);border-radius:9px;color:#cae1e9}
 form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{width:min(440px,94vw)}#notice{position:fixed;left:50%;transform:translateX(-50%);bottom:22px;max-width:90%;border-radius:10px;padding:12px 20px;background:#213549;box-shadow:0 3px 20px #0008}#notice:empty{display:none}
 @media(max-width:1140px){.kpis{grid-template-columns:repeat(3,1fr)}.split{grid-template-columns:1fr}.kpis div{padding:13px}#graph svg{max-width:730px}#graph{min-height:220px}}
-@media(max-width:740px){.top{justify-content:center}.kpis{grid-template-columns:repeat(2,1fr);gap:8px}.modes button{padding:6px 12px}.bar{padding:12px}.meter{gap:8px}.group{gap:8px}h1{font-size:14px}.entry{grid-template-columns:58px 94px minmax(0,1fr) 26px;gap:6px;padding:11px 8px;font-size:11px}.entry time,.entry b{font-size:10px}.entry span:last-child{display:none}#graph{justify-content:start}.legend{padding:10px 12px;gap:10px}.legend small{margin-left:0}.kpis span{font-size:12px}td,th{padding:10px}#spark{width:32%}}
+@media(max-width:740px){.top{justify-content:center}.kpis{grid-template-columns:repeat(2,1fr);gap:8px}.modes button{padding:6px 12px}.bar{padding:12px}.meter{gap:8px}.group{gap:8px}h1{font-size:14px}.entry{grid-template-columns:58px 94px minmax(0,1fr) minmax(72px,30%);gap:6px;padding:11px 8px;font-size:11px}.entry time,.entry b{font-size:10px}.entry span:last-child{display:none}#graph{justify-content:start}.legend{padding:10px 12px;gap:10px}.legend small{margin-left:0}.kpis span{font-size:12px}td,th{padding:10px}#spark{width:32%}}
 </style>
 </head>
 <body>
@@ -64,7 +64,7 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
 <div class="table"><table><thead><tr><th>Scope</th><th>Target ref</th><th>Detector / Reason</th><th>TTL</th><th>Operator actions</th></tr></thead><tbody id="blocks"></tbody></table></div>
 <div id="pages"></div>
 </section>
-<footer class="row"><small>Allowlist pauses D05 detection for 15 min. Existing blocks stay in force until unblocked or expired.</small><small id="stamp"></small></footer>
+<footer class="row"><small>Allowlist pauses D05 and D08–D10 detection for 15 min. Existing blocks stay in force until unblocked or expired.</small><small id="runtime"></small><small id="stamp"></small></footer>
 </main>
 <div id="notice" role="status"></div>
 <dialog id="details"><div class="row"><h2 id="heading"></h2><button id="close">Close ×</button></div><pre id="data"></pre></dialog>
@@ -167,6 +167,7 @@ function summary(){
  $('trend').setAttribute('points',trend.map((v,i)=>[100-4*(trend.length-i-1),33-v/high*30].join(',')).join(' '));
  text('scope',model.known_benign_disrupted!=null?'Labeled demo  ·  Known Benign Disrupted  '+fmt(model.known_benign_disrupted):
   'Scope Breakdown  ·  session '+(s.session||0)+' / fingerprint_net '+(s.fingerprint_net||0)+' / honey_key '+(s.honey_key||0)+' / network '+(s.network||0));
+ text('runtime','Rules v'+model.rules_version+' ('+model.rules_hash.slice(0,8)+') · Store: '+model.store_backend);
  text('context',model.tenant_ref+'  ·  '+fmt(model.total_requests)+' requests  ·  revision '+model.revision);
  text('stamp',new Date().toISOString().slice(11,19)+' UTC');
  for(const b of modes)b.setAttribute('aria-pressed',b.dataset.mode===model.mode);
@@ -216,6 +217,12 @@ function graph(){
   svg(marker,'text',{'text-anchor':'middle',y:37},revoked?'AUTO-REVOKED · CONTAMINATED':e.state.replaceAll('_',' ').toUpperCase());
  }
 }
+const reasons={
+ bola_unauthorized_sweep:'D05 / Denied sweep',honey_key_submitted:'D06 / Honey key',confirmed_policy_violation:'D03 / Policy violation',
+ path_sweep_burst:'D08 / Path sweep',path_sweep_velocity:'D08 / Path velocity',multi_toolchain_burst:'D09 / Multi-toolchain',
+ api_exfiltration_budget:'D10 / Exfil budget',api_exfiltration_warning:'D10 / Exfil warning',graphql_policy_block:'D10 / GraphQL policy',
+ graphql_abuse:'D10 / GraphQL abuse',decoy_simulated_write:'D06 / Simulated write'
+};
 function stream(){
  if(!model)return;
  const filter=$('filter').value;
@@ -226,7 +233,7 @@ function stream(){
  for(const d of list){
   const b=button('',()=>inspect('Decision evidence',{decision:d,receipts:(model.remediation_receipts||[]).filter(r=>r.decision_id===d.decision_id)}),'entry');
   b.dataset.decision=d.decision_id;
-  b.append(el('time',d.decided_at.slice(11,19)),el('b',d.action.toUpperCase(),d.action),el('span',d.target_ref||d.scope,'clip'),el('span',d.detector_id||'—','muted'),el('span','›','muted'));
+  b.append(el('time',d.decided_at.slice(11,19)),el('b',d.action.toUpperCase(),d.action),el('span',d.target_ref||d.scope,'clip'),el('span',reasons[d.reason_codes?.[0]]||d.detector_id||'—','muted'),el('span','›','muted'));
   nodes.push(b);
  }
  box.replaceChildren(...(nodes.length?nodes:[el('div','No matching decisions','empty')]));
@@ -244,11 +251,11 @@ function blocks(){
  for(const b of all.slice(page*size,(page+1)*size)){
   const target={scope:b.scope,target_ref:b.target_ref};
   const ttl=Math.max(0,Math.ceil((Date.parse(b.expires_at)-Date.now())/1000));
-  const reason={active_block:manual.get(b.scope+':'+b.target_ref)||'Manual block',bola_unauthorized_sweep:'D05 / Denied sweep',honey_key_submitted:'D06 / Honey key',confirmed_policy_violation:'D03 / Policy violation'}[b.reason]||b.reason;
+  const reason=b.reason==='active_block'?(manual.get(b.scope+':'+b.target_ref)||'Manual block'):(reasons[b.reason]||b.reason);
   const row=el('tr'),ref=el('td'),actions=el('td');
   ref.title=b.target_ref;ref.append(el('span',b.target_ref,'clip'));
   const unblock=button('Unblock',()=>command('blocks',target,'Block removed','DELETE'),'green');
-  const allow=button('Allowlist',()=>command('allowlist',{...target,ttl_seconds:900,reason:'operator_review'},'D05 exemption added for 15 minutes. Current block unchanged.'));
+  const allow=button('Allowlist',()=>command('allowlist',{...target,ttl_seconds:900,reason:'operator_review'},'Detection exemption added for 15 minutes. Current block unchanged.'));
   unblock.dataset.command='unblock:'+b.scope+':'+b.target_ref;
   allow.dataset.command='allow:'+b.scope+':'+b.target_ref;
   actions.append(unblock,allow);

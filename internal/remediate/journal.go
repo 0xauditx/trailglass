@@ -14,23 +14,24 @@ import (
 )
 
 type Receipt struct {
-	ActionID   string        `json:"action_id"`
-	DecisionID string        `json:"decision_id"`
-	TenantRef  string        `json:"tenant_ref"`
-	Adapter    string        `json:"adapter"`
-	Operation  string        `json:"operation"`
-	Scope      enforce.Scope `json:"scope"`
-	TargetRef  string        `json:"target_ref"`
-	DetectorID string        `json:"detector_id,omitempty"`
-	State      string        `json:"state"`
-	Reversible bool          `json:"reversible"`
-	CreatedAt  time.Time     `json:"created_at"`
-	UpdatedAt  time.Time     `json:"updated_at"`
-	ExpiresAt  time.Time     `json:"expires_at"`
-	Attempts   int           `json:"attempts"`
-	LastError  string        `json:"last_error"`
-	Note       string        `json:"note,omitempty"`
-	ItemID     string        `json:"item_id,omitempty"`
+	ActionID    string        `json:"action_id"`
+	DecisionID  string        `json:"decision_id"`
+	TenantRef   string        `json:"tenant_ref"`
+	Adapter     string        `json:"adapter"`
+	Operation   string        `json:"operation"`
+	Scope       enforce.Scope `json:"scope"`
+	TargetRef   string        `json:"target_ref"`
+	DetectorID  string        `json:"detector_id,omitempty"`
+	State       string        `json:"state"`
+	Reversible  bool          `json:"reversible"`
+	CreatedAt   time.Time     `json:"created_at"`
+	UpdatedAt   time.Time     `json:"updated_at"`
+	ExpiresAt   time.Time     `json:"expires_at"`
+	Attempts    int           `json:"attempts"`
+	LastError   string        `json:"last_error"`
+	Note        string        `json:"note,omitempty"`
+	OperationID string        `json:"operation_id,omitempty"`
+	ItemID      string        `json:"item_id,omitempty"`
 }
 
 func (r Receipt) target() enforce.Target {
@@ -88,7 +89,7 @@ func (j *journal) open(path string) (map[string]Receipt, error) {
 		}
 		j.remember(r)
 		// Expired reversible operations still need a confirmed deletion.
-		if r.ExpiresAt.After(now) || (r.Reversible && (r.State == "applied" || r.State == "pending" || r.Operation == "revoke" && r.State == "failed")) {
+		if r.ExpiresAt.After(now) || (r.Reversible && (r.State == "applied" || r.State == "pending" || r.needsRetry())) {
 			latest[r.ActionID] = r
 		} else {
 			delete(latest, r.ActionID)
@@ -130,4 +131,8 @@ func (d *Dispatcher) Receipts() []Receipt {
 	d.log.mu.Lock()
 	defer d.log.mu.Unlock()
 	return append([]Receipt{}, d.log.recent...)
+}
+
+func (r Receipt) needsRetry() bool {
+	return r.State == "failed" && (r.Operation == "revoke" || r.Adapter == "cloudflare" && r.OperationID != "")
 }

@@ -69,6 +69,9 @@ func (s *Server) adapt(r *http.Request) (*http.Request, int, bool) {
 	if err != nil || !strings.HasPrefix(uri, "/") || u.Host != "" {
 		return nil, 0, false
 	}
+	if u.RawQuery == "" && s.edge.Trusted(shield.Peer(r)) && adapter == "envoy" && strings.HasPrefix(suffix, "/envoy/") {
+		u.RawQuery = r.URL.RawQuery
+	}
 	req.URL = u
 	return req, status, true
 }

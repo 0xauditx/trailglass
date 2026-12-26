@@ -1,0 +1,13 @@
+{
+  "version": "2.0",
+  "description": "Read decoys are synthetic. Simulated writes require explicit opt-in, never forward or persist input. Each created template calls for synthetic JSON with a fresh minted Honey-Key, never a real credential.",
+  "routes": [
+    {"path":"/.env","methods":["GET","HEAD"],"simulated_write":false,"content_type":"text/plain","status_code":200,"template_kind":"env"},
+    {"path":"/.git/config","methods":["GET","HEAD"],"simulated_write":false,"content_type":"text/plain","status_code":200,"template_kind":"git_config"},
+    {"path":"/api/v1/internal/admin-keys","methods":["GET","HEAD"],"simulated_write":false,"content_type":"application/json","status_code":200,"template_kind":"admin_keys"},
+    {"path":"/api/v1/mcp/tools","methods":["GET","HEAD"],"simulated_write":false,"content_type":"application/json","status_code":200,"template_kind":"mcp_tools"},
+    {"path":"/swagger-internal.json","methods":["GET","HEAD"],"simulated_write":false,"content_type":"application/json","status_code":200,"template_kind":"swagger"},
+    {"path":"/api/v1/internal/tokens","methods":["POST"],"simulated_write":true,"content_type":"application/json","status_code":201,"template_kind":"token_created"},
+    {"path":"/api/v1/internal/users","methods":["POST"],"simulated_write":true,"content_type":"application/json","status_code":201,"template_kind":"user_created"}
+  ]
+}

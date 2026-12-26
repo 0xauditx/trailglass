@@ -1,40 +1,63 @@
-# Trailglass v1.0
+# Trailglass v2.0 — Real-Time Agentic Attack Behavioral IPS & API Exfiltration Circuit Breaker
 
-**Real-Time Autonomous Attack Shield, Gateway Gatekeeper & Containment Simulation Engine**
+Stop autonomous attacks on HTTP APIs as they unfold, from high-cardinality path sweeps and mixed toolchains to authenticated headless browsers draining records through successful requests. Trailglass runs alongside your WAF, endpoint defenses and application authorization.
 
-Trailglass protects HTTP APIs against behaviors associated with autonomous systems such as ARTEX, Cairn, PentAGI and ARTEMIS. Inspect suspected object sweeps, challenge a client, isolate synthetic credential routes and contain a single session behind a shared exit. HTTP behavior alone cannot identify a particular tool or operator.
-
-| Command | Purpose |
+| Protection | What happens on live traffic |
 |---|---|
-| `shield` | Proxy HTTP and TLS traffic, stream decisions to a local SOC console and enforce scoped restrictions |
-| `authorize` | Return inline decisions to Envoy, Nginx and Traefik |
-| `remediate` | Dispatch audited Cloudflare list changes, IdP session revocations, alerts and blockfile updates with explicit opt-in |
-| `replay` | Compare containment strategies on recorded evidence and produce review-only plans |
+| **Real-Time Shield** · `shield` | Reverse proxy HTTP or terminate TLS. Challenge suspicious behavior, isolate decoys and block a session behind a shared exit. |
+| **Gateway Gatekeeper** · `authorize` | Return inline decisions to Envoy, Nginx or Traefik. Pair with trusted response observations for record accounting. |
+| **Response-Aware API Exfiltration Circuit Breaker** · D10 | Reserve capacity before admission, count records in streaming JSON or gzip responses and stop subsequent REST or GraphQL requests even after proof of work succeeds. |
+| **Community Rule Packs** · [rules/](rules/behaviors.json) | Tune behavior, client profiles and simulated routes in JSON. Reload validated changes with `SIGHUP` while serving traffic. |
+| **Active Dynamic Remediation** · `remediate` | Dispatch scoped blocks to Cloudflare Rules Lists or Nginx `geo`, request session revocation and notify responders. External writes require explicit opt-in. |
 
-Consider a worker that receives information in one session and another that presents it through a different exit. Now consider a shared cache that accidentally distributes the same response. Trailglass records the apparent connection, revises it as evidence arrives, and shows which sessions each proposed response would affect. **In replay, only an independently confirmed policy violation can qualify a session for review.**
+[Quickstart](#quickstart) · [Deployment](docs/integration.md) · [Architecture](docs/architecture.md) · [Threat model](docs/threat-model.md) · [Evaluation](docs/evaluation.md) · [Limitations](docs/limitations.md)
 
-[Quickstart](#60-second-quickstart) · [Integration](docs/integration.md) · [Threat model](docs/threat-model.md) · [Evaluation](docs/evaluation.md) · [Limitations](docs/limitations.md)
+## Why Trailglass exists
 
-## Four guarantees
+A valid session can request page after page of customer data. Every response can be `200 OK`. An automated client such as a Playwright-controlled browser can complete a JavaScript proof of work and keep reading. The useful question for an intrusion prevention system (IPS) is **how much data has this session already received, and should the next page reach the origin?**
 
-- **Passive by default.** The analysis commands read telemetry. The separate `shield` and `authorize` commands start in shadow mode and require an explicit mode change to enforce decisions.
-- **Contamination-aware correlation.** New marker links are provisional. Excess fan-out revokes them, including links that already completed their observation window.
-- **Explainable evidence.** Inspect detector, trust level, reason codes, revisions and references back to source events. Missing history is explicitly flagged where detected.
-- **Reproducible containment simulation.** Replay a fixed event stream and configuration against three strategies. Every plan is a dry run requiring approval.
+| Existing control | Where visibility or authority ends | What Trailglass adds |
+|---|---|---|
+| Web application firewall (WAF) | A per-request rule can accept every page of an authorized export. | D10 accounts for response volume across requests by scope and route. |
+| Endpoint detection and response (EDR) | A remote browser may run on hardware outside the defender’s control. | The HTTP edge sees requests, denials and returned records. |
+| Proof-of-work (PoW) bot shields such as Anubis | A solved challenge demonstrates computational work. It confers no entitlement to bulk access. | A pass can suppress a repeat challenge while the record budget still applies. |
+| Static detection rule repositories | Rules need an execution engine, state and an enforcement point. | Live workers evaluate windows and apply scoped decisions inline. |
+| Honeypots and active countermeasures | An isolated lure alone cannot restrict a production session. Acting on third-party systems can exceed legal authority. | Synthetic routes stay on infrastructure you control. Verified Honey-Key submissions can trigger local containment. No hack-back. |
 
-## 60-second quickstart
+### Three signals worth separating
 
-From a checkout with Go 1.24+ and Make, build the single binary. No external Go modules, accounts or services are required.
+- **D08 · Path Sweep & Error-Velocity.** Count distinct cleaned paths and selected origin errors together. No enterprise URL dictionary is required. Discounting 429s prevents throttling from feeding the error counter.
+- **D09 · Multi-Toolchain Concurrency.** Detect bursts of different tool families behind one exit. Browser diversity alone is insufficient under the defaults. D09 can challenge only. Separately, D07 can flag a browser claim paired with the supplied `go-mitmproxy`-style `JA4_c` sample `ab7e3b40a677`. The sample cannot identify a tool or authorize a block.
+- **D10 · API Exfiltration.** In the [TLS evaluation](docs/evaluation.md#tls-loopback-evaluation), the client solved the challenge on page 6. Page 10 brought delivery to 500 records and triggered a webhook before page 11. The remaining 500 records stayed at the origin. This is a circuit breaker. Bytes already streamed cannot be recalled.
+
+## Quickstart
+
+Build from the repository root with Go 1.24+ and Make. [go.mod](go.mod) has zero external Go requirements. [The build](Makefile) produces one `CGO_ENABLED=0` executable. The [Linux container](Dockerfile) uses a static binary and a non-root runtime.
 
 ```sh
 make build
 export PATH="$PWD/build:$PATH"
-trailglass demo --live
+./build/trailglass eval
+./build/trailglass demo --live --no-serve
 ```
 
-Open [the live SOC console](http://127.0.0.1:8787/). Review the linked and revoked worker pairs, inspect a decision, unblock Worker_2 and switch between shadow, challenge and enforce. The demo grants local operators access to its disposable fixtures. All requests stay on loopback. Stop with Ctrl-C.
+`eval` exercises six TLS scenarios on loopback. The [evaluation guide](docs/evaluation.md#tls-loopback-evaluation) explains the measurements from this run.
 
-For the checked burst alone, run `trailglass demo --live --no-serve`. This is the measured output.
+```text
+TRAILGLASS · Local loopback evaluation · TLS · enforce
+Test  Scenario                  Sent Origin 429 403  Measurements
+PASS  S1 D08 Path sweep           50     24  15  11  first block #40 in 19.375 ms, dynamic IP remediated=true
+PASS  S2 D09/D07 Tools + JA4_c     5      2   3   0  proxy suspected=true, JA4_c fixture mismatch=true
+PASS  S3 D10 Gzip pagination      22     10   1  10  500/1000 records delivered, 500 prevented, response webhook=true
+PASS  S4 D10 GraphQL               3      1   1   1  introspection=429, batch origin hits=0, body preserved=true
+PASS  S5 D06/D02 Decoy             2      0   0   1  write=201, replay=403, cross-worker evidence=true
+PASS  S6 Office NAT + CI          27     27   0   0  benign disrupted=0/27 (0.00% false positives)
+S6 p50/p99 · through Shield 0.257/1.455 ms · overhead vs direct TLS 0.114/0.610 ms
+6/6 passed · Sent includes verification traffic · Origin counts upstream hits
+Measured on local loopback evaluation harness only; validate in shadow mode on production traffic before enforcing.
+```
+
+`demo --live --no-serve` runs a separate HTTP demonstration and exits after printing the results.
 
 ```text
 TRAILGLASS · LIVE SHIELD · loopback HTTP
@@ -47,15 +70,31 @@ PASS  E  Operator unblock    403 → 200 · Nginx entry removed
 6/6 passed · 55 origin hits · 2 webhook deliveries · 0 degraded
 ```
 
-The demo counts every origin hit and verifies every expected bypass of the origin. Cache readers receive a tag derived from a synthetic credential. A trusted observer reports the matching marker. The readers never submit it for authentication. [Evaluation](docs/evaluation.md) explains the timing of the denial and challenge.
+These are synthetic checks. Neither run measures a production false-positive rate. For the interactive version run `trailglass demo --live` and open `http://127.0.0.1:8787/` on a trusted machine. The demo grants local visitors access to disposable fixtures. Stop with Ctrl-C.
 
-### Seeded replay
+### Put Shield in front of a test origin
+
+With an HTTP service already listening on port 9000, run
 
 ```sh
-trailglass demo --seed 42
+trailglass shield --upstream http://127.0.0.1:9000 --listen 127.0.0.1:8080 --mode shadow --session-cookie sid --console-listen 127.0.0.1:8787
 ```
 
-Open [the local Web Console](http://127.0.0.1:8787/) and stop the demo with Ctrl-C. For a terminal-only run add `--no-serve`. The following is the observed stdout from the synthetic demo on Go 1.26.4 darwin/arm64, `CGO_ENABLED=0` and `-trimpath`.
+Send test traffic through port 8080. Use the operator credential printed to private stderr at startup to review `would_action` on the loopback console. Validate session identity, proxy trust, route templates and legitimate exports before advancing from `shadow` to `challenge` to `enforce`. **Opted-in simulated writes are isolated even in shadow.** Leave them disabled until you have reserved those routes.
+
+### Deploy and operate
+
+Use [one runtime configuration](examples/config/trailglass.runtime.example.json) with `--runtime-config`. Choose a private `--state-dir` for a versioned `0600` keystore and single-writer file storage. For replicas, provision matching keys and a standalone Redis or Valkey endpoint via `--store-url`. Restriction reads use a local cache. Budget reservations still contact the store.
+
+Follow the [rollout guide](docs/integration.md) for [Helm](charts/trailglass/values.yaml), [systemd](examples/systemd/trailglass.service), [Valkey + Shield Compose](examples/docker-compose/docker-compose.shield.yml) and [dynamic external blocking](docs/integration.md#dynamic-remediation).
+
+## Pre-Deployment Shadow Validation & Blast-Radius Replay
+
+Use live shadow decisions to tune protections. Separately, replay historical evidence to compare the reach of network, session and evidence-qualified plans. Only an independent trusted policy violation can qualify a session for replay review. Shared marker links can be revoked when a cache distributes the same response. Replay never dispatches a block.
+
+```sh
+./build/trailglass demo --seed 42 --no-serve
+```
 
 ```text
 TRAILGLASS · enterprise-demo · seed 42 · 1024 sessions · PASSIVE / DRY RUN
@@ -67,86 +106,15 @@ session                        3         2           1         0             6
 evidence_qualified             1         0           1         0             1
 ```
 
-1. In the **Evidence Graph**, select the verified flow from A to B across exits. B has its own policy violation. A stays outside the plan.
-2. Follow C's marker in the **Evidence Timeline**. Reuse across D, E and F triggers a fan-out warning and automatic revocation. Examine the reasons and event references.
-3. Compare the **three-strategy blast-radius simulator** rows. In this fixture, a network restriction would include 383 known benign sessions. The evidence-qualified review targets B alone.
-4. Open **Review Export** to preview canonical JSON, Nginx comments, Envoy RBAC, Cloudflare WAF or webhook review data. Nothing is installed or sent.
-
-## How it fits
-
-```text
- Nginx / Envoy JSON logs       Canonical JSONL or HTTP NDJSON
-           |                         ^              |
-           v                         |              v
-    gateway adapters         optional app       validator
-           |                 + pkg/marker           |
-           +-----------------------+----------------+
-                                   v
-                     tenant-scoped event history
-                                   |
-             progression / marker graph / tripwire / intel
-                                   |
-                    findings and evidence revisions
-                                   |
-                   independent session policy check
-                                   |
-                   dry-run plans + impact simulator
-                                   |
-                local console / reports / review files
-```
-
-The diagram shows the shared engine. `ingest` streams findings, `replay` computes offline reports and `serve` hosts the HTTP receiver and console. [Architecture](docs/architecture.md) describes ordering, retention and [JSON contracts](schemas/).
-
-| Control | Typical observation or decision point | Role alongside Trailglass |
-|---|---|---|
-| Trailglass | Request facts, response observations and session-level evidence | Apply scoped live defenses or simulate interventions offline |
-| WAF | HTTP request or response at a gateway | Apply inline HTTP policies and provide access telemetry |
-| EDR | Processes, files and activity on endpoints | Supply host context and endpoint response capabilities |
-| Static SIEM rules | Configured conditions over collected records | Alert on defined matches and retain investigation history |
-| Standalone honeypots | Interaction with a monitored decoy | Supply observations for independent review |
-| CrowdSec-style IP bouncers | Enforcement component consuming address-based decisions | Apply network decisions where configured |
-
-Use existing WAF and endpoint controls alongside the shield. Cloudflare integration updates a dedicated list used by an existing rule.
-
-## Measured performance
-
-Local `Decide` averaged **3.422 µs** with a **19.209 µs p99** in a separate 10,000-call sample. Successful PoW verification averaged **1.049 µs** including replay-cache reset. These in-process timings exclude the network, client computation and remote adapter delivery.
-
-**Synthetic workload only.** One run per profile and seed on Go 1.26.4 darwin/arm64, `CGO_ENABLED=0` and `-trimpath`. Latencies are histogram upper bounds. The core benchmark times in-memory processing and clock advancement. `end_to_end` adds JSON serialization, parsing and validation. Neither measures network service throughput.
-
-| Profile | Seed | Sessions | Events | Timed ms | Events/s | p50 / p95 / p99 µs ≤ | Peak RSS MiB | Heap in use MiB |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| core | 42 | 300,000 | 1,227,400 | 4,199.50 | 292,273 | 3 / 4 / 9 | 81.41 | 39.15 |
-| core (holdout) | 1337 | 300,000 | 1,227,400 | 4,259.70 | 288,143 | 3 / 5 / 9 | 87.16 | 39.43 |
-| end_to_end | 42 | 30,000 | 122,740 | 2,313.47 | 53,054 | 20 / 25 / 60 | 66.80 | 40.35 |
-| saturation | 42 | 20,000 | 81,824 | 261.92 | 312,405 | 3 / 5 / 9 | 35.52 | 8.61 |
-
-Both core runs measured policy recall and precision of 1, session false-positive rate of 0 and 4,600 incorrect provisional links with zero incorrect active links at decision. The generator supplies explicit trusted policy violations. **These observations do not establish a production false-positive rate.** Under saturation, all 306 expected contaminations triggered revocations, while only 34.31% remained in memory at decision. See [dataset, metrics, collateral impact and reproduction commands](docs/evaluation.md).
-
-## Adopt in two stages
-
-### Day 1 — read existing events
-
-Start with a [synthetic canonical stream](examples/config/review.jsonl). Use fresh report and export filenames.
-
-```sh
-trailglass replay --input examples/config/review.jsonl --strict \
-  --config examples/config/trailglass.example.json \
-  --report impact.json --export-format canonical --export-out review.jsonl
-```
-
-Then connect [Nginx](examples/nginx/), [Envoy](examples/envoy/) or canonical JSONL via `ingest`. For live HTTP NDJSON run `trailglass serve` and post canonical events to `http://127.0.0.1:8788/v1/events`. The console is on loopback port 8787. A Linux [Compose sidecar](examples/docker-compose/) is also available. Gateway observations alone produce no policy plan. Keep trust assignment and pseudonymization under your control.
-
-### Day 2 — add verified information flow
-
-Use [pkg/marker](pkg/marker/) and the [Go middleware example](examples/middleware-go/) on selected authenticated routes. Issue signed opaque markers with private, non-storable responses. Verify returns in the intended tenant and purpose. Emit only pseudonymous references. Monitor delivery loss, unexpected fan-out and retractions before using links as context. See the [integration guide](docs/integration.md) for collector configuration, key handling and the review workflow.
+Here a network action would affect 383 labeled benign sessions. The qualified plan selects only B. See the [offline benchmark methodology](docs/evaluation.md#offline-benchmarks) for `bench` throughput, eviction effects and label assumptions.
 
 ## CLI reference
 
-Use `trailglass <command> --help` for command-specific flags. `version` takes no flags. Default addresses are numeric loopback IPs.
+Use `trailglass shield --help` or `trailglass authorize --help` for deployment flags. `version` takes no flags. Default addresses are numeric loopback IPs.
 
 | Command | Flags and behavior |
 |---|---|
+| `eval` | Run the TLS loopback suite. Use `--json` for stdout or `--output FILE` for a new report |
 | `version` | Print version, commit, build time and Go runtime metadata as JSON |
 | `demo` | `--live` for loopback HTTP or `--seed 42` for passive replay, `--listen 127.0.0.1:8787`, `--no-serve` to exit after the report |
 | `ingest` | Shared input flags below, plus `--follow` for an existing regular file |
@@ -158,24 +126,6 @@ Use `trailglass <command> --help` for command-specific flags. `version` takes no
 | `shield` | `--upstream URL`, `--listen 127.0.0.1:8080`, optional `--tls-cert FILE --tls-key FILE`, `--console-listen ADDR` for the loopback war room, optional `--operator-token-file FILE`, `--fail-open=true` |
 | `authorize` | `--listen 127.0.0.1:8790`, `--adapter envoy\|nginx\|traefik`, `--token-file FILE` required off loopback and for observations |
 | `remediate` | `--config FILE --input FILE\|- --journal FILE`, defaults to `--dry-run`, requires `--enable-apply` for writes |
-
-### Real-time protection
-
-Start on an isolated listener with a local origin. Review `would_action` in the snapshot before enabling challenges or blocks.
-
-```sh
-trailglass shield --upstream http://127.0.0.1:9000 --mode shadow --session-cookie sid --console-listen 127.0.0.1:8791
-```
-
-The shield prints its ephemeral operator credential once to stderr unless a token file is supplied. The live demo alone offers automatic local sign-in. Both `shield` and `authorize` support `--remediate-config FILE` with a second explicit `--enable-apply` for external actions. [Read the deployment guide](docs/integration.md#v10-live-http-protection) before enabling writes. Session revocation cannot be undone.
-
-Both commands accept `--tenant`, the existing engine `--config`, and `--mode`. In `shadow`, business requests including decoy paths continue to the origin. In `challenge`, the service issues proofs of work, isolates registered decoys and counts hard blocks as `would_block`. In `enforce`, hard blocks return 403. Check for route conflicts before opting into `--decoy-paths default` or supplying a comma-separated list. Reserve `/__trailglass/pow/verify` for proof submissions. Use HTTPS outside loopback.
-
-Use `--session-cookie` for HMAC pseudonyms or configure `--session-header`, `--actor-header` and `--workload-header` with `--trusted-proxies` CIDRs. Trusted peers must overwrite these headers and forwarded metadata. Without a session identity, clients with the same network, JA4 and user-agent class share a bucket. Proofs, passes, Honey-Keys, audit and block state are process-local. Route related requests to one instance. Restarts invalidate these credentials and clear state.
-
-Send GET or POST to `/v1/authorize` or append `/envoy`, `/nginx` or `/traefik`. Forward the original method, URI, protocol and client address from a trusted gateway. Keep the authorization service private. With a token file, inject its Bearer credential on every subrequest, including the verification endpoint. Set `X-Trailglass-Auth: Bearer <GATEWAY_TOKEN>` separately to preserve the client Authorization header for honey-key detection. Never expose the service token to clients. Forward challenge responses and verification cookies to the browser. Map Nginx 403 with `X-Trailglass-Action: challenge` to 429. A decoy authorization returns 403 to prevent origin access.
-
-POST authenticated JSON to `/v1/observe` using `request_id` and `session_ref` from `X-Trailglass-Request` and `X-Trailglass-Session`, plus `status`, `route_group`, `route_template` and `object_id` as applicable. For anonymous clients, send `fingerprint_ref` from `X-Trailglass-Fingerprint` in place of `session_ref`. Only a trusted policy source should set `trusted_violation` and `policy_violation_ref`. A 202 acknowledges receipt. Monitor `observation_drops` for queue saturation.
 
 ### Shared flags for ingest and replay
 
@@ -194,6 +144,6 @@ Export formats are `canonical`, `nginx`, `envoy_rbac`, `cloudflare_waf` and `web
 
 ## Project resources
 
-- [Documentation](docs/) · [Architecture](docs/architecture.md) · [Threat model](docs/threat-model.md) · [Operational limits](docs/limitations.md)
-- [Schemas](schemas/) · [Integration examples](examples/) · [Evaluation methodology](docs/evaluation.md)
+- [Deployment guide](docs/integration.md) · [Architecture](docs/architecture.md) · [Threat model](docs/threat-model.md) · [Operational limits](docs/limitations.md)
+- [Schemas](docs/architecture.md#json-contracts) · [Gateway example](examples/envoy/ext_authz.yaml) · [Evaluation methodology](docs/evaluation.md)
 - [Security and private reporting](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Apache-2.0 license](LICENSE)

@@ -79,8 +79,32 @@ func FuzzJA4(f *testing.F) {
 		got := JA4(h)
 		slices.Reverse(h.Extensions)
 		slices.Reverse(h.CipherSuites)
-		if len(got) != 36 || got[10] != '_' || got[23] != '_' || got != JA4(h) {
+		if !ParseJA4(got).Valid || len(got) != 36 || got[10] != '_' || got[23] != '_' || got != JA4(h) {
 			t.Fatal("invalid or unstable fingerprint")
+		}
+	})
+}
+
+func TestParseJA4(t *testing.T) {
+	want := ParsedJA4{Raw: chromeJA4, A: "t13d1516h2", B: "8daaf6152771", C: "02713d6af862", Proto: "t", Version: "13", SNI: "d", ALPN: "h2", Ciphers: 15, Extensions: 16, Valid: true}
+	if got := ParseJA4(chromeJA4); got != want {
+		t.Fatalf("%+v", got)
+	}
+	for _, raw := range []string{"", "unknown", chromeJA4 + "0", chromeJA4[:35] + "g", "q99" + chromeJA4[3:], "t13d-1" + chromeJA4[6:], "x" + chromeJA4[1:], strings.ReplaceAll(chromeJA4, "_", "-")} {
+		if got := ParseJA4(raw); got != (ParsedJA4{Raw: raw}) {
+			t.Errorf("accepted %q", raw)
+		}
+	}
+}
+
+func FuzzParseJA4(f *testing.F) {
+	for _, seed := range []string{"", chromeJA4, "t13d1516h2_8daaf6152771_ab7e3b40a677", "invalid"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, raw string) {
+		p := ParseJA4(raw)
+		if p.Raw != raw || p.Valid && (p.A+"_"+p.B+"_"+p.C != raw || p.Ciphers > 99 || p.Extensions > 99) || !p.Valid && p.C != "" {
+			t.Fatal("inconsistent JA4")
 		}
 	})
 }

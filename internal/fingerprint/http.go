@@ -15,7 +15,7 @@ func ClassifyUA(ua string) string {
 		return "authorized_bot"
 	case strings.Contains(s, "go-http-client/"):
 		return "script_go"
-	case strings.Contains(s, "python"), strings.Contains(s, "httpx/"), strings.Contains(s, "aiohttp/"):
+	case strings.Contains(s, "python"), strings.Contains(s, "httpx/"), strings.Contains(s, "aiohttp/"), strings.HasPrefix(s, "requests/"):
 		return "script_python"
 	case strings.Contains(s, "curl/"):
 		return "script_curl"

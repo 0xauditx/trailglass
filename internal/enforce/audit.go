@@ -9,22 +9,26 @@ import (
 // DecisionRecord contains opaque references only. No paths, raw identities,
 // credential fields or user-supplied text enter the audit stream.
 type DecisionRecord struct {
-	JA4             string    `json:"ja4,omitempty"`
-	DecidedAt       time.Time `json:"decided_at"`
-	DecisionID      string    `json:"decision_id"`
-	TenantRef       string    `json:"tenant_ref"`
-	Mode            Mode      `json:"mode"`
-	Action          Action    `json:"action"`
-	WouldAction     Action    `json:"would_action"`
-	Scope           Scope     `json:"scope"`
-	TargetRef       string    `json:"target_ref"`
-	DetectorID      string    `json:"detector_id"`
-	ReasonCodes     []string  `json:"reason_codes"`
-	EvidenceRefs    []string  `json:"evidence_refs"`
-	PolicyVersion   string    `json:"policy_version"`
-	ExpiresAt       time.Time `json:"expires_at"`
-	Degraded        bool      `json:"degraded"`
-	IssuedMarkerRef string    `json:"issued_marker_ref,omitempty"`
+	// Transport-only settlement data is never serialized into the audit stream.
+	ReservedCost    int64         `json:"-"`
+	BudgetRouteKey  string        `json:"-"`
+	BudgetWindow    time.Duration `json:"-"`
+	JA4             string        `json:"ja4,omitempty"`
+	DecidedAt       time.Time     `json:"decided_at"`
+	DecisionID      string        `json:"decision_id"`
+	TenantRef       string        `json:"tenant_ref"`
+	Mode            Mode          `json:"mode"`
+	Action          Action        `json:"action"`
+	WouldAction     Action        `json:"would_action"`
+	Scope           Scope         `json:"scope"`
+	TargetRef       string        `json:"target_ref"`
+	DetectorID      string        `json:"detector_id"`
+	ReasonCodes     []string      `json:"reason_codes"`
+	EvidenceRefs    []string      `json:"evidence_refs"`
+	PolicyVersion   string        `json:"policy_version"`
+	ExpiresAt       time.Time     `json:"expires_at"`
+	Degraded        bool          `json:"degraded"`
+	IssuedMarkerRef string        `json:"issued_marker_ref,omitempty"`
 }
 
 func (d DecisionRecord) Clone() DecisionRecord {

@@ -13,6 +13,7 @@ import (
 	"github.com/0xauditx/trailglass/internal/engine"
 	"github.com/0xauditx/trailglass/internal/event"
 	"github.com/0xauditx/trailglass/internal/evidence"
+	"github.com/0xauditx/trailglass/internal/rules"
 	"github.com/0xauditx/trailglass/internal/state"
 )
 
@@ -25,17 +26,21 @@ type job struct {
 }
 
 type Coordinator struct {
-	opt     Options
-	current atomic.Value
-	blocks  *enforce.Blocks
-	audit   *enforce.Audit
-	seed    maphash.Seed
-	shards  [8]chan job
-	stop    chan struct{}
-	once    sync.Once
-	wg      sync.WaitGroup
-	rateMu  sync.Mutex
-	buckets [10]struct {
+	rules                    atomic.Pointer[rules.Snapshot]
+	actions                  chan responseAction
+	actionsDone              chan struct{}
+	actionDrops, storeErrors atomic.Uint64
+	opt                      Options
+	current                  atomic.Value
+	blocks                   *enforce.Blocks
+	audit                    *enforce.Audit
+	seed                     maphash.Seed
+	shards                   [8]chan job
+	stop                     chan struct{}
+	once                     sync.Once
+	wg                       sync.WaitGroup
+	rateMu                   sync.Mutex
+	buckets                  [10]struct {
 		tick  int64
 		count uint64
 	}
@@ -69,11 +74,35 @@ func New(o Options) (*Coordinator, error) {
 	if !o.Mode.Valid() || o.QueueSize < 1 || o.QueueSize > 65536 || o.Timeout <= 0 || o.SweepThreshold < 1 || o.SweepThreshold >= 64 || o.DenialThreshold < 1 || o.DenialThreshold > 64 || o.SweepWindow <= 0 || o.Engine.Validate() != nil {
 		return nil, config.ErrInvalid
 	}
-	c := &Coordinator{opt: o, blocks: enforce.NewBlocks(65536), audit: enforce.NewAudit(o.Engine.MaxAuditRecords), seed: maphash.MakeSeed(), stop: make(chan struct{})}
+	if o.Rules == nil {
+		var err error
+		o.Rules, err = rules.Load("")
+		if err != nil {
+			return nil, err
+		}
+	}
+	if o.StoreBackend == "" {
+		o.StoreBackend = "memory"
+	}
+	c := &Coordinator{opt: o, audit: enforce.NewAudit(o.Engine.MaxAuditRecords), seed: maphash.MakeSeed(), stop: make(chan struct{})}
+	if !c.SetRules(o.Rules) {
+		return nil, config.ErrInvalid
+	}
+	var backend enforce.RestrictionBackend
+	if o.SyncedBlocks != nil {
+		backend = restrictionBackend{o.SyncedBlocks, &c.storeErrors}
+	}
+	c.blocks = enforce.NewBlocksWithBackend(65536, backend)
+	if o.OnAction != nil {
+		c.actions = make(chan responseAction, o.QueueSize)
+		c.actionsDone = make(chan struct{})
+		go c.dispatchActions()
+	}
 	c.SetMode(o.Mode)
 	for i := range c.shards {
 		w := &worker{c: c, jobs: make(chan job, o.QueueSize)}
 		cfg := o.Engine
+		w.initWindows(max(1, cfg.MaxActiveSessions/len(c.shards)), cfg.MaxTenantShare)
 		w.sweeps = state.NewCache(max(1, cfg.MaxActiveSessions/len(c.shards)), cfg.MaxTenantShare, func(state.Key, *sweep, state.Removal) {})
 		w.signals = state.NewCache(max(1, cfg.MaxActiveSessions/len(c.shards)), cfg.MaxTenantShare, func(state.Key, signal, state.Removal) {})
 		var err error
@@ -89,7 +118,25 @@ func New(o Options) (*Coordinator, error) {
 	return c, nil
 }
 
-func (c *Coordinator) Close() { c.once.Do(func() { close(c.stop); c.wg.Wait() }) }
+func (c *Coordinator) SetRules(s *rules.Snapshot) bool {
+	if s == nil || s.Hash() == "" {
+		return false
+	}
+	c.rules.Store(s)
+	return true
+}
+func (c *Coordinator) Rules() *rules.Snapshot { return c.rules.Load() }
+
+func (c *Coordinator) Close() {
+	c.once.Do(func() {
+		close(c.stop)
+		c.wg.Wait()
+		if c.actions != nil {
+			close(c.actions)
+			<-c.actionsDone
+		}
+	})
+}
 func (c *Coordinator) shard(tenant string) chan job {
 	return c.shards[maphash.String(c.seed, tenant)%uint64(len(c.shards))]
 }
@@ -104,6 +151,7 @@ func (c *Coordinator) SetMode(m enforce.Mode) bool {
 }
 
 func (c *Coordinator) AddBlock(k enforce.Target, ttl time.Duration) bool { return c.blocks.Add(k, ttl) }
+func (c *Coordinator) TryRemoveBlock(k enforce.Target) bool              { return c.blocks.TryRemove(k) }
 func (c *Coordinator) RemoveBlock(k enforce.Target)                      { c.blocks.Remove(k) }
 func (c *Coordinator) AddAllowlist(k enforce.Target, ttl time.Duration) bool {
 	return c.blocks.AddAllowlist(k, ttl)
@@ -126,9 +174,18 @@ func (w *worker) run() {
 	for {
 		select {
 		case <-w.c.stop:
+			// Finish already admitted observations before the store is closed.
+			for range len(w.jobs) {
+				if j := <-w.jobs; j.resp != nil {
+					w.observe(*j.resp, time.Now().UTC())
+				}
+			}
 			return
 		case j := <-w.jobs:
 			now := time.Now().UTC()
+			w.paths.Advance(now)
+			w.families.Advance(now)
+			w.routes.Advance(now)
 			w.sweeps.Advance(now)
 			w.signals.Advance(now)
 			w.engine.AdvanceClock(now)
@@ -241,10 +298,16 @@ func basis(d *Decision, r RequestFacts, reason string) {
 		d.DetectorID = "D03"
 	case enforce.Sweep, enforce.DeniedSweep:
 		d.DetectorID = "D05"
-	case enforce.HoneyRoute, enforce.HoneySubmit:
+	case enforce.HoneyRoute, enforce.HoneySubmit, enforce.SimulatedWrite:
 		d.DetectorID = "D06"
 	case enforce.Mismatch:
 		d.DetectorID = "D07"
+	case enforce.PathSweepChallenge, enforce.PathSweepBlock:
+		d.DetectorID = "D08"
+	case enforce.MultiToolchain:
+		d.DetectorID = "D09"
+	case enforce.ExfilChallenge, enforce.ExfilBlock, enforce.GraphQLAbuse, enforce.GraphQLBlock:
+		d.DetectorID = "D10"
 	}
 	d.Action, d.WouldAction = enforce.Resolve(d.Mode, reason, r.IsChallengeEligible, r.PoWPassed)
 }
@@ -269,7 +332,9 @@ func (c *Coordinator) fallback(r RequestFacts) Decision {
 	d := c.base(r)
 	d.Degraded = true
 	// A timeout cannot override a local, already verified restriction.
-	if r.IsDecoyRoute && d.Mode == enforce.ModeChallenge {
+	if r.IsSimulatedWrite {
+		c.apply(&d, r, enforce.SimulatedWrite)
+	} else if r.IsDecoyRoute && d.Mode == enforce.ModeChallenge {
 		c.apply(&d, r, enforce.HoneyRoute)
 	} else if b, ok := c.active(r); ok {
 		c.existing(&d, r, b)
@@ -288,7 +353,12 @@ func (c *Coordinator) fallback(r RequestFacts) Decision {
 
 func (c *Coordinator) Decide(ctx context.Context, r RequestFacts) Decision {
 	c.requestRate(true)
+	// Keep request-side thresholds and the reservation on the same version.
+	r.pack = c.Rules()
 	d := c.dispatch(ctx, r)
+	if c.opt.Budgets != nil && d.Action == enforce.ActionAllow && !d.Degraded && r.WorkloadClass != "authorized_batch" && !c.exempt(r) {
+		c.reserve(ctx, r, &d)
+	}
 	switch d.Action {
 	case enforce.ActionBlock:
 		c.blocked.Add(1)
@@ -306,9 +376,7 @@ func (c *Coordinator) Decide(ctx context.Context, r RequestFacts) Decision {
 		c.wouldBlock.Add(1)
 	}
 	c.audit.Add(d)
-	if c.opt.OnAction != nil {
-		c.opt.OnAction(d.Clone())
-	}
+	c.notify(d, r.NetworkRef)
 	return d
 }
 
@@ -339,7 +407,8 @@ func (c *Coordinator) dispatch(ctx context.Context, r RequestFacts) Decision {
 
 // Snapshot takes an ordered copy on each owner. No worker state escapes.
 func (c *Coordinator) Snapshot() LiveSnapshot {
-	s := LiveSnapshot{Mode: c.mode(), Counters: map[string]uint64{}, BlastRadiusSummary: map[string]int{}}
+	pack := c.Rules()
+	s := LiveSnapshot{RulesHash: pack.Hash(), RulesVersion: pack.Version(), StoreBackend: c.opt.StoreBackend, Mode: c.mode(), Counters: map[string]uint64{}, BlastRadiusSummary: map[string]int{}}
 	for _, ch := range c.shards {
 		out := make(chan engine.Snapshot, 1)
 		select {
@@ -363,13 +432,20 @@ func (c *Coordinator) Snapshot() LiveSnapshot {
 	s.PoWSolved, s.Degraded = c.solved.Load(), c.degraded.Load()
 	s.Counters["observation_drops"], s.Counters["invalid_events"], s.Counters["would_block"], s.Counters["block_capacity_errors"] = c.dropped.Load(), c.invalid.Load(), c.wouldBlock.Load(), c.overflow.Load()
 	s.ActiveBlocks = c.blocks.List()
+	s.Counters["action_drops"] = c.actionDrops.Load()
+	s.Counters["store_errors"] = c.storeErrors.Load()
+	if c.opt.SyncedBlocks != nil && c.opt.SyncedBlocks.Err() != nil {
+		s.Counters["store_sync_error"] = 1
+	}
 	for _, b := range s.ActiveBlocks {
 		s.BlastRadiusSummary[string(b.Scope)]++
 	}
 	s.RecentDecisions = c.audit.List()
 	// Project only the bounded audit tail. Replay findings remain untouched.
 	for _, d := range s.RecentDecisions {
-		if d.DetectorID != "D05" && d.DetectorID != "D06" && d.DetectorID != "D07" {
+		switch d.DetectorID {
+		case "D05", "D06", "D07", "D08", "D09", "D10":
+		default:
 			continue
 		}
 		confidence := "medium"

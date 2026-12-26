@@ -7,14 +7,17 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/0xauditx/trailglass/internal/config"
 	"github.com/0xauditx/trailglass/internal/enforce"
 )
 
@@ -211,4 +214,336 @@ func TestBoundedAdmission(t *testing.T) {
 		x.cancel = true
 	}
 	d.mu.Unlock()
+}
+
+func TestIPResolver(t *testing.T) {
+	r := NewIPResolver(2)
+	addr := netip.MustParseAddr("::ffff:192.0.2.7")
+	r.Observe("first", "ref", addr, 0)
+	if _, ok := r.Resolve("other", "ref"); ok {
+		t.Fatal("cross-tenant resolution")
+	}
+	if got, ok := r.Resolve("first", "ref"); !ok || got != addr.Unmap() {
+		t.Fatal(got)
+	}
+	r.Observe("first", "invalid", netip.Addr{}, 0)
+	r.Observe("first", "zone", netip.MustParseAddr("fe80::1%example"), 0)
+	r.Observe("second", "ref", addr, 0)
+	r.Observe("first", "ref", addr, 0)
+	r.Observe("first", "short", addr, time.Millisecond)
+	if _, ok := r.Resolve("second", "ref"); ok {
+		t.Fatal("capacity exceeded")
+	}
+	time.Sleep(2 * time.Millisecond)
+	if _, ok := r.Resolve("first", "short"); ok {
+		t.Fatal("expired address")
+	}
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r.Observe("first", "ref", addr, 0)
+			if got, ok := r.Resolve("first", "ref"); !ok || got != addr.Unmap() {
+				t.Error("lost update")
+			}
+		}()
+	}
+	wg.Wait()
+	b, err := json.Marshal(Config{Resolver: r, Cooldown: config.Duration(time.Second), SweepInterval: config.Duration(time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b, []byte("192.0.2")) || bytes.Contains(b, []byte("Resolver")) {
+		t.Fatal("serialized resolver")
+	}
+}
+
+func readTestFile(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func lastReceipt(t *testing.T, d *Dispatcher) Receipt {
+	t.Helper()
+	rows := d.Receipts()
+	if len(rows) == 0 {
+		t.Fatal("missing receipt")
+	}
+	return rows[len(rows)-1]
+}
+
+func TestDynamicCloudflareRecovery(t *testing.T) {
+	for _, scenario := range []string{"applied", "pending_apply", "pending_delete", "retry_delete", "retry_status"} {
+		t.Run(scenario, func(t *testing.T) {
+			c, v := fixture(t)
+			c.Blockfile = nil
+			c.EnableApply = true
+			c.Cooldown = config.Duration(80 * time.Millisecond)
+			c.SweepInterval = config.Duration(time.Minute)
+			c.Failures = 1
+			c.Resolver = NewIPResolver(4)
+			v.Scope = enforce.Network
+			const ip = "192.0.2.14"
+			c.Resolver.Observe(v.TenantRef, v.TargetRef, netip.MustParseAddr(ip), time.Minute)
+			var posts, deletes, checks, deleteChecks atomic.Int32
+			var restarting atomic.Bool
+			var tag atomic.Value
+			const root = "/accounts/account/rules/lists/"
+			const items = root + "list/items"
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer test" {
+					t.Error("missing authentication")
+				}
+				if restarting.Load() && r.URL.Query().Get("search") != "" {
+					t.Error("attempted IP lookup after restart")
+				}
+				switch r.Method + " " + r.URL.Path {
+				case "GET " + items:
+					if posts.Load() == 0 {
+						if r.URL.Query().Get("search") != ip {
+							t.Error("missing live search")
+						}
+						w.Write([]byte(`{"success":true,"result":[]}`))
+						return
+					}
+					if restarting.Load() && r.URL.Query().Get("cursor") == "" {
+						w.Write([]byte(`{"success":true,"result":[{"id":"foreign","comment":"other"}],"result_info":{"cursors":{"after":"next"}}}`))
+						return
+					}
+					json.NewEncoder(w).Encode(cfResponse[[]listItem]{Success: true, Result: []listItem{{ID: "owned", IP: ip, Comment: tag.Load().(string)}}})
+				case "POST " + items:
+					var payload []listItem
+					if json.NewDecoder(r.Body).Decode(&payload) != nil || len(payload) != 1 || payload[0].IP != ip || !strings.HasPrefix(payload[0].Comment, "trailglass:") {
+						t.Error("incorrect POST")
+						w.WriteHeader(400)
+						return
+					}
+					tag.Store(payload[0].Comment)
+					posts.Add(1)
+					w.Write([]byte(`{"success":true,"result":{"operation_id":"adding"}}`))
+				case "DELETE " + items:
+					var payload struct {
+						Items []listItem `json:"items"`
+					}
+					if json.NewDecoder(r.Body).Decode(&payload) != nil || len(payload.Items) != 1 || payload.Items[0].ID != "owned" || payload.Items[0].IP != "" {
+						t.Error("incorrect DELETE")
+					}
+					if deletes.Add(1) == 1 && scenario == "retry_delete" {
+						w.WriteHeader(503)
+						return
+					}
+					w.Write([]byte(`{"success":true,"result":{"operation_id":"removing"}}`))
+				case "GET " + root + "bulk_operations/adding":
+					data, err := os.ReadFile(c.Journal)
+					if err != nil || !bytes.Contains(data, []byte(`"operation_id":"adding"`)) {
+						t.Error("polled before durable operation ID")
+					}
+					if checks.Add(1) == 1 && scenario == "retry_status" {
+						w.WriteHeader(503)
+						return
+					}
+					w.Write([]byte(`{"success":true,"result":{"status":"completed"}}`))
+				case "GET " + root + "bulk_operations/removing":
+					deleteChecks.Add(1)
+					w.Write([]byte(`{"success":true,"result":{"status":"completed"}}`))
+				default:
+					t.Error("unexpected Cloudflare call")
+					w.WriteHeader(400)
+				}
+			}))
+			defer s.Close()
+			c.Cloudflare = &CloudflareConfig{BaseURL: s.URL, Tenant: v.TenantRef, AccountID: "account", ListID: "list", APIToken: "test"}
+			d := open(t, c)
+			d.OnAction(v)
+			if err := d.Wait(t.Context()); scenario == "retry_status" {
+				if err == nil || lastReceipt(t, d).OperationID != "adding" {
+					t.Fatal("lost interrupted operation")
+				}
+				time.Sleep(c.Cooldown.Std() + time.Millisecond)
+				d.sweep()
+				if d.Wait(t.Context()) == nil {
+					t.Fatal("cumulative failure lost")
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if r := lastReceipt(t, d); r.ItemID != "owned" || r.State != "applied" {
+				t.Fatal(r)
+			}
+			if scenario == "pending_delete" {
+				d.CancelAndRevoke(v.TenantRef, v.Scope, v.TargetRef)
+				if err := d.Wait(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := d.Close(); err != nil {
+				t.Fatal(err)
+			}
+			journal := readTestFile(t, c.Journal)
+			if bytes.Contains(journal, []byte(ip)) {
+				t.Fatal("IP in journal")
+			}
+			if scenario == "pending_apply" || scenario == "pending_delete" {
+				// Simulate a crash just after the synced operation checkpoint.
+				op := "adding"
+				if scenario == "pending_delete" {
+					op = "removing"
+				}
+				off := bytes.Index(journal, []byte(`"operation_id":"`+op+`"`))
+				if off < 0 {
+					t.Fatal("missing operation checkpoint")
+				}
+				end := off + bytes.IndexByte(journal[off:], '\n') + 1
+				if err := os.WriteFile(c.Journal, journal[:end], 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			restarting.Store(true)
+			c.Resolver = &IPResolver{}
+			d = open(t, c)
+			if err := d.Wait(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if scenario != "pending_delete" {
+				if r := lastReceipt(t, d); r.ItemID != "owned" || r.State != "applied" {
+					t.Fatal(r)
+				}
+				d.CancelAndRevoke(v.TenantRef, v.Scope, v.TargetRef)
+			}
+			wantDeletes := int32(1)
+			if err := d.Wait(t.Context()); scenario == "retry_delete" {
+				if err == nil || lastReceipt(t, d).State != "failed" {
+					t.Fatal("missing failure")
+				}
+				d.sweep()
+				if d.Wait(t.Context()) == nil || deletes.Load() != 1 {
+					t.Fatal("retry before cooldown")
+				}
+				time.Sleep(c.Cooldown.Std() + time.Millisecond)
+				d.sweep()
+				if d.Wait(t.Context()) == nil {
+					t.Fatal("missing cumulative failure")
+				}
+				wantDeletes = 2
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if lastReceipt(t, d).State != "revoked" || posts.Load() != 1 || deletes.Load() != wantDeletes {
+				t.Fatal(lastReceipt(t, d), posts.Load(), deletes.Load())
+			}
+			if scenario == "pending_apply" && checks.Load() != 2 || scenario == "pending_delete" && deleteChecks.Load() != 2 {
+				t.Fatal("operation not resumed")
+			}
+			if bytes.Contains(readTestFile(t, c.Journal), []byte(ip)) {
+				t.Fatal("IP in recovery journal")
+			}
+		})
+	}
+}
+
+func TestDynamicGeoRestart(t *testing.T) {
+	c, v := fixture(t)
+	c.EnableApply = true
+	c.Resolver = &IPResolver{}
+	c.Blockfile.AllowDynamicIP = true
+	c.Blockfile.Format = "geo"
+	c.Blockfile.Scope = enforce.Network
+	c.SweepInterval = config.Duration(time.Minute)
+	v.Scope = enforce.Network
+	const first = "2001:db8::8"
+	const second = "192.0.2.7"
+	c.Resolver.Observe(v.TenantRef, v.TargetRef, netip.MustParseAddr(first), 0)
+	c.Resolver.Observe(v.TenantRef, "other", netip.MustParseAddr(second), 0)
+	d := open(t, c)
+	v.ExpiresAt = time.Now().UTC().Add(600 * time.Millisecond)
+	expires := v.ExpiresAt
+	d.OnAction(v)
+	v.TargetRef = "other"
+	v.DecisionID = "two"
+	v.ExpiresAt = time.Now().UTC().Add(time.Minute)
+	d.OnAction(v)
+	if err := d.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b := readTestFile(t, c.Blockfile.Path)
+	if !bytes.Contains(b, []byte(first+" 1; # ref subject expires ")) || !bytes.Contains(b, []byte(second)) {
+		t.Fatal("missing geo rows")
+	}
+	c.Resolver = &IPResolver{}
+	d = open(t, c)
+	if !bytes.Equal(b, readTestFile(t, c.Blockfile.Path)) {
+		t.Fatal("lost active geo row")
+	}
+	time.Sleep(time.Until(expires))
+	d.sweep()
+	if err := d.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	b = readTestFile(t, c.Blockfile.Path)
+	if bytes.Contains(b, []byte(first)) || !bytes.Contains(b, []byte(second)) || lastReceipt(t, d).State != "expired" {
+		t.Fatal("incorrect expiry")
+	}
+	d.CancelAndRevoke(v.TenantRef, v.Scope, v.TargetRef)
+	if err := d.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(readTestFile(t, c.Blockfile.Path)) != 0 {
+		t.Fatal("stale geo row")
+	}
+	journal := readTestFile(t, c.Journal)
+	if bytes.Contains(journal, []byte(first)) || bytes.Contains(journal, []byte(second)) {
+		t.Fatal("address in journal")
+	}
+}
+
+func TestDynamicConfigAndMapPrivacy(t *testing.T) {
+	c, v := fixture(t)
+	c.EnableApply = true
+	c.Blockfile.Format = "geo"
+	c.Blockfile.Scope = enforce.Network
+	v.Scope = enforce.Network
+	if _, err := Open(c); err == nil {
+		t.Fatal("geo missing explicit opt-in")
+	}
+	c.Blockfile.AllowDynamicIP = true
+	c.Blockfile.Addresses = map[string]string{"subject": "bad"}
+	if _, err := Open(c); err == nil {
+		t.Fatal("invalid static geo address")
+	}
+	c.Resolver = &IPResolver{}
+	c.Resolver.Observe(v.TenantRef, v.TargetRef, netip.MustParseAddr("192.0.2.5"), 0)
+	c.Blockfile.Format = "map"
+	c.Blockfile.Addresses = map[string]string{"subject": "192.0.2.8"}
+	d := open(t, c)
+	d.OnAction(v)
+	if err := d.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if b := readTestFile(t, c.Blockfile.Path); !bytes.HasPrefix(b, []byte("subject 1;")) || bytes.Contains(b, []byte("192.0.2")) {
+		t.Fatal("map privacy")
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c.Blockfile = nil
+	c.EnableApply = false
+	c.Resolver = nil
+	c.Cloudflare = &CloudflareConfig{Tenant: "tenant", AccountID: "account", ListID: "list", APIToken: "test"}
+	if _, err := Open(c); err == nil {
+		t.Fatal("missing IP source")
+	}
+	c.Cloudflare.AllowDynamicIP = true
+	open(t, c)
+	c.Cloudflare.Addresses = map[string]string{"subject": "invalid"}
+	if _, err := Open(c); err == nil {
+		t.Fatal("invalid static Cloudflare address")
+	}
 }

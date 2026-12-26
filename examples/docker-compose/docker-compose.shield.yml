@@ -1,0 +1,109 @@
+# Requires Docker Compose 2.23.1+ for inline configs. Use a private environment
+# file with VALKEY_PASSWORD (generate with openssl rand -hex 32), TRAILGLASS_IMAGE
+# and UPSTREAM. Rendered Compose configs contain the password. Keep them private.
+# Demo: set UPSTREAM=http://origin:8080 and add --profile demo before "up -d".
+# Start in shadow, review detections, then set SHIELD_MODE=challenge and test
+# clients before switching to enforce. Recreate trailglass after each change.
+services:
+  valkey:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    networks: [store]
+    command: ["valkey-server", "/etc/valkey.conf"]
+    configs:
+      - source: valkey-config
+        target: /etc/valkey.conf
+    volumes:
+      - valkey-data:/data
+    environment:
+      REDISCLI_AUTH: "${VALKEY_PASSWORD:?Set a random hex password}"
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    security_opt: ["no-new-privileges:true"]
+
+  # New named volumes are root-owned. Prepare only the mount point for distroless.
+  state-init:
+    image: busybox:1.37
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    command: ["sh", "-ec", "chmod 0700 /state && chown 65532:65532 /state"]
+    volumes:
+      - shield-state:/state
+
+  trailglass:
+    image: "${TRAILGLASS_IMAGE:-trailglass:2.0.0}"
+    entrypoint: ["/trailglass"]
+    command: ["shield", "--runtime-config", "/etc/trailglass/runtime.json"]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      state-init:
+        condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
+    networks: [edge, store]
+    ports:
+      - "127.0.0.1:8080:8080"
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - shield-state:/var/lib/trailglass
+    configs:
+      - source: runtime
+        target: /etc/trailglass/runtime.json
+
+  origin:
+    profiles: [demo]
+    image: nginxinc/nginx-unprivileged:stable-alpine
+    networks: [edge]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  edge: {}
+  store:
+    internal: true
+
+volumes:
+  shield-state: {}
+  valkey-data: {}
+
+configs:
+  valkey-config:
+    content: |
+      bind 0.0.0.0
+      protected-mode yes
+      requirepass ${VALKEY_PASSWORD:?Set a random hex password}
+      dir /data
+      appendonly yes
+      appendfsync everysec
+  runtime:
+    content: |
+      {
+        "tenant": "production",
+        "mode": "${SHIELD_MODE:-shadow}",
+        "listen": "0.0.0.0:8080",
+        "upstream": "${UPSTREAM:?Set the origin URL}",
+        "console_listen": "127.0.0.1:8787",
+        "state_dir": "/var/lib/trailglass",
+        "store_url": "redis://:${VALKEY_PASSWORD:?Set a random hex password}@valkey:6379/0",
+        "rules_dir": "",
+        "fail_open": true,
+        "trusted_proxies": [],
+        "session_cookie": "sid",
+        "route_templates": ["/api/v2/customers/{id}", "/api/v2/orders/{id}"],
+        "decoy_paths": ["/.env", "/.git/config", "/api/v1/internal/admin-keys", "/api/v1/mcp/tools", "/swagger-internal.json"],
+        "enable_simulated_writes": false,
+        "network_remediation": false,
+        "pow_difficulty": 16
+      }

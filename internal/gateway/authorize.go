@@ -7,14 +7,19 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/live"
+	"github.com/0xauditx/trailglass/internal/rules"
 	"github.com/0xauditx/trailglass/internal/shield"
+	"github.com/0xauditx/trailglass/internal/state"
 )
 
 type Server struct {
+	pendingMu       sync.Mutex
+	pending         *state.Cache[live.ResponseFacts]
 	HTTP            *http.Server
 	edge            *shield.Edge
 	coord           *live.Coordinator
@@ -39,9 +44,12 @@ func New(addr, adapter string, token []byte, cfg shield.Config, c *live.Coordina
 		return nil, err
 	}
 	s := &Server{edge: edge, coord: c, adapter: adapter, tenant: cfg.Tenant, auth: len(token) > 0, digest: sha256.Sum256(token)}
+	s.pending = state.NewCache(65536, 1, func(state.Key, live.ResponseFacts, state.Removal) {})
 	s.HTTP = &http.Server{Addr: addr, Handler: s, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
 	return s, nil
 }
+
+func (s *Server) SetRules(snap *rules.Snapshot) bool { return s.edge.SetRules(snap) }
 
 func (s *Server) authenticated(r *http.Request, header string) bool {
 	raw, ok := strings.CutPrefix(r.Header.Get(header), "Bearer ")
@@ -83,7 +91,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
-		if _, allowed := s.edge.Authorize(w, req, status, true); allowed {
+		if f, allowed := s.edge.Authorize(w, req, status, true); allowed {
+			if f.ReservedCost > 0 {
+				s.pendingMu.Lock()
+				s.pending.Advance(time.Now())
+				s.pending.Put(state.Key{Tenant: s.tenant, ID: f.RequestID}, f.Response(), time.Now().Add(f.BudgetWindow))
+				s.pendingMu.Unlock()
+			}
 			w.WriteHeader(200)
 		}
 	default:

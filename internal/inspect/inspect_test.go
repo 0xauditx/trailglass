@@ -1,0 +1,355 @@
+package inspect
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+)
+
+func TestScanJSON(t *testing.T) {
+	for _, tc := range []struct {
+		data          string
+		records, hits int
+		truncated     bool
+	}{
+		{`[1,"s",null,[],{},true]`, 6, 0, false},
+		{`{"items":[{"Email":1,"phone":2},{"EMAIL":2}]}`, 2, 2, false},
+		{`{"data":{"customers":{"edges":[{"node":{"email":"x","orders":[{},{}]}},{"node":{"email":"y"}}]}}}`, 2, 1, false},
+		{`{"data":{"users":{"nodes":[{"id":1},{"id":2}]},"orders":{"edges":[{"node":{}}]}}}`, 3, 0, false},
+		{`{"data":{"users":{"edges":[{"node":{"id":1}}],"nodes":[{"id":1}]}}}`, 1, 0, false},
+		{`{"data":{"users":{"edges":[{"node":{}},{"node":`, 1, 0, true},
+		{`{"data":[{"items":[{},{}]}],"meta":[1,2,3]}`, 1, 0, false},
+		{`{"records":[1],"results":[2],"accounts":[3],"users":[4],"orders":[5]}`, 5, 0, false},
+		{`{"data":{"id":7,"email":1},"tags":[1,2]}`, 0, 1, false},
+		{`[{},{"id":1`, 1, 0, true}, {`{"items":[1,2,`, 2, 0, true}, {`[] []`, 0, 0, true}, {`bad`, 0, 0, true},
+	} {
+		got := ScanJSON([]byte(tc.data), Options{})
+		if got.RecordCount != tc.records || got.SensitiveKeyHits != tc.hits || got.Truncated != tc.truncated {
+			t.Errorf("%s: %+v", tc.data, got)
+		}
+	}
+	got := ScanJSON([]byte(`[{"key":1,"email":2},{"KEY":3,"email":4}]`), Options{SensitiveKeys: []string{"Key"}})
+	if got.SensitiveKeyHits != 1 || got.SensitiveFieldDensity != 0.5 {
+		t.Fatal(got)
+	}
+	for _, n := range []int{32, 33} {
+		data := strings.Repeat("[", n) + strings.Repeat("]", n)
+		if got := ScanJSON([]byte(data), Options{}); got.Truncated != (n > 32) {
+			t.Fatal(n, got)
+		}
+	}
+	data := "[" + strings.Repeat("0,", maxTokens) + "1]"
+	if got := ScanJSON([]byte(data), Options{}); !got.Truncated || got.RecordCount != maxTokens-1 {
+		t.Fatal(got)
+	}
+}
+
+func compress(t *testing.T, s string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	if _, err := io.WriteString(w, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func response(data []byte) *http.Response {
+	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json; charset=utf-8"}}, Body: io.NopCloser(bytes.NewReader(data))}
+}
+
+func forward(t *testing.T, data []byte, enc string, opt Options) Summary {
+	t.Helper()
+	r := response(data)
+	r.Header.Set("Content-Encoding", enc)
+	var summary Summary
+	calls := 0
+	WrapBody(r, opt, func(s Summary) { summary = s; calls++ })
+	got, err := io.ReadAll(r.Body)
+	if err != nil || !bytes.Equal(got, data) || calls != 1 {
+		t.Fatal(err, len(got), calls)
+	}
+	if err := r.Body.Close(); err != nil || calls != 1 {
+		t.Fatal(err, calls)
+	}
+	return summary
+}
+
+func TestBoundedResponses(t *testing.T) {
+	data := `[{"password":1},{"email":2}]`
+	for _, enc := range []string{"", "identity", "GZip"} {
+		wire := []byte(data)
+		if enc == "GZip" {
+			wire = compress(t, data)
+		}
+		if got := forward(t, wire, enc, Options{}); got.RecordCount != 2 || got.SensitiveKeyHits != 2 || got.Truncated {
+			t.Fatal(got)
+		}
+	}
+	bomb := compress(t, `[{},{"x":"`+strings.Repeat("x", 2<<20)+`"},{}]`)
+	if got := forward(t, bomb, "gzip", Options{}); !got.Truncated || got.RecordCount != 1 {
+		t.Fatal(got)
+	}
+	if got := forward(t, compress(t, data), "gzip", Options{MaxDecompressedBytes: 18}); !got.Truncated || got.RecordCount != 1 {
+		t.Fatal(got)
+	}
+	if got := forward(t, bomb, "gzip", Options{MaxBytes: 5}); !got.Truncated || got.RecordCount != 0 {
+		t.Fatal(got)
+	}
+	if got := forward(t, []byte(`[{},{"large":"`+strings.Repeat("a", 65536)+`"}]`), "", Options{}); got.RecordCount != 1 || !got.Truncated {
+		t.Fatal(got)
+	}
+	if got := forward(t, []byte(`[1]`), "identity", Options{MaxBytes: 3}); got.Truncated || got.RecordCount != 1 {
+		t.Fatal(got)
+	}
+}
+
+func TestSkips(t *testing.T) {
+	for _, tc := range []struct {
+		method                      string
+		status                      int
+		media, enc, upgrade, reason string
+	}{
+		{"HEAD", 200, "application/json", "", "", "head"},
+		{"GET", 101, "application/json", "", "", "upgrade"},
+		{"GET", 200, "application/json", "", "websocket", "upgrade"},
+		{"GET", 204, "application/json", "", "", "no_body"},
+		{"GET", 304, "application/json", "", "", "no_body"},
+		{"GET", 200, "text/event-stream; charset=utf-8", "", "", "sse"},
+		{"GET", 200, "application/octet-stream", "", "", "non_json"},
+		{"GET", 200, "text/plain+json", "", "", "non_json"},
+		{"GET", 200, "application/json", "br", "", "unsupported_encoding"},
+		{"GET", 200, "application/json", "zstd", "", "unsupported_encoding"},
+		{"GET", 200, "application/json", "gzip, identity", "", "unsupported_encoding"},
+	} {
+		r := response(nil)
+		orig := r.Body
+		r.Request = httptest.NewRequest(tc.method, "/", nil)
+		r.StatusCode = tc.status
+		r.Header.Set("Content-Type", tc.media)
+		r.Header.Set("Content-Encoding", tc.enc)
+		r.Header.Set("Upgrade", tc.upgrade)
+		calls := 0
+		WrapBody(r, Options{}, func(s Summary) {
+			calls++
+			if s.SkippedReason != tc.reason {
+				t.Errorf("%+v: %+v", tc, s)
+			}
+		})
+		if calls != 1 || r.Body != orig {
+			t.Fatal(tc)
+		}
+		r.Body.Close()
+	}
+}
+
+type tracked struct {
+	io.Reader
+	closes int
+	err    error
+}
+
+func (b *tracked) Close() error { b.closes++; return b.err }
+
+func TestBudgetAndEarlyClose(t *testing.T) {
+	l := NewLimiter(4)
+	opt := Options{MaxBytes: 4, Limiter: l}
+	r := response(nil)
+	r.Header.Set("Content-Type", "application/problem+json")
+	src := &tracked{Reader: strings.NewReader("[{},{}]"), err: errors.New("close failed")}
+	r.Body = src
+	calls := 0
+	WrapBody(r, opt, func(s Summary) {
+		calls++
+		if !s.Truncated || s.RecordCount != 1 || l.remaining.Load() != 4 {
+			t.Error(s)
+		}
+	})
+	if n, err := r.Body.Read(make([]byte, 4)); n != 4 || err != nil || calls != 0 {
+		t.Fatal(n, err, calls)
+	}
+	if got := forward(t, []byte("[1]"), "", opt); got.SkippedReason != "global_budget_exceeded" {
+		t.Fatal(got)
+	}
+	for range 2 {
+		if err := r.Body.Close(); err != src.err {
+			t.Fatal(err)
+		}
+	}
+	if src.closes != 1 || calls != 1 {
+		t.Fatal(src.closes, calls)
+	}
+	if got := forward(t, []byte("[1]"), "", opt); got.RecordCount != 1 || got.Truncated {
+		t.Fatal(got)
+	}
+}
+
+func TestGzipBudgetAndFinish(t *testing.T) {
+	const budget = defaultBytes + defaultDecompressed
+	l := NewLimiter(budget)
+	r := response(compress(t, "[1]"))
+	r.Header.Set("Content-Encoding", "gzip")
+	var calls int
+	WrapBody(r, Options{Limiter: l}, func(s Summary) {
+		calls++
+		if !s.Truncated || l.remaining.Load() != budget {
+			t.Error(s)
+		}
+	})
+	if l.remaining.Load() != 0 {
+		t.Fatal("expanded prefix not reserved")
+	}
+	r.Body.(interface{ Finish() }).Finish()
+	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Body.Close(); err != nil || calls != 1 {
+		t.Fatal(err, calls)
+	}
+	got := forward(t, compress(t, "[1]"), "gzip", Options{Limiter: l})
+	if got.RecordCount != 1 || got.Truncated || l.remaining.Load() != budget {
+		t.Fatal(got)
+	}
+}
+
+type terminalReader struct{ err error }
+
+func (r terminalReader) Read(p []byte) (int, error) { return copy(p, "[{}]"), r.err }
+
+func TestReadAndClose(t *testing.T) {
+	for _, err := range []error{io.EOF, context.Canceled} {
+		r := response(nil)
+		r.Body = io.NopCloser(terminalReader{err})
+		var calls atomic.Int32
+		WrapBody(r, Options{}, func(s Summary) {
+			calls.Add(1)
+			if s.Truncated != (err != io.EOF) || s.RecordCount != 1 {
+				t.Error(s)
+			}
+			r.Body.Close()
+		})
+		buf := make([]byte, 4)
+		if n, e := r.Body.Read(buf); n != 4 || e != err || string(buf) != "[{}]" || calls.Load() != 1 {
+			t.Fatal(n, e, calls.Load())
+		}
+		r.Body.Close()
+		if calls.Load() != 1 {
+			t.Fatal(calls.Load())
+		}
+	}
+}
+
+func TestConcurrentClose(t *testing.T) {
+	l := NewLimiter(64)
+	var calls atomic.Int32
+	var wg sync.WaitGroup
+	for range 32 {
+		r := response([]byte("[1]"))
+		WrapBody(r, Options{Limiter: l, MaxBytes: 8}, func(Summary) { calls.Add(1) })
+		wg.Add(2)
+		go func() { defer wg.Done(); io.Copy(io.Discard, r.Body) }()
+		go func() { defer wg.Done(); r.Body.Close() }()
+	}
+	wg.Wait()
+	if l.remaining.Load() != 64 || calls.Load() != 32 {
+		t.Fatal(l.remaining.Load(), calls.Load())
+	}
+}
+
+func TestPagination(t *testing.T) {
+	read := func(query string) RequestSignals {
+		return InspectRequest(httptest.NewRequest("GET", "/?"+query, nil), 0)
+	}
+	a := read("cursor=private-value&limit=25&page=1")
+	if a.PageSize != 25 || len(a.PaginationStep) != 64 || strings.Contains(a.PaginationStep, "private-value") || a != read("limit=25&page=1&cursor=private-value&ignored=1") || a == read("cursor=private-value&limit=25&page=2") {
+		t.Fatal(a)
+	}
+	for _, key := range []string{"after", "page", "offset", "cursor", "page_size", "per_page", "limit"} {
+		if read(key+"=10").PaginationStep == "" {
+			t.Fatal(key)
+		}
+	}
+	if read("per_page=-1&page_size=33&limit=x").PageSize != 33 || read("other=1") != (RequestSignals{}) {
+		t.Fatal("unexpected pagination")
+	}
+}
+
+func TestGraphQL(t *testing.T) {
+	for _, tc := range []struct {
+		query   string
+		intro   bool
+		aliases int
+	}{
+		{`query Get($n: Int) { one: users(first:$n) {id} two : users (first: 2){id} __schema {types{name}} }`, true, 2},
+		{`{ info: __type(name:"User") {name} }`, true, 1},
+		{"{ users(filter:{name:\"__schema fake: user(\"}) # __type bad: users(\n { __typename } }", false, 0},
+		{`{ echo(text:"""__schema fake: user(""") { name } }`, false, 0},
+		{`{ __schema: users(limit:1) { id } }`, false, 1},
+	} {
+		for _, media := range []string{"application/graphql", "application/json"} {
+			body := tc.query
+			if media == "application/json" {
+				data, err := json.Marshal(map[string]any{"query": body, "variables": map[string]string{"query": "{ __schema }"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				body = string(data)
+			}
+			src := &tracked{Reader: strings.NewReader(body)}
+			r := httptest.NewRequest("POST", "/api/GraphQL", src)
+			r.Header.Set("Content-Type", media+"; charset=UTF-8")
+			got := InspectRequest(r, 0)
+			if got.GraphQLIntrospection != tc.intro || got.GraphQLAliases != tc.aliases {
+				t.Errorf("%s: %+v", body, got)
+			}
+			forwarded, err := io.ReadAll(r.Body)
+			if err != nil || string(forwarded) != body || src.closes != 0 {
+				t.Fatal("body changed")
+			}
+			r.Body.Close()
+			if src.closes != 1 {
+				t.Fatal("lost Close")
+			}
+		}
+	}
+}
+
+func TestBoundedPeek(t *testing.T) {
+	prefix := `{"variables":{"query":"{ __schema }"},"query":"{ a: users(x:1) }",`
+	body := prefix + `"extra":"` + strings.Repeat("a", 20000) + `"}`
+	orig := strings.NewReader(body)
+	r := httptest.NewRequest("POST", "/gql", orig)
+	r.Header.Set("Content-Type", "application/json")
+	if InspectRequest(r, 0) != (RequestSignals{}) || orig.Len() != len(body) {
+		t.Fatal("unexpected peek")
+	}
+	got := InspectRequestWithPaths(r, len(prefix), []string{"/gql"})
+	if got.GraphQLAliases != 1 || got.GraphQLIntrospection || orig.Len() != len(body)-len(prefix) {
+		t.Fatal(got, orig.Len())
+	}
+	forwarded, err := io.ReadAll(r.Body)
+	if err != nil || string(forwarded) != body {
+		t.Fatal("lost tail")
+	}
+	r.Body.Close()
+	r = httptest.NewRequest("POST", "/graphql", terminalReader{context.Canceled})
+	r.Header.Set("Content-Type", "application/graphql")
+	InspectRequest(r, 16)
+	data, err := io.ReadAll(r.Body)
+	if err != context.Canceled || string(data) != "[{}]" {
+		t.Fatal(string(data), err)
+	}
+	r.Body.Close()
+}

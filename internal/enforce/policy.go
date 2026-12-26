@@ -20,15 +20,23 @@ const (
 	ActionDecoyIsolate Action = "decoy_isolate"
 )
 const (
-	Progression = "behavioral_anomaly"
-	Violation   = "confirmed_policy_violation"
-	Sweep       = "bola_object_sweep"
-	DeniedSweep = "bola_unauthorized_sweep"
-	HoneyRoute  = "honey_api"
-	HoneySubmit = "honey_key_submitted"
-	Mismatch    = "client_stack_mismatch"
-	Explicit    = "active_block"
-	Unavailable = "coordinator_unavailable"
+	PathSweepChallenge = "path_sweep_velocity"
+	PathSweepBlock     = "path_sweep_burst"
+	MultiToolchain     = "multi_toolchain_burst"
+	ExfilChallenge     = "api_exfiltration_warning"
+	ExfilBlock         = "api_exfiltration_budget"
+	GraphQLAbuse       = "graphql_abuse"
+	GraphQLBlock       = "graphql_policy_block"
+	SimulatedWrite     = "decoy_simulated_write"
+	Progression        = "behavioral_anomaly"
+	Violation          = "confirmed_policy_violation"
+	Sweep              = "bola_object_sweep"
+	DeniedSweep        = "bola_unauthorized_sweep"
+	HoneyRoute         = "honey_api"
+	HoneySubmit        = "honey_key_submitted"
+	Mismatch           = "client_stack_mismatch"
+	Explicit           = "active_block"
+	Unavailable        = "coordinator_unavailable"
 )
 
 // Resolve is the only mapping from verified evidence to live authority.
@@ -36,11 +44,13 @@ const (
 func Resolve(mode Mode, reason string, eligible, passed bool) (action, would Action) {
 	would = ActionAllow
 	switch reason {
-	case Explicit, Violation, DeniedSweep, HoneySubmit, Unavailable:
+	case SimulatedWrite:
+		return ActionDecoyIsolate, ActionDecoyIsolate
+	case PathSweepBlock, ExfilBlock, GraphQLBlock, Explicit, Violation, DeniedSweep, HoneySubmit, Unavailable:
 		would = ActionBlock
 	case HoneyRoute:
 		would = ActionDecoyIsolate
-	case Progression, Sweep:
+	case Progression, Sweep, PathSweepChallenge, MultiToolchain, ExfilChallenge, GraphQLAbuse:
 		if eligible && !passed {
 			would = ActionChallenge
 		}

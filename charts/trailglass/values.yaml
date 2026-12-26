@@ -1,0 +1,67 @@
+replicaCount: 2
+image:
+  # Override with the published v2 Shield image in your registry.
+  repository: trailglass
+  tag: "2.0.0"
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+mode: shadow
+upstream: http://origin:9000
+tenant: production
+failOpen: true
+# Trust only the actual reverse proxy CIDRs.
+trustedProxies: []
+sessionCookie: sid
+routeTemplates: []
+decoyPaths:
+  - /.env
+  - /.git/config
+  - /api/v1/internal/admin-keys
+  - /api/v1/mcp/tools
+  - /swagger-internal.json
+powDifficulty: 16
+
+redis:
+  # Credential-free URLs only. For authenticated Redis use a Secret with key store_url.
+  url: ""
+  existingSecret: ""
+keys:
+  # Secret containing a Trailglass-generated keys.json. Roll pods after rotation.
+  existingSecret: ""
+  initImage: busybox:1.37
+rules:
+  # Map each filename to the complete JSON text of a rule pack.
+  customPacks: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  runAsNonRoot: true
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+service:
+  type: ClusterIP
+  port: 8080
+ingress:
+  enabled: false
+  className: ""
+  host: ""
+  annotations: {}
+  tls: []

@@ -3,17 +3,18 @@ package shield
 import (
 	"encoding/json"
 	"net/http"
-	"path"
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/enforce"
+	"github.com/0xauditx/trailglass/internal/inspect"
 	"github.com/0xauditx/trailglass/internal/live"
 )
 
 // Authorize serves terminal decisions directly. An external auth subrequest
 // must use a non-2xx status for a decoy so it cannot authorize the real route.
 func (e *Edge) Authorize(w http.ResponseWriter, r *http.Request, challengeStatus int, external bool) (live.RequestFacts, bool) {
-	f := e.Facts(r)
+	pack := e.active.Load()
+	f, route := e.facts(r, pack)
 	if !external && f.RawPath == enforce.VerifyPath && !f.HoneyKeyValid {
 		if e.pow.Solve(w, r, f.Tenant, f.ScopeKey(), e.secureOrigin(r)) {
 			e.coord.Solved()
@@ -23,7 +24,7 @@ func (e *Edge) Authorize(w http.ResponseWriter, r *http.Request, challengeStatus
 	var h enforce.Honey
 	if f.IsDecoyRoute {
 		var err error
-		h, err = e.decoy.Mint(f.Tenant)
+		h, err = pack.decoy.Mint(f.Tenant)
 		if err != nil {
 			w.WriteHeader(500)
 			return f, false
@@ -31,6 +32,7 @@ func (e *Edge) Authorize(w http.ResponseWriter, r *http.Request, challengeStatus
 		f.IssuedMarkerRef, f.MarkerExpiresAt = h.Ref, h.ExpiresAt
 	}
 	d := e.coord.Decide(r.Context(), f)
+	f.ReservedCost, f.BudgetRouteKey, f.BudgetWindow = d.ReservedCost, d.BudgetRouteKey, d.BudgetWindow
 	if external {
 		w.Header().Set("X-Trailglass-Decision", d.DecisionID)
 		w.Header().Set("X-Trailglass-Action", string(d.Action))
@@ -50,11 +52,7 @@ func (e *Edge) Authorize(w http.ResponseWriter, r *http.Request, challengeStatus
 	case enforce.ActionChallenge:
 		e.pow.Challenge(w, r, f.Tenant, f.ScopeKey(), challengeStatus)
 	case enforce.ActionDecoyIsolate:
-		status := http.StatusOK
-		if external {
-			status = http.StatusForbidden
-		}
-		h.WriteStatus(w, path.Clean(f.RawPath), status)
+		h.WriteRoute(w, route, external)
 	default:
 		return f, true
 	}
@@ -65,9 +63,15 @@ type responseKey struct{}
 
 func (e *Edge) observe(resp *http.Response) error {
 	if f, ok := resp.Request.Context().Value(responseKey{}).(live.ResponseFacts); ok {
-		f.ObservedAt = time.Now().UTC()
-		f.Status = resp.StatusCode
-		e.coord.Observe(f)
+		cfg := e.active.Load().snapshot.Behaviors().ExfilBudget
+		inspect.WrapBody(resp, inspect.Options{SensitiveKeys: cfg.SensitiveKeys, Limiter: e.cfg.InspectLimiter}, func(sum inspect.Summary) {
+			f.ObservedAt = time.Now().UTC()
+			f.Status = resp.StatusCode
+			f.RecordCount, f.SensitiveKeyHits = sum.RecordCount, sum.SensitiveKeyHits
+			f.SensitiveFieldDensity = sum.SensitiveFieldDensity
+			f.Truncated, f.SkippedReason = sum.Truncated, sum.SkippedReason
+			e.coord.Observe(f)
+		})
 	}
 	return nil
 }

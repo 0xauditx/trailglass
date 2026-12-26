@@ -1,0 +1,11 @@
+Shield mode is {{ .Values.mode }}. Confirm the upstream {{ .Values.upstream }} is reachable.
+kubectl -n {{ .Release.Namespace }} port-forward service/{{ include "trailglass.fullname" . }} 8080:{{ .Values.service.port }}
+kubectl -n {{ .Release.Namespace }} port-forward deployment/{{ include "trailglass.fullname" . }} 8787:8787
+Check http://127.0.0.1:8787/healthz and /metrics locally.
+{{ if not .Values.keys.existingSecret }}
+Each pod generates independent keys that disappear when replaced. Set keys.existingSecret for stable keys.
+{{ end }}
+{{ if not (or .Values.redis.url .Values.redis.existingSecret) }}
+State is local to each pod. Configure shared Redis before relying on cross-pod restrictions.
+{{ end }}
+Restart the Deployment after rotating external Secrets.

@@ -15,7 +15,7 @@ import (
 	"github.com/0xauditx/trailglass/internal/remediate"
 )
 
-func openRemediation(path, journal string, enable bool) (*remediate.Dispatcher, error) {
+func openRemediation(path, journal string, enable bool, resolver *remediate.IPResolver) (*remediate.Dispatcher, error) {
 	if path == "" || path == "-" || journal == "-" {
 		return nil, invalid
 	}
@@ -33,6 +33,7 @@ func openRemediation(path, journal string, enable bool) (*remediate.Dispatcher, 
 	if journal != "" {
 		cfg.Journal = journal
 	}
+	cfg.Resolver = resolver
 	cfg.EnableApply = enable
 	return remediate.Open(cfg)
 }
@@ -58,7 +59,7 @@ func remediateCommand(args []string) (err error) {
 		}
 		defer file.Close()
 	}
-	d, err := openRemediation(*path, *journal, *enable)
+	d, err := openRemediation(*path, *journal, *enable, nil)
 	if err != nil {
 		return err
 	}

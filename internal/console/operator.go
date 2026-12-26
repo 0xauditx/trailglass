@@ -122,8 +122,8 @@ func (s *LiveServer) execute(cmd operatorCommand, action string) (operatorRecord
 	case "allowlist":
 		ok = s.coord.AddAllowlist(target, ttl)
 	case "unblock":
-		s.coord.RemoveBlock(target)
-		if s.opts.Remediation != nil {
+		ok = s.coord.TryRemoveBlock(target)
+		if ok && s.opts.Remediation != nil {
 			s.opts.Remediation.CancelAndRevoke(target.Tenant, target.Scope, target.Ref)
 		}
 	default:

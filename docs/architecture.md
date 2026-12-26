@@ -1,6 +1,70 @@
-# Architecture
+# Trailglass v2.0 architecture
 
-Trailglass v1.0 separates passive replay and review from live HTTP enforcement. The engine has no network client, enforcement interface or persistence layer. The [CLI](../cmd/trailglass/) chooses an input adapter, owns the engine and sends results to a file, stdout or the local console.
+The [CLI](../cmd/trailglass/realtime.go) runs either an inline reverse proxy (`shield`) or a private gateway decision service (`authorize`). Both use the same policy engine. Only the proxy sees the origin response stream directly.
+
+```text
+ embedded rules/ + --rules-dir ── startup / SIGHUP ──► validated snapshot
+                                                            │
+ client ─► Shield ──────────────┐                           ▼
+ gateway ─► authorize ──────────┴─► identity, JA4 / JA4_c, request hints
+                                              │
+                                              ▼
+                                  tenant worker + policy ◄── local restrictions
+                                    │         │                      ▲
+                   challenge / block / decoy  │ allow + reserve       │ async sync
+                                              ▼                      │
+                                        proxy or gateway      internal/store
+                                              │               memory / file /
+                                              ▼               Redis or Valkey
+                                            origin                   ▲
+                                              │                      │
+ Shield stream ─► internal/inspect ┐          │                      │
+ gateway ───────► /v1/observe ─────┴─ response facts ─► worker ── settle
+                                                        │
+                          IPResolver ─► dispatcher ◄────┘ block decisions
+                                            │
+                                    journal + adapters
+                                            │
+                        Cloudflare / Nginx / identity / notifications
+```
+
+## Request admission
+
+1. [Rules](../internal/rules/rules.go) compile embedded JSON plus whole-file overrides. A request reads the active snapshot for profile and decoy matching. `SIGHUP` validates the replacement before publication without stopping the listeners. Failed reloads retain the previous rules. Response processing can see a newer snapshot than admission.
+2. [The edge](../internal/shield/identity.go) scopes references by tenant, extracts trusted identity, hashes cleaned paths and normalizes route templates. It records the observed client address in a bounded, process-local `IPResolver`. Native TLS supplies JA4. D07 correlates its `JA4_c` component with HTTP claims.
+3. The [coordinator](../internal/live/coordinator.go) routes requests and observations through a tenant worker. Sessions and anonymous network-plus-fingerprint targets occupy separate namespaces. D05 tracks objects and denials, D06 verifies synthetic credentials, D08 counts distinct paths and errors, and D09 counts tool families by network. [Policy](../internal/enforce/policy.go) resolves the proposed and actual actions for the current mode.
+4. Only allowed requests proceed. A gateway receives a decision and correlation headers. Shield forwards the request itself. The operator console reads bounded snapshots and uses revision checks to serialize changes.
+
+## D10 admission and settlement
+
+[Request inspection](../internal/inspect/request.go) derives pagination hints and examines up to 16 KiB for GraphQL signals while preserving the request body. [D10](../internal/live/behavior.go) tracks distinct pagination steps and observed records in local sliding windows. The longest matching route prefix selects budget overrides.
+
+For eligible GET and POST requests, the coordinator reserves the requested page size (at least one) and an in-flight slot by tenant, scope and route before forwarding. This store call runs outside the worker. A solved proof cannot turn a refused reservation into an unbudgeted admission in enforce mode. Degraded operation and trusted exemptions have [separate limits](limitations.md).
+
+[Response inspection](../internal/inspect/body.go) copies a bounded prefix as the proxy reads. The original stream continues to the client. EOF or close finalizes the summary once and releases the buffer charge. The worker settles the estimate against observed records and updates the local window. A new enforce-mode block can enqueue an asynchronous action on the threshold response, even if no further request arrives. Queue pressure can drop observations or actions.
+
+For gateways, [the observer](../internal/gateway/observe.go) consumes a matching local pending reservation once. Route the observation back to the authorizing process. Shared storage alone cannot reconstruct missing response facts.
+
+## State ownership
+
+| State | Owner and lifetime |
+|---|---|
+| Network, PoW and Honey-Key material | Ephemeral by default. `--state-dir` loads or creates versioned `keys.json` with mode `0600`. |
+| Restrictions, spent nonces, D10 reservations and settlements | [internal/store](../internal/store/store.go) selects memory, a locked single-writer `state.json` snapshot, or standalone Redis/Valkey over RESP2. `--store-url` takes precedence for these records. |
+| Restriction lookup | [SyncedBlocks](../internal/store/sync.go) serves local reads and queues mutations. Remote visibility lags. Nonce consumption and budget operations still involve the selected store. |
+| Detector histories, gateway pending requests, operator history, resolver and action queues | Process-local. Preserve traffic affinity and monitor drops, even with shared storage. |
+
+## Adapter lifecycle
+
+The [action dispatcher](../internal/live/actions.go) can send an additional network decision for selected anonymous blocks when enabled. Dynamic address resolution uses the live tenant and network reference. The resolver is separate from the recovery journal.
+
+A block callback submits work to a queue of at most 1,024 entries. Between 1 and 32 workers execute adapters outside the decision path. Each adapter has its own breaker. The default is five consecutive failures followed by a 30-second cooldown and one half-open probe. A shared bounded HTTP transport rejects redirects and limits response bodies. Network destinations require HTTPS except literal loopback.
+
+With apply enabled, a single writer owns an append-only 0600 JSONL journal. A worker syncs pending intent before I/O and syncs the outcome afterward. Admission alone is volatile. Action IDs bind the adapter, tenant, scope, target and decision. A bounded index retains up to 65,536 operations for idempotency and cleanup. The recent receipt view holds 256 transitions. File recovery seeds all active entries before atomic publication. Cloudflare checkpoints the bulk `OperationID` and records the owned `ItemID` for cleanup. Dynamic Nginx recovery matches published rows to journal entries by reference and expiry. Uncertain irreversible deliveries require manual reconciliation. Operator cancellation suppresses queued applies and schedules cleanup for reversible operations, including an apply that completes during cancellation. Expiry never restores an identity.
+
+## Pre-deployment analysis
+
+The passive engine has no enforcement interface. Its plan revisions never enter the live dispatcher.
 
 ## Passive data paths
 
@@ -9,11 +73,11 @@ Trailglass v1.0 separates passive replay and review from live HTTP enforcement. 
 | `ingest` | Line order. Follow keeps a partial record across EOF and drains a renamed file before switching | Finding revisions as JSONL |
 | `replay` | Finite input, stable sort by `observed_at`, `sequence`, `tenant_ref`, `event_id` | Findings, optional strategy report and plan revision stream |
 | `serve` | HTTP handlers validate whole batches, then one worker consumes queued batches in admission order | Findings, read-only snapshots, metrics and review previews |
-| `demo` / `bench` | Seeded local generators drive the same detection logic | Labeled demonstration or benchmark results |
+| `demo --seed 42` / `bench` | Seeded local generators drive the same detection logic | Labeled demonstration or benchmark results |
 
 The [gateway adapter](../internal/ingest/nginx.go) converts supported paths to route groups and IPs to tenant-scoped HMAC references. The [canonical parser](../internal/event/event.go) enforces exact keys, type and kind constraints, rejects duplicates and bounds each record to 16,384 bytes or a smaller configured limit. In-memory events pass normalization too. Gateway entries always have observed trust.
 
-## Single-owner processing
+## Single-owner event processing
 
 1. `Engine.Process` normalizes the event and advances virtual time. Due marker transitions can publish revisions before this event is admitted.
 2. The store deduplicates by tenant and event ID for a bounded interval. An ignored duplicate can still advance the clock. Accepted events update actor and session histories. Missing identities never share an anonymous history.
@@ -21,7 +85,7 @@ The [gateway adapter](../internal/ingest/nginx.go) converts supported paths to r
 4. `engine.Qualified` checks a trusted, high-confidence, active D03 violation with a valid policy and session reference. Plans are scoped to tenant, session and policy version. A completed flow may enrich an existing plan. It cannot extend that plan's TTL or propagate a violation to a peer.
 5. The simulator consumes revisions and computes sets of affected sessions at a watermark. The [evaluation guide](evaluation.md) defines each strategy and metric.
 
-The caller serializes `Process`, `AdvanceClock` and `Snapshot`. The engine has no background worker. Live HTTP admission uses a queue of 32 batches. Full queues return 429. A 202 acknowledges admission to memory, with no persistence guarantee. On normal shutdown the server closes admission, drains accepted batches and closes event streams.
+The caller serializes `Process`, `AdvanceClock` and `Snapshot`. The engine has no background worker. Passive HTTP event admission uses a queue of 32 batches. Full queues return 429. A 202 acknowledges admission to memory, with no persistence guarantee. On normal shutdown the server closes admission, drains accepted batches and closes event streams.
 
 ### Time and reproducibility
 
@@ -66,17 +130,3 @@ The draft 2020-12 schemas describe individual objects. Validate the appropriate 
 | [Simulation report](../schemas/simulation_report.schema.json) | One strategy's counts, scope and evaluation mode |
 
 Target-specific review wrappers add presentation fields or comments. They are not accepted as canonical inputs. See [integration](integration.md) and [threat model](threat-model.md).
-
-## v1.0 request path
-
-`shield` terminates HTTP or TLS, extracts trusted identity and request facts, then asks a tenant-sharded coordinator for a decision. Only allowed traffic reaches the reverse proxy. Response observations share the tenant FIFO with subsequent requests. `authorize` uses the same edge for gateway subrequests and accepts authenticated response observations separately. The local decision budget defaults to 25 ms. Saturation increments degraded or drop counters. Verified restrictions and decoy handling remain local during overload.
-
-A worker owns each tenant's engine, object window and detector signals. Session keys and anonymous network-plus-fingerprint keys have distinct namespaces. An authenticated client is evaluated against its session and explicit network restrictions. D05 tracks distinct objects and observed denials within a route template. D06 validates tenant-bound synthetic credentials. A successful proof grants a time-limited pass for the same scope. The audit ring carries opaque evidence references and native JA4 when available. Requests per second use ten 100 ms buckets.
-
-The live console reads bounded snapshots over loopback. SSE invalidations trigger new reads. State-changing requests use an operator credential and a revision check serialized with the append to a 256-entry operator audit tail. The passive console and seeded demo retain their own read-only handlers.
-
-### Adapter lifecycle
-
-A block callback submits work to a queue of at most 1,024 entries. Between 1 and 32 workers execute adapters outside the decision path. Each adapter has its own breaker. The default is five consecutive failures followed by a 30-second cooldown and one half-open probe. A shared bounded HTTP transport rejects redirects and limits response bodies. Network destinations require HTTPS except literal loopback.
-
-With apply enabled, a single writer owns an append-only 0600 JSONL journal. A worker syncs pending intent before I/O and syncs the outcome afterward. Admission alone is volatile. Action IDs bind the adapter, tenant, scope, target and decision. A bounded index retains up to 65,536 operations for idempotency and cleanup. The recent receipt view holds 256 transitions. File recovery seeds all active entries before atomic publication. Cloudflare removal checks the ownership comment and recorded ID. Uncertain irreversible deliveries require manual reconciliation. Operator cancellation suppresses queued applies and schedules cleanup for reversible operations, including an apply that completes during cancellation. Expiry never restores an identity.

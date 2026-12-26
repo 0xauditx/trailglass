@@ -75,11 +75,14 @@ type signal struct {
 }
 
 type worker struct {
-	c       *Coordinator
-	engine  *engine.Engine
-	sweeps  *state.Cache[*sweep]
-	signals *state.Cache[signal]
-	jobs    chan job
+	paths    *state.Cache[*pathWindow]
+	families *state.Cache[*distinct[string]]
+	routes   *state.Cache[*routeWindow]
+	c        *Coordinator
+	engine   *engine.Engine
+	sweeps   *state.Cache[*sweep]
+	signals  *state.Cache[signal]
+	jobs     chan job
 	// Engine findings for D01/D03 are emitted synchronously during Process.
 	client RequestFacts
 }
@@ -173,6 +176,7 @@ func (w *worker) observe(r ResponseFacts, now time.Time) {
 		v.PolicyRef = r.PolicyViolationRef
 		w.process(v, client)
 	}
+	used := w.c.settle(r, client.ScopeKey())
 	if r.Status == 0 {
 		return
 	}
@@ -185,24 +189,35 @@ func (w *worker) observe(r ResponseFacts, now time.Time) {
 		}
 		w.process(v, client)
 	}
-	if r.WorkloadClass == "authorized_batch" || r.ObjectID == "" {
+	if r.WorkloadClass == "authorized_batch" || client.ScopeKey() == "" {
 		return
 	}
 	if w.c.exempt(client) {
 		return
+	}
+	cfg := w.c.Rules().Behaviors()
+	if w.pathSweep(client, r.PathHash, r.Status, now, cfg.PathSweep) == enforce.PathSweepBlock {
+		w.responseBlock(client, enforce.PathSweepBlock)
+	}
+	if r.RecordCount > 0 || used > 0 {
+		client.RouteTemplate = r.RouteTemplate
+		if w.exfil(client, r.RecordCount, used, now, cfg.ExfilBudget) == enforce.ExfilBlock {
+			w.responseBlock(client, enforce.ExfilBlock)
+		}
 	}
 	denial := ""
 	if r.Status == 401 || r.Status == 403 {
 		denial = evidence.ID(r.RequestID)
 	}
 	s := w.track(r.Tenant, client.ScopeKey(), r.RouteTemplate, r.ObjectID, denial, now)
-	if s != nil && len(s.objects) > w.c.opt.SweepThreshold && len(s.denials) >= w.c.opt.DenialThreshold && w.c.mode() == enforce.ModeEnforce {
-		w.c.block(client.target(), w.c.opt.Engine.PlanTTL.Std(), enforce.DeniedSweep)
+	if s != nil && len(s.objects) > w.c.opt.SweepThreshold && len(s.denials) >= w.c.opt.DenialThreshold {
+		w.responseBlock(client, enforce.DeniedSweep)
 	}
 }
 
 func (w *worker) decide(r RequestFacts, now time.Time) Decision {
 	c := w.c
+	r.HeaderMismatch = r.HeaderMismatch || r.ProxyMITMSuspected
 	if r.HoneyKeyValid {
 		w.marker(r, r.HoneyKeyRef, false, now)
 	}
@@ -210,7 +225,9 @@ func (w *worker) decide(r RequestFacts, now time.Time) Decision {
 		w.marker(r, r.MarkerRef, false, now)
 	}
 	d := c.base(r)
-	if r.IsDecoyRoute && d.Mode == enforce.ModeChallenge {
+	if r.IsSimulatedWrite {
+		c.apply(&d, r, enforce.SimulatedWrite)
+	} else if r.IsDecoyRoute && d.Mode == enforce.ModeChallenge {
 		c.apply(&d, r, enforce.HoneyRoute)
 	} else if r.HoneyKeyValid {
 		d.EvidenceRefs = []string{r.HoneyKeyRef}
@@ -238,6 +255,7 @@ func (w *worker) decide(r RequestFacts, now time.Time) Decision {
 					reason = enforce.Sweep
 				}
 			}
+			reason = w.behavior(r, now, reason)
 		}
 		if reason == "" && r.HeaderMismatch {
 			reason = enforce.Mismatch

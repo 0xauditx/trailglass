@@ -1,0 +1,291 @@
+package live
+
+import (
+	"container/list"
+	"context"
+	"strings"
+	"time"
+
+	"github.com/0xauditx/trailglass/internal/enforce"
+	"github.com/0xauditx/trailglass/internal/evidence"
+	"github.com/0xauditx/trailglass/internal/rules"
+	"github.com/0xauditx/trailglass/internal/state"
+	"github.com/0xauditx/trailglass/internal/store"
+)
+
+// One node per distinct value, ordered by last observation. Expiry and
+// capacity enforcement visit only evicted nodes, even on large page limits.
+type seen[T comparable] struct {
+	id T
+	at time.Time
+}
+
+type distinct[T comparable] struct {
+	entries map[T]*list.Element
+	order   list.List
+}
+
+func (m *distinct[T]) track(id T, now, cut time.Time, limit int) int {
+	var zero T
+	if id != zero {
+		if m.entries == nil {
+			m.entries = make(map[T]*list.Element)
+		}
+		if node := m.entries[id]; node != nil {
+			node.Value = seen[T]{id, now}
+			m.order.MoveToBack(node)
+		} else {
+			m.entries[id] = m.order.PushBack(seen[T]{id, now})
+		}
+	}
+	for head := m.order.Front(); head != nil; head = m.order.Front() {
+		first := head.Value.(seen[T])
+		if first.at.After(cut) && len(m.entries) <= limit {
+			break
+		}
+		delete(m.entries, first.id)
+		m.order.Remove(head)
+	}
+	return len(m.entries)
+}
+
+type increment struct {
+	at time.Time
+	n  int64
+}
+
+type volume struct {
+	samples []increment
+	total   int64
+}
+
+// Retaining only the newest suffix reaching the block threshold is exact:
+// older increments expire first and cannot change either decision.
+func (v *volume) count(n, limit int, now, cut time.Time) int64 {
+	if n > 0 {
+		delta := int64(min(n, limit))
+		v.samples = append(v.samples, increment{now, delta})
+		v.total += delta
+	}
+	for len(v.samples) > 0 {
+		head := v.samples[0]
+		if head.at.After(cut) && v.total-head.n < int64(limit) {
+			break
+		}
+		v.total -= head.n
+		v.samples = v.samples[1:]
+	}
+	return v.total
+}
+
+type pathWindow struct {
+	paths  distinct[uint64]
+	errors volume
+}
+type routeWindow struct {
+	pages   distinct[string]
+	records volume
+}
+
+func (w *worker) initWindows(limit int, share float64) {
+	w.paths = state.NewCache(limit, share, func(state.Key, *pathWindow, state.Removal) {})
+	w.families = state.NewCache(limit, share, func(state.Key, *distinct[string], state.Removal) {})
+	w.routes = state.NewCache(limit, share, func(state.Key, *routeWindow, state.Removal) {})
+}
+
+func (w *worker) pathSweep(r RequestFacts, hash uint64, status int, now time.Time, p rules.PathSweep) string {
+	k := state.Key{Tenant: r.Tenant, ID: r.ScopeKey()}
+	if k.ID == "" {
+		return ""
+	}
+	v, ok := w.paths.Get(k)
+	if !ok {
+		if hash == 0 {
+			return ""
+		}
+		v = new(pathWindow)
+	}
+	window := time.Duration(p.Window)
+	cut := now.Add(-window)
+	paths := v.paths.track(hash, now, cut, p.MaxTrackedPathsPerScope)
+	n := 0
+	switch status {
+	case 400, 401, 403, 404, 405, 500:
+		n = 1
+	case 429:
+		if !p.Discount429 {
+			n = 1
+		}
+	}
+	errors := v.errors.count(n, p.BlockErrors, now, cut)
+	w.paths.Put(k, v, now.Add(window))
+	switch {
+	case paths >= p.BlockPaths && errors >= int64(p.BlockErrors):
+		return enforce.PathSweepBlock
+	case paths >= p.ChallengePaths && errors >= int64(p.ChallengeErrors):
+		return enforce.PathSweepChallenge
+	}
+	return ""
+}
+
+func (w *worker) tools(r RequestFacts, now time.Time, m rules.MultiToolchain) bool {
+	if r.NetworkRef == "" || r.ToolFamily == "" {
+		return false
+	}
+	k := state.Key{Tenant: r.Tenant, ID: r.NetworkRef}
+	families, ok := w.families.Get(k)
+	if !ok {
+		families = new(distinct[string])
+	}
+	window := time.Duration(m.Window)
+	count := families.track(r.ToolFamily, now, now.Add(-window), 64)
+	w.families.Put(k, families, now.Add(window))
+	var browser, scanner, other bool
+	for family := range families.entries {
+		if strings.HasPrefix(family, "browser_") {
+			browser = true
+		} else {
+			other = true
+		}
+		scanner = scanner || strings.HasPrefix(family, "scanner_")
+	}
+	return count >= m.MinDistinctFamilies && (!m.RequireNonBrowserFamily || other) ||
+		m.ScannerPlusBrowserChallenge && scanner && browser
+}
+
+func limitsFor(route string, e rules.ExfilBudget) rules.Limits {
+	limits, longest := e.Limits, 0
+	for _, o := range e.RouteOverrides {
+		if len(o.PathPrefix) > longest && strings.HasPrefix(route, o.PathPrefix) {
+			limits, longest = o.Limits, len(o.PathPrefix)
+		}
+	}
+	return limits
+}
+
+func (w *worker) exfil(r RequestFacts, records int, used int64, now time.Time, e rules.ExfilBudget) string {
+	if r.GraphQLIntrospection && e.GraphQLBlockIntrospection || r.GraphQLAliases > 2*e.GraphQLMaxAliases {
+		return enforce.GraphQLBlock
+	}
+	graphql := r.GraphQLIntrospection || r.GraphQLAliases > e.GraphQLMaxAliases
+	if r.ScopeKey() != "" && r.RouteTemplate != "" {
+		k := state.Key{Tenant: r.Tenant, ID: evidence.ID(r.ScopeKey(), r.RouteTemplate)}
+		v, ok := w.routes.Get(k)
+		if ok || r.PaginationStep != "" || records > 0 || used > 0 {
+			if !ok {
+				v = new(routeWindow)
+			}
+			window := time.Duration(e.Window)
+			cut := now.Add(-window)
+			l := limitsFor(r.RouteTemplate, e)
+			pages := v.pages.track(r.PaginationStep, now, cut, l.BlockPages)
+			total := v.records.count(records, l.BlockRecords, now, cut)
+			w.routes.Put(k, v, now.Add(window))
+			switch {
+			case pages >= l.BlockPages || max(total, used) >= int64(l.BlockRecords):
+				return enforce.ExfilBlock
+			case !graphql && (pages >= l.ChallengePages || max(total, used) >= int64(l.ChallengeRecords)):
+				return enforce.ExfilChallenge
+			}
+		}
+	}
+	if graphql {
+		return enforce.GraphQLAbuse
+	}
+	return ""
+}
+
+func (w *worker) behavior(r RequestFacts, now time.Time, prior string) string {
+	b := r.pack.Behaviors()
+	paths := w.pathSweep(r, r.PathHash, 0, now, b.PathSweep)
+	tools := w.tools(r, now, b.MultiToolchain)
+	api := w.exfil(r, 0, 0, now, b.ExfilBudget)
+	switch {
+	case prior == enforce.DeniedSweep:
+		return prior
+	case paths == enforce.PathSweepBlock:
+		return paths
+	case api != "":
+		return api
+	case paths != "":
+		return paths
+	case tools:
+		return enforce.MultiToolchain
+	}
+	return prior
+}
+
+// Reserve after shard admission so a timed-out decision or a locally
+// challenged request cannot leak a slot. Remote I/O never holds a shard here.
+func (c *Coordinator) reserve(parent context.Context, r RequestFacts, d *Decision) {
+	if r.ScopeKey() == "" || r.RouteTemplate == "" || (r.Method != "GET" && r.Method != "POST") {
+		return
+	}
+	e := r.pack.Behaviors().ExfilBudget
+	api := strings.HasPrefix(r.RouteGroup, "api_") || strings.HasPrefix(r.RouteTemplate, "/api/") || strings.Contains(strings.ToLower(r.RouteTemplate), "graphql") || r.PaginationStep != "" || r.GraphQLRoute
+	if !api {
+		for _, o := range e.RouteOverrides {
+			if strings.HasPrefix(r.RouteTemplate, o.PathPrefix) {
+				api = true
+				break
+			}
+		}
+	}
+	if !api {
+		return
+	}
+	l := limitsFor(r.RouteTemplate, e)
+	q := store.BudgetReservation{
+		Tenant: r.Tenant, ScopeKey: r.ScopeKey(), RouteKey: evidence.ID(r.RouteTemplate),
+		Window: time.Duration(e.Window), Limit: int64(l.BlockRecords),
+		Cost: int64(max(1, r.PageSize)), MaxInflight: e.MaxInflightPerScope,
+	}
+	ctx, cancel := context.WithTimeout(parent, c.opt.Timeout)
+	defer cancel()
+	grant, err := c.opt.Budgets.Reserve(ctx, q)
+	if err != nil || grant.Degraded {
+		c.storeErrors.Add(1)
+		d.Degraded = true
+		if !c.opt.FailOpen {
+			c.apply(d, r, enforce.Unavailable)
+		}
+		return
+	}
+	if grant.Allowed {
+		// With no other requests in flight the previous usage represents
+		// settled records, including those served by another replica.
+		if grant.Inflight == 1 && grant.Used-q.Cost >= int64(l.ChallengeRecords) && d.WouldAction == enforce.ActionAllow {
+			c.apply(d, r, enforce.ExfilChallenge)
+			if d.Action == enforce.ActionChallenge {
+				c.settle(ResponseFacts{Tenant: q.Tenant, ReservedCost: q.Cost, BudgetRouteKey: q.RouteKey, BudgetWindow: q.Window}, q.ScopeKey)
+				return
+			}
+		}
+		d.ReservedCost, d.BudgetRouteKey, d.BudgetWindow = q.Cost, q.RouteKey, q.Window
+		return
+	}
+	if d.WouldAction == enforce.ActionBlock {
+		return
+	}
+	reason := enforce.ExfilChallenge
+	// A solved challenge must never become an unreserved admission when
+	// the store still refuses a slot.
+	if grant.Used >= q.Limit || q.Cost > q.Limit-grant.Used || r.PoWPassed || !r.IsChallengeEligible {
+		reason = enforce.ExfilBlock
+	}
+	c.apply(d, r, reason)
+}
+
+func (c *Coordinator) settle(r ResponseFacts, scope string) int64 {
+	if c.opt.Budgets == nil || r.ReservedCost <= 0 {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), c.opt.Timeout)
+	defer cancel()
+	used, err := c.opt.Budgets.Settle(ctx, r.Tenant, scope, r.BudgetRouteKey, r.BudgetWindow, r.ReservedCost, int64(max(0, r.RecordCount)))
+	if err != nil {
+		c.storeErrors.Add(1)
+		return 0
+	}
+	return used
+}

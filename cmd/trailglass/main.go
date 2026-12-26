@@ -61,6 +61,8 @@ func run(args []string) error {
 			return demo(args[1:])
 		case "bench":
 			return benchmark(args[1:])
+		case "eval":
+			return evalCommand(args[1:])
 		case "remediate":
 			return remediateCommand(args[1:])
 		case "shield", "authorize":
@@ -75,7 +77,7 @@ func run(args []string) error {
 			}
 		}
 	}
-	fmt.Fprintln(os.Stderr, "usage: trailglass version | demo | replay | bench | ingest | serve | marker mint | marker verify | shield | authorize | remediate")
+	fmt.Fprintln(os.Stderr, "usage: trailglass version | demo | replay | bench | eval [--output FILE] [--json] | ingest | serve | marker mint | marker verify | shield | authorize | remediate")
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		return flag.ErrHelp
 	}

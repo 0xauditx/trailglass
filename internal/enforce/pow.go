@@ -1,6 +1,7 @@
 package enforce
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -23,7 +24,13 @@ const challengeTTL = 2 * time.Minute
 const PassTTL = 15 * time.Minute
 const replayLimit = 65536
 
+type NonceConsumer interface {
+	Consume(ctx context.Context, tenant, nonce string, expiresAt time.Time) (bool, error)
+}
+
 type PoW struct {
+	keys       [][]byte
+	nonces     NonceConsumer
 	key        []byte
 	difficulty int
 	mu         sync.Mutex
@@ -31,29 +38,40 @@ type PoW struct {
 }
 
 func NewPoW(key []byte, difficulty int) (*PoW, error) {
-	if len(key) < 32 {
-		return nil, errors.New("short proof key")
+	return NewPoWWithStore(key, nil, difficulty, nil)
+}
+
+func NewPoWWithStore(key []byte, prevKeys [][]byte, difficulty int, nonces NonceConsumer) (*PoW, error) {
+	keys := make([][]byte, 0, 1+len(prevKeys))
+	for _, key := range append([][]byte{key}, prevKeys...) {
+		if len(key) < 32 {
+			return nil, errors.New("short proof key")
+		}
+		keys = append(keys, append([]byte(nil), key...))
 	}
 	if difficulty == 0 {
 		difficulty = 16
 	}
-	return &PoW{key: append([]byte(nil), key...), difficulty: min(22, max(12, difficulty)),
+	return &PoW{key: keys[0], keys: keys, nonces: nonces, difficulty: min(22, max(12, difficulty)),
 		used: state.NewCache(replayLimit, 1, func(state.Key, struct{}, state.Removal) {})}, nil
 }
 
-func (p *PoW) mac(s string) string {
-	h := hmac.New(sha256.New, p.key)
+func proofMAC(key []byte, s string) string {
+	h := hmac.New(sha256.New, key)
 	h.Write([]byte(s))
 	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))
 }
 
 func (p *PoW) scope(tenant, key string) string {
-	return p.mac("scope." + strconv.Itoa(len(tenant)) + "." + tenant + key)
+	return proofScope(p.key, tenant, key)
+}
+func proofScope(secret []byte, tenant, key string) string {
+	return proofMAC(secret, "scope."+strconv.Itoa(len(tenant))+"."+tenant+key)
 }
 
 func (p *PoW) sign(fields ...string) string {
 	s := strings.Join(fields, ".")
-	return s + "." + p.mac(s)
+	return s + "." + proofMAC(p.key, s)
 }
 
 func expiry(ttl time.Duration) string { return strconv.FormatInt(time.Now().Add(ttl).UnixMilli(), 10) }
@@ -61,17 +79,25 @@ func (p *PoW) Issue(tenant, key string) string {
 	return p.sign("tgpow1", expiry(challengeTTL), strconv.Itoa(p.difficulty), p.scope(tenant, key), rand.Text())
 }
 
-func (p *PoW) valid(token, version string, n int) ([]string, time.Time, bool) {
+func (p *PoW) valid(token, version, tenant, key string, n, scopeIndex int) ([]string, time.Time, bool) {
 	if len(token) > 256 {
 		return nil, time.Time{}, false
 	}
 	f := strings.Split(token, ".")
-	if len(f) != n || f[0] != version || !hmac.Equal([]byte(f[n-1]), []byte(p.mac(strings.Join(f[:n-1], ".")))) {
+	if len(f) != n || f[0] != version {
 		return nil, time.Time{}, false
 	}
 	ms, err := strconv.ParseInt(f[1], 10, 64)
 	exp := time.UnixMilli(ms)
-	return f, exp, err == nil && time.Now().Before(exp)
+	if err == nil && time.Now().Before(exp) {
+		payload := strings.Join(f[:n-1], ".")
+		for _, secret := range p.keys {
+			if hmac.Equal([]byte(f[n-1]), []byte(proofMAC(secret, payload))) && f[scopeIndex] == proofScope(secret, tenant, key) {
+				return f, exp, true
+			}
+		}
+	}
+	return nil, time.Time{}, false
 }
 
 // Verify spends the token atomically, even when multiple solutions exist.
@@ -80,13 +106,19 @@ func (p *PoW) Verify(tenant, key, token, solution string) bool {
 	if key == "" || tenant == "" || len(solution) == 0 || len(solution) > 64 {
 		return false
 	}
-	f, exp, ok := p.valid(token, "tgpow1", 6)
-	if !ok || f[2] != strconv.Itoa(p.difficulty) || f[3] != p.scope(tenant, key) {
+	f, exp, ok := p.valid(token, "tgpow1", tenant, key, 6, 3)
+	if !ok || f[2] != strconv.Itoa(p.difficulty) {
 		return false
 	}
 	sum := sha256.Sum256([]byte(token + "." + solution))
 	if binary.BigEndian.Uint32(sum[:])>>(32-p.difficulty) != 0 {
 		return false
+	}
+	if p.nonces != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		spent, err := p.nonces.Consume(ctx, tenant, f[4], exp)
+		return err == nil && spent
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -119,8 +151,8 @@ func (p *PoW) Passed(r *http.Request, tenant, key string, secureOrigin bool) boo
 	if err != nil {
 		return false
 	}
-	f, _, ok := p.valid(c.Value, "tgpass1", 4)
-	return ok && f[2] == p.scope(tenant, key)
+	_, _, ok := p.valid(c.Value, "tgpass1", tenant, key, 4, 2)
+	return ok
 }
 
 func (p *PoW) Solve(w http.ResponseWriter, r *http.Request, tenant, key string, secureOrigin bool) bool {

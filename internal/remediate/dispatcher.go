@@ -129,12 +129,17 @@ func Open(c Config) (*Dispatcher, error) {
 		var rebuild *adapter
 		for id, r := range rows {
 			a := d.adapters[r.Adapter]
-			if a == nil || a.reversible != r.Reversible || !a.accepts(enforce.DecisionRecord{TenantRef: r.TenantRef, TargetRef: r.TargetRef, Scope: r.Scope}) {
+			if a == nil || a.reversible != r.Reversible || !a.canRecover(r) {
 				return nil, errors.Join(errConfig, d.Close())
+			}
+			// An unconfirmed Cloudflare apply must finish reconciliation
+			// before expiry can turn it into a DELETE.
+			if r.Adapter == "cloudflare" && r.Operation == "apply" && r.OperationID != "" && r.ItemID == "" && r.State == "applied" {
+				r.State = "pending"
 			}
 			x := &action{r: r}
 			d.actions[id] = x
-			if r.State == "pending" || r.Operation == "revoke" && r.State == "failed" {
+			if r.State == "pending" || r.needsRetry() {
 				x.restore = true
 			} else if r.State != "applied" {
 				continue
@@ -142,8 +147,10 @@ func Open(c Config) (*Dispatcher, error) {
 			if r.Reversible || r.Adapter == "identity" {
 				d.active[activeKey(r)] = x
 			}
-			if a.seed != nil && r.State == "applied" && r.Operation == "apply" && r.ExpiresAt.After(time.Now()) {
-				a.seed(r)
+			if a.seed != nil && r.Operation == "apply" && r.ExpiresAt.After(time.Now()) {
+				if err := a.seed(r); err != nil {
+					return nil, errors.Join(err, d.Close())
+				}
 				rebuild = a
 			}
 		}
@@ -262,9 +269,9 @@ func (d *Dispatcher) CancelAndRevoke(tenant string, scope enforce.Scope, targetR
 		if x.r.target() != (enforce.Target{Tenant: tenant, Scope: scope, Ref: targetRef}) {
 			continue
 		}
-		if x.busy || x.r.Reversible && (x.r.State == "applied" || x.r.Operation == "revoke" && x.r.State == "failed") {
+		if x.busy || x.r.Reversible && (x.r.State == "applied" || x.r.needsRetry()) {
 			x.cancel = true
-			if !x.busy {
+			if !x.busy && !x.r.needsRetry() {
 				d.enqueue(x)
 			}
 		}
@@ -281,9 +288,16 @@ func (d *Dispatcher) sweep() {
 		}
 		r := x.r
 		expired := !now.Before(r.ExpiresAt)
+		if r.needsRetry() && !x.restore {
+			if !now.Before(r.UpdatedAt.Add(d.cooldown)) {
+				x.restore = true
+				d.enqueue(x)
+			}
+			continue
+		}
 		if x.restore || r.Reversible && r.State == "applied" && (expired || x.cancel) {
 			d.enqueue(x)
-		} else if expired && !(r.Operation == "revoke" && r.State == "failed") {
+		} else if expired {
 			delete(d.actions, id)
 			if key := activeKey(r); d.active[key] == x {
 				delete(d.active, key)
@@ -308,7 +322,7 @@ func (d *Dispatcher) worker() {
 				restore = false
 				continue
 			}
-			keep := r.State == "applied" || r.Operation == "revoke" && r.State == "failed"
+			keep := r.State == "applied" || r.needsRetry()
 			if k := activeKey(r); !keep && d.active[k] == x {
 				delete(d.active, k)
 			}
@@ -346,7 +360,8 @@ func (d *Dispatcher) execute(x *action, r Receipt, restore bool) Receipt {
 			r.State = "expired"
 		}
 	default:
-		if revoke {
+		if revoke && r.Operation != "revoke" {
+			r.OperationID = ""
 			r.Operation = "revoke"
 		}
 		r.State = "pending"

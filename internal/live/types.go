@@ -8,58 +8,87 @@ import (
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/engine"
 	"github.com/0xauditx/trailglass/internal/evidence"
+	"github.com/0xauditx/trailglass/internal/rules"
+	"github.com/0xauditx/trailglass/internal/store"
 )
 
 // Only trusted ingress adapters set validity or workload flags. All references
 // are opaque. RawPath is transient and never crosses the audit boundary.
 type RequestFacts struct {
-	fingerprint         string
-	Tenant              string    `json:"tenant"`
-	RequestID           string    `json:"request_id"`
-	ObservedAt          time.Time `json:"observed_at"`
-	Method              string    `json:"method"`
-	RawPath             string    `json:"raw_path"`
-	RouteTemplate       string    `json:"route_template"`
-	RouteGroup          string    `json:"route_group"`
-	ObjectID            string    `json:"object_id"`
-	SessionRef          string    `json:"session_ref"`
-	ActorRef            string    `json:"actor_ref"`
-	NetworkRef          string    `json:"network_ref"`
-	JA4                 string    `json:"ja4"`
-	UAClass             string    `json:"ua_class"`
-	HeaderMismatch      bool      `json:"header_mismatch"`
-	WorkloadClass       string    `json:"workload_class"`
-	HoneyKeyRef         string    `json:"honey_key_ref"`
-	HoneyKeyValid       bool      `json:"honey_key_valid"`
-	MarkerRef           string    `json:"marker_ref"`
-	MarkerValid         bool      `json:"marker_valid"`
-	PoWPassed           bool      `json:"pow_passed"`
-	IsDecoyRoute        bool      `json:"is_decoy_route"`
-	IsChallengeEligible bool      `json:"is_challenge_eligible"`
-	IssuedMarkerRef     string    `json:"issued_marker_ref,omitempty"`
-	MarkerExpiresAt     time.Time `json:"marker_expires_at,omitempty"`
+	pack                 *rules.Snapshot
+	GraphQLRoute         bool          `json:"-"`
+	PathHash             uint64        `json:"path_hash"`
+	ToolFamily           string        `json:"tool_family"`
+	ScannerDetected      bool          `json:"scanner_detected"`
+	ProxyMITMSuspected   bool          `json:"proxy_mitm_suspected"`
+	MatchedProfiles      []string      `json:"matched_profiles"`
+	PaginationStep       string        `json:"pagination_step"`
+	PageSize             int           `json:"page_size"`
+	GraphQLIntrospection bool          `json:"graphql_introspection"`
+	GraphQLAliases       int           `json:"graphql_aliases"`
+	IsSimulatedWrite     bool          `json:"is_simulated_write"`
+	ReservedCost         int64         `json:"-"`
+	BudgetRouteKey       string        `json:"-"`
+	BudgetWindow         time.Duration `json:"-"`
+	fingerprint          string
+	Tenant               string    `json:"tenant"`
+	RequestID            string    `json:"request_id"`
+	ObservedAt           time.Time `json:"observed_at"`
+	Method               string    `json:"method"`
+	RawPath              string    `json:"raw_path"`
+	RouteTemplate        string    `json:"route_template"`
+	RouteGroup           string    `json:"route_group"`
+	ObjectID             string    `json:"object_id"`
+	SessionRef           string    `json:"session_ref"`
+	ActorRef             string    `json:"actor_ref"`
+	NetworkRef           string    `json:"network_ref"`
+	JA4                  string    `json:"ja4"`
+	UAClass              string    `json:"ua_class"`
+	HeaderMismatch       bool      `json:"header_mismatch"`
+	WorkloadClass        string    `json:"workload_class"`
+	HoneyKeyRef          string    `json:"honey_key_ref"`
+	HoneyKeyValid        bool      `json:"honey_key_valid"`
+	MarkerRef            string    `json:"marker_ref"`
+	MarkerValid          bool      `json:"marker_valid"`
+	PoWPassed            bool      `json:"pow_passed"`
+	IsDecoyRoute         bool      `json:"is_decoy_route"`
+	IsChallengeEligible  bool      `json:"is_challenge_eligible"`
+	IssuedMarkerRef      string    `json:"issued_marker_ref,omitempty"`
+	MarkerExpiresAt      time.Time `json:"marker_expires_at,omitempty"`
 }
 
 type ResponseFacts struct {
-	FingerprintRef     string    `json:"fingerprint_ref,omitempty"`
-	Tenant             string    `json:"tenant"`
-	RequestID          string    `json:"request_id"`
-	ObservedAt         time.Time `json:"observed_at"`
-	SessionRef         string    `json:"session_ref"`
-	NetworkRef         string    `json:"network_ref"`
-	RouteTemplate      string    `json:"route_template"`
-	RouteGroup         string    `json:"route_group"`
-	ObjectID           string    `json:"object_id"`
-	Status             int       `json:"status"`
-	PolicyViolationRef string    `json:"policy_violation_ref"`
-	TrustedViolation   bool      `json:"trusted_violation"`
-	Method             string    `json:"method,omitempty"`
-	WorkloadClass      string    `json:"workload_class,omitempty"`
-	ActorRef           string    `json:"actor_ref,omitempty"`
+	PathHash              uint64        `json:"path_hash"`
+	RecordCount           int           `json:"record_count"`
+	SensitiveKeyHits      int           `json:"sensitive_key_hits"`
+	SensitiveFieldDensity float64       `json:"sensitive_field_density"`
+	Truncated             bool          `json:"truncated"`
+	SkippedReason         string        `json:"skipped_reason"`
+	ReservedCost          int64         `json:"-"`
+	BudgetRouteKey        string        `json:"-"`
+	BudgetWindow          time.Duration `json:"-"`
+	FingerprintRef        string        `json:"fingerprint_ref,omitempty"`
+	Tenant                string        `json:"tenant"`
+	RequestID             string        `json:"request_id"`
+	ObservedAt            time.Time     `json:"observed_at"`
+	SessionRef            string        `json:"session_ref"`
+	NetworkRef            string        `json:"network_ref"`
+	RouteTemplate         string        `json:"route_template"`
+	RouteGroup            string        `json:"route_group"`
+	ObjectID              string        `json:"object_id"`
+	Status                int           `json:"status"`
+	PolicyViolationRef    string        `json:"policy_violation_ref"`
+	TrustedViolation      bool          `json:"trusted_violation"`
+	Method                string        `json:"method,omitempty"`
+	WorkloadClass         string        `json:"workload_class,omitempty"`
+	ActorRef              string        `json:"actor_ref,omitempty"`
 }
 
 type Decision = enforce.DecisionRecord
 type LiveSnapshot struct {
+	RulesVersion       string                  `json:"rules_version"`
+	RulesHash          string                  `json:"rules_hash"`
+	StoreBackend       string                  `json:"store_backend"`
 	Mode               enforce.Mode            `json:"mode"`
 	RPS                float64                 `json:"rps"`
 	TotalRequests      uint64                  `json:"total_requests"`
@@ -78,14 +107,28 @@ type LiveSnapshot struct {
 }
 
 type Options struct {
-	Engine          config.Config
-	Mode            enforce.Mode
-	FailOpen        bool
-	Timeout         time.Duration
-	QueueSize       int
-	SweepThreshold  int
-	DenialThreshold int
-	SweepWindow     time.Duration
+	SyncedBlocks       *store.SyncedBlocks
+	Budgets            store.BudgetStore
+	Rules              *rules.Snapshot
+	NetworkRemediation bool
+	StoreBackend       string
+	Engine             config.Config
+	Mode               enforce.Mode
+	FailOpen           bool
+	Timeout            time.Duration
+	QueueSize          int
+	SweepThreshold     int
+	DenialThreshold    int
+	SweepWindow        time.Duration
 	// Called outside workers with an independent copy. Must be concurrency-safe.
 	OnAction func(Decision)
+}
+
+func (f RequestFacts) Response() ResponseFacts {
+	return ResponseFacts{
+		PathHash: f.PathHash, ReservedCost: f.ReservedCost, BudgetRouteKey: f.BudgetRouteKey, BudgetWindow: f.BudgetWindow,
+		Tenant: f.Tenant, RequestID: f.RequestID, SessionRef: f.SessionRef, NetworkRef: f.NetworkRef, FingerprintRef: f.FingerprintRef(),
+		ActorRef: f.ActorRef, Method: f.Method, RouteTemplate: f.RouteTemplate, RouteGroup: f.RouteGroup,
+		ObjectID: f.ObjectID, WorkloadClass: f.WorkloadClass,
+	}
 }
