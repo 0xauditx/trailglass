@@ -1,12 +1,16 @@
 """Synthetic HTTP origin for the Trailglass loopback lab."""
 import gzip
+import io
 import json
 import threading
+import zlib
 from socketserver import TCPServer
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 HOST = "127.0.0.1"
+DASHBOARD_QUERY = "{ dashboard { openOrders } }"
+SCHEDULED = "/api/v1/scheduled-export"
 
 
 class Origin(ThreadingHTTPServer):
@@ -29,11 +33,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # Keep the benchmark report free of access logs.
 
-    def reply(self, obj, status=200, *, customers=None, control=False):
+    def reply(self, obj, status=200, *, customers=None, control=False, compress=False):
         body = json.dumps(obj, separators=(",", ":")).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
-        if customers is not None:
+        if customers is not None or compress:
             accepts = [v.strip().lower() for v in self.headers.get("Accept-Encoding", "").split(",")]
             self.send_header("Vary", "Accept-Encoding")
             if "br" in accepts:
@@ -46,6 +50,30 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
         if not control:
             self.server.records += customers or 0
+
+    def export(self, csv):
+        # Close-delimited HTTP/1.0 stream, with no Content-Length or page hints.
+        self.send_response(200)
+        self.send_header("Content-Type", "text/csv" if csv else "application/x-ndjson")
+        self.end_headers()
+        if csv:
+            self.wfile.write(b"id,name\n")
+        for i in range(1, 4):
+            row = f"{i},demo{i}" if csv else json.dumps({"id": i, "name": f"demo{i}"})
+            self.wfile.write((row + "\n").encode())
+            self.server.records += 1
+
+    def read_json(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if not 0 < length <= 8192:
+            raise ValueError
+        data = self.rfile.read(length)
+        if self.headers.get("Content-Encoding") == "gzip":
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+                data = stream.read(8193)
+            if len(data) > 8192:
+                raise ValueError
+        return json.loads(data)
 
     def do_GET(self):
         self.route(False)
@@ -63,22 +91,28 @@ class Handler(BaseHTTPRequestHandler):
                 metrics = dict(origin_hits=server.hits, records_delivered_by_origin=server.records)
             return self.reply(metrics, control=True)
 
-        if post and url.path == "/graphql":
+        compressed = self.headers.get("Content-Encoding") == "gzip"
+        if post and url.path in ("/graphql", "/mcp"):
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= 8192:
-                    raise ValueError
-                query = json.loads(self.rfile.read(length))
-            except ValueError:
+                query = self.read_json()
+            except (ValueError, gzip.BadGzipFile, EOFError, zlib.error):
                 query = None
         # Serialize accounting through the final write so metrics cannot race it.
         with server.lock:
             server.hits += 1
-            if post and url.path == "/graphql":
-                if query == {"query": "{ dashboard { openOrders } }"}:
-                    return self.reply({"data": {"dashboard": {"openOrders": 7}}})
+            if url.path == "/graphql":
+                if not post:
+                    query = {"query": parse_qs(url.query).get("query", [None])[0]}
+                if query == {"query": DASHBOARD_QUERY}:
+                    return self.reply({"data": {"dashboard": {"openOrders": 7}}}, compress=post and compressed)
                 return self.reply({"errors": [{"message": "Unsupported operation"}]}, 400)
+            if post and url.path == "/mcp":
+                if compressed and query == {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}:
+                    return self.reply({"jsonrpc": "2.0", "id": 1, "result": {"tools": []}}, compress=True)
+                return self.reply({"error": "Unsupported operation"}, 400)
             if not post:
+                if url.path in ("/api/v1/export.csv", "/api/v1/stream.ndjson", SCHEDULED):
+                    return self.export(csv=url.path.endswith(".csv"))
                 if url.path == "/api/v2/health":
                     return self.reply({"status": "ok"})
                 if url.path == "/api/v2/profile":
