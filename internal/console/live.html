@@ -81,7 +81,7 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
 #simulator[aria-busy=true] #runStatus::before{content:"";width:10px;height:10px;border:2px solid #315d5a;border-top-color:var(--green);border-radius:50%;animation:spin .7s linear infinite}
 @keyframes spin{to{transform:rotate(1turn)}}
 @media(prefers-reduced-motion:reduce){#simulator[aria-busy=true] #runStatus::before{animation:none}}
-#scenarios,#comparison{display:grid;gap:9px;margin-top:10px;grid-template-columns:repeat(5,minmax(0,1fr))}
+#scenarios,#comparison{display:grid;gap:9px;margin-top:10px;grid-template-columns:repeat(6,minmax(0,1fr))}
 #scenarios button{display:flex;align-items:center;justify-content:center;gap:9px;padding:9px 5px;font:600 13px/1.35 system-ui}
 #scenarios button span{font-size:11px;color:var(--green)}
 #scenarios button:is(:hover,[aria-pressed=true]){background:#193b39;border-color:#419384;color:#c6ffef}
@@ -109,7 +109,6 @@ form,label{display:grid;gap:12px}label{gap:5px;color:var(--soft)}#manual,#login{
  #simulator{padding:12px}#simulator .row{gap:6px}
  #scenarios{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
  #scenarios button{font-size:12px;gap:5px;min-height:42px}
- #scenarios button:last-child{grid-column:1/-1}
  #comparison{grid-template-columns:minmax(0,1fr);gap:5px}
  #comparison div{display:grid;grid-template-columns:74px 1fr;padding:6px 8px;align-items:center}
  #comparison span{font-size:12px}
@@ -238,7 +237,7 @@ function inspect(heading,value){
 const modes=document.querySelectorAll('[data-mode]');
 let model,token='',busy=false,reading=false,queued=false,page=0,toast,lastSyncAt=0;
 const scenarios=[
- ['exfil','API Data Drain (D10)'],['graphql','GraphQL Alias Bomb'],['decoy','Honey-Key Replay'],
+ ['exfil','API Data Drain (D10)'],['graphql','GraphQL Alias Bomb'],['mcp','MCP Guard (D11)'],['decoy','Honey-Key Replay'],
  ['path_sweep','Path Sweep (D08)'],['office','Normal Office Traffic']
 ];
 const runs=new Map();

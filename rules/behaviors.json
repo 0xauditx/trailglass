@@ -35,8 +35,11 @@
     "challenge_tool_calls": 30,
     "block_tool_calls": 60,
     "challenge_enum_calls": 6,
+    "challenge_resource_reads": 20,
+    "block_resource_reads": 40,
     "sensitive_tools": ["export", "dump", "shell", "exec", "sql", "delete", "admin", "secret", "token"],
     "sensitive_tool_block_calls": 5,
     "blocked_tools": []
-  }
+  },
+  "exemptions": []
 }

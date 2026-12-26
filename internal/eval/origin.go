@@ -77,6 +77,13 @@ func (o *origin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		payload, records = map[string]any{kind: rows, "page": page, "limit": limit}, len(rows)
+	case "POST /mcp":
+		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
+		if err != nil || !json.Valid(b) {
+			w.WriteHeader(400)
+			return
+		}
+		payload = json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{"content":[]}}`)
 	case "POST /graphql":
 		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
 		var req struct{ Query string }
@@ -130,6 +137,7 @@ type receiver struct {
 	mu           sync.Mutex
 	items        []map[string]string
 	sessionBlock chan string
+	mcpAlerts    atomic.Int64
 }
 
 func (m *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -140,12 +148,15 @@ func (m *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	switch r.Method + " " + r.URL.Path {
 	case "POST /notify":
-		var msg struct{ Action, Scope, Reference string }
+		var msg struct{ Action, Scope, Reference, Detector, Lifecycle string }
 		if dec.Decode(&msg) != nil || msg.Action != "block" || msg.Reference == "" {
 			w.WriteHeader(400)
 			return
 		}
 		if msg.Scope == string(enforce.Session) {
+			if msg.Detector == "D11" && msg.Lifecycle == "single_request" {
+				m.mcpAlerts.Add(1)
+			}
 			select {
 			case m.sessionBlock <- msg.Reference:
 			default: // Only the first delivery matters for the response-time assertion.

@@ -159,6 +159,32 @@ func TestInteractiveTrigger(t *testing.T) {
 		}
 	}
 	do("GET", "api/demo/session", "", &session)
+	for _, tc := range []struct {
+		body, token string
+		status      int
+	}{
+		{`{"scenario":"mcp"}`, "", 401},
+		{`{"scenario":"mcp","scenario":"graphql"}`, session.Token, 400},
+		{`{"scenario":"mcp","url":"other"}`, session.Token, 400},
+		{`{"scenario":"mcp"}` + strings.Repeat(" ", 256), session.Token, 400},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), "POST", addr+"api/demo/trigger", strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Origin", strings.TrimSuffix(addr, "/"))
+		req.Header.Set("X-Trailglass-Operator", tc.token)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := resp.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != tc.status {
+			t.Fatalf("MCP trigger guard: got %d want %d", resp.StatusCode, tc.status)
+		}
+	}
 	for i, tc := range []struct {
 		mode                        string
 		origin, challenged, blocked int
@@ -191,6 +217,9 @@ func TestInteractiveTrigger(t *testing.T) {
 		}
 		if q := trigger("graphql"); q.RequestsSent != 2 || q.OriginHits != 2-blocked || q.Blocked != blocked {
 			t.Fatalf("unexpected batch: %+v", q)
+		}
+		if m := trigger("mcp"); m.RequestsSent != 3 || m.OriginHits != 3-blocked || m.Blocked != blocked || m.Challenged != 0 || !strings.Contains(m.Summary, "profile HTTP 200") {
+			t.Fatalf("unexpected MCP run: %+v", m)
 		}
 		if d := trigger("decoy"); d.RequestsSent != 2 || d.DecoyIsolated != 1 || d.OriginHits != 1-blocked || d.Blocked != blocked {
 			t.Fatalf("unexpected isolation: %+v", d)

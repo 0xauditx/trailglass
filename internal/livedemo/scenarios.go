@@ -470,6 +470,9 @@ func batchQuery() string {
 // Measure only this run's loopback responses. Background traffic and response-
 // side decisions can both change the coordinator's counters between requests.
 func (d *demo) trigger(ctx context.Context, scenario string) (console.DemoRunResult, error) {
+	if mcp, ok := ctx.Value(mcpScenarioKey{}).(*bool); ok && *mcp && scenario == "graphql" {
+		scenario = "mcp"
+	}
 	suffix := "_" + strconv.FormatUint(d.runSeq.Add(1), 10)
 	out := console.DemoRunResult{Scenario: scenario, Mode: string(d.coord.Snapshot().Mode)}
 	send := func(c call) (result, error) {
@@ -541,6 +544,27 @@ func (d *demo) trigger(ctx context.Context, scenario string) (console.DemoRunRes
 		default:
 			out.Summary = "1,000/1,000 records leaked"
 		}
+	case "mcp":
+		out.Label = "MCP Guard (D11)"
+		c := call{session: "SimMCP" + suffix, path: "/mcp", jsonBody: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"catalog_lookup"}}`}
+		normal, err := send(c)
+		if err != nil {
+			return out, err
+		}
+		const read = `{"jsonrpc":"2.0","method":"resources/read","params":{"uri":"demo://catalog"}}`
+		c.jsonBody = "[" + strings.Repeat(read+",", 20) + read + "]"
+		batch, err := send(c)
+		if err != nil {
+			return out, err
+		}
+		api, err := send(call{session: c.session, path: profile})
+		if err != nil {
+			return out, err
+		}
+		if normal.code != 200 || api.code != 200 {
+			return out, errors.New("MCP demo disrupted a benign request")
+		}
+		out.Summary = fmt.Sprintf("Tool HTTP %d · 21 reads HTTP %d · profile HTTP %d", normal.code, batch.code, api.code)
 	case "graphql":
 		out.Label = "GraphQL Alias Bomb"
 		c := call{session: "SimGraphQL" + suffix, path: "/graphql", jsonBody: dashboard}

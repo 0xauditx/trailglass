@@ -33,6 +33,7 @@ type RequestSignals struct {
 	MCPDetected          bool
 	MCPBatchSize         int
 	MCPToolCalls         int
+	MCPResourceReads     int
 	MCPEnumCalls         int
 	MCPToolNames         []string `json:"-"`
 	MCPToolCounts        []int    `json:"-"`

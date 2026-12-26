@@ -184,12 +184,20 @@ func TestMCPGuardDefaults(t *testing.T) {
 	}
 	g := pack.Behaviors().MCPGuard
 	if time.Duration(g.Window) != time.Minute || g.MaxBatchSize != 10 || g.ChallengeToolCalls != 30 ||
-		g.BlockToolCalls != 60 || g.ChallengeEnumCalls != 6 || g.SensitiveToolBlockCalls != 5 ||
+		g.ChallengeResourceReads != 20 || g.BlockResourceReads != 40 || g.BlockToolCalls != 60 || g.ChallengeEnumCalls != 6 || g.SensitiveToolBlockCalls != 5 ||
 		!slices.Equal(g.SensitiveTools.values, []string{"export", "dump", "shell", "exec", "sql", "delete", "admin", "secret", "token"}) ||
 		len(g.BlockedTools.values) != 0 {
 		t.Fatal(g)
 	}
 	f := files["behaviors.json"]
+	original := f.Data
+	f.Data = bytes.ReplaceAll(f.Data, []byte(`"challenge_resource_reads": 20,`), nil)
+	f.Data = bytes.ReplaceAll(f.Data, []byte(`"block_resource_reads": 40,`), nil)
+	older, err := Compile(files)
+	if err != nil || !reflect.DeepEqual(older.Behaviors().MCPGuard, g) {
+		t.Fatal("old D11 section defaults", err)
+	}
+	f.Data = original
 	base, _, ok := bytes.Cut(f.Data, []byte(",\n  \"d11_mcp_guard\""))
 	if !ok {
 		t.Fatal("missing built-in D11")
@@ -227,6 +235,8 @@ func TestMCPGuardValidation(t *testing.T) {
 		{"window", "1s", true}, {"window", "24h", true}, {"window", "999ms", false}, {"window", "25h", false},
 		{"max_batch_size", 1, true}, {"max_batch_size", 0, false}, {"max_batch_size", -1, false},
 		{"challenge_tool_calls", 0, false}, {"challenge_tool_calls", 60, false}, {"block_tool_calls", 29, false},
+		{"challenge_resource_reads", 0, false}, {"challenge_resource_reads", 40, false}, {"block_resource_reads", 19, false}, {"block_resource_reads", 0, false},
+		{"challenge_resource_reads", nil, true}, {"block_resource_reads", nil, true},
 		{"challenge_enum_calls", 0, false}, {"sensitive_tool_block_calls", 0, false},
 		{"unknown", 1, false}, {"blocked_tools", nil, false}, {"blocked_tools", []string{"my.tool-v2"}, true},
 		{"sensitive_tools", []string{""}, false}, {"blocked_tools", []string{" "}, false},

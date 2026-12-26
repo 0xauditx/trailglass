@@ -8,6 +8,7 @@ import (
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/engine"
 	"github.com/0xauditx/trailglass/internal/evidence"
+	"github.com/0xauditx/trailglass/internal/inspect"
 	"github.com/0xauditx/trailglass/internal/rules"
 	"github.com/0xauditx/trailglass/internal/store"
 )
@@ -15,6 +16,8 @@ import (
 // Only trusted ingress adapters set validity or workload flags. All references
 // are opaque. RawPath is transient and never crosses the audit boundary.
 type RequestFacts struct {
+	ExemptionID          string   `json:"-"`
+	ExemptDetectors      []string `json:"-"`
 	pack                 *rules.Snapshot
 	GraphQLRoute         bool          `json:"-"`
 	PathHash             uint64        `json:"path_hash"`
@@ -26,6 +29,8 @@ type RequestFacts struct {
 	PageSize             int           `json:"page_size"`
 	GraphQLIntrospection bool          `json:"graphql_introspection"`
 	GraphQLAliases       int           `json:"graphql_aliases"`
+	MCPSessionRef        string        `json:"-"`
+	MCPResourceReads     int           `json:"mcp_resource_reads"`
 	MCPDetected          bool          `json:"mcp_detected"`
 	MCPBatchSize         int           `json:"mcp_batch_size"`
 	MCPToolCalls         int           `json:"mcp_tool_calls"`
@@ -68,6 +73,8 @@ type RequestFacts struct {
 }
 
 type ResponseFacts struct {
+	ExemptionID           string   `json:"-"`
+	ExemptDetectors       []string `json:"-"`
 	ja4                   string
 	paginationStep        string
 	excludeProfile        bool
@@ -156,8 +163,19 @@ type Options struct {
 	OnAction func(Decision)
 }
 
+// SetRequestSignals copies the bounded inspection result used by both the edge and rules test.
+func (f *RequestFacts) SetRequestSignals(hints inspect.RequestSignals) {
+	f.PaginationStep, f.PageSize = hints.PaginationStep, hints.PageSize
+	f.GraphQLIntrospection, f.GraphQLAliases = hints.GraphQLIntrospection, hints.GraphQLAliases
+	f.MCPDetected, f.MCPBatchSize, f.MCPTruncated = hints.MCPDetected, hints.MCPBatchSize, hints.MCPTruncated
+	f.MCPToolCalls, f.MCPEnumCalls, f.MCPResourceReads = hints.MCPToolCalls, hints.MCPEnumCalls, hints.MCPResourceReads
+	f.MCPToolNames, f.MCPToolCounts = hints.MCPToolNames, hints.MCPToolCounts
+	f.MCPOverflowBlocked, f.MCPOverflowSensitive = hints.MCPOverflowBlocked, hints.MCPOverflowSensitive
+}
+
 func (f RequestFacts) Response() ResponseFacts {
 	return ResponseFacts{
+		ExemptionID: f.ExemptionID, ExemptDetectors: f.ExemptDetectors,
 		ja4: f.JA4, paginationStep: f.PaginationStep, excludeProfile: f.IsDecoyRoute || f.HoneyKeyValid || f.MarkerValid || f.GraphQLIntrospection,
 		PathHash: f.PathHash, ReservedCost: f.ReservedCost, BudgetRouteKey: f.BudgetRouteKey, BudgetWindow: f.BudgetWindow,
 		Tenant: f.Tenant, RequestID: f.RequestID, SessionRef: f.SessionRef, CredentialRef: f.CredentialRef, NetworkRef: f.NetworkRef, FingerprintRef: f.FingerprintRef(),

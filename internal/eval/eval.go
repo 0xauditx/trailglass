@@ -55,6 +55,9 @@ type Scenario struct {
 	RecordsPrevented    int      `json:"records_prevented"`
 	RecordsInspected    int      `json:"records_inspected,omitempty"`
 	ResponseWebhook     bool     `json:"response_webhook,omitempty"`
+	MCPStatus           int      `json:"mcp_status,omitempty"`
+	MCPWebhook          bool     `json:"mcp_webhook,omitempty"`
+	RemediationDrops    uint64   `json:"remediation_drops"`
 	IntrospectionStatus int      `json:"introspection_status,omitempty"`
 	BatchOriginHits     *int     `json:"batch_origin_hits,omitempty"`
 	BodyPreserved       bool     `json:"body_preserved,omitempty"`
@@ -124,6 +127,7 @@ func runMode(ctx context.Context, mode enforce.Mode) (Report, error) {
 		{"D10 GraphQL", graphql},
 		{"D06/D02 Decoy", decoy},
 		{"Office NAT + CI", benign},
+		{"D11 MCP Guard", mcpGuard},
 	} {
 		if err := ctx.Err(); err != nil {
 			return Report{}, err
@@ -229,6 +233,8 @@ func evaluate(parent context.Context, mode enforce.Mode, s *Scenario, run func(*
 		}
 		s.check(false, "remediation failed or dropped")
 	}
+	s.RemediationDrops = h.actions.Dropped()
+	s.check(s.RemediationDrops == 0, "dropped remediations")
 	return ctx.Err()
 }
 
