@@ -28,7 +28,7 @@ type job struct {
 	ctx      context.Context
 }
 
-var detectorIDs = [...]string{"D01", "D02", "D03", "D05", "D06", "D07", "D08", "D09", "D10", "D11"}
+var detectorIDs = enforce.LiveDetectorIDs()
 var skipReasons = [...]string{"head", "upgrade", "no_body", "sse", "non_json", "unsupported_encoding", "global_budget_exceeded", "other"}
 var durationBounds = [...]time.Duration{100 * time.Microsecond, 500 * time.Microsecond, time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond, 25 * time.Millisecond, 50 * time.Millisecond}
 
@@ -36,14 +36,14 @@ var durationBounds = [...]time.Duration{100 * time.Microsecond, 500 * time.Micro
 // Remediation callbacks may be dropped or expanded into multiple actions.
 type decisionAudit struct {
 	*enforce.Audit
-	hits        [len(detectorIDs)]atomic.Uint64
+	hits        []atomic.Uint64
 	exfilBlocks atomic.Uint64
 	log         func(Decision)
 }
 
 func (a *decisionAudit) Add(d Decision) {
 	a.Audit.Add(d)
-	if i := slices.Index(detectorIDs[:], d.DetectorID); i >= 0 {
+	if i := slices.Index(detectorIDs, d.DetectorID); i >= 0 {
 		a.hits[i].Add(1)
 	}
 	if d.Action == enforce.ActionBlock && len(d.ReasonCodes) > 0 && d.ReasonCodes[0] == enforce.ExfilBlock {
@@ -121,6 +121,7 @@ func New(o Options) (*Coordinator, error) {
 		o.StoreBackend = "memory"
 	}
 	c := &Coordinator{opt: o, audit: decisionAudit{Audit: enforce.NewAudit(o.Engine.MaxAuditRecords)}, seed: maphash.MakeSeed(), stop: make(chan struct{})}
+	c.audit.hits = make([]atomic.Uint64, len(detectorIDs))
 	if o.AuditLog != nil {
 		c.audit.log = o.AuditLog.Log
 	}
@@ -342,33 +343,14 @@ func (c *Coordinator) base(r RequestFacts) Decision {
 	return d
 }
 
-func basis(d *Decision, r RequestFacts, reason string) {
+func basis(d *Decision, r RequestFacts, reason string) enforce.Detector {
 	if reason != "" {
 		d.ReasonCodes = []string{reason}
 	}
-	switch reason {
-	case enforce.Progression:
-		d.DetectorID = "D01"
-	case "marker_observed":
-		d.DetectorID = "D02"
-	case enforce.Violation:
-		d.DetectorID = "D03"
-	case enforce.Sweep, enforce.DeniedSweep:
-		d.DetectorID = "D05"
-	case enforce.HoneyRoute, enforce.HoneySubmit, enforce.SimulatedWrite:
-		d.DetectorID = "D06"
-	case enforce.Mismatch:
-		d.DetectorID = "D07"
-	case enforce.PathSweepChallenge, enforce.PathSweepBlock:
-		d.DetectorID = "D08"
-	case enforce.MultiToolchain:
-		d.DetectorID = "D09"
-	case enforce.ExfilChallenge, enforce.ExfilBlock, enforce.GraphQLAbuse, enforce.GraphQLBlock:
-		d.DetectorID = "D10"
-	case enforce.MCPBatchBlock, enforce.MCPToolBudgetBlock, enforce.MCPAbuseChallenge:
-		d.DetectorID = "D11"
-	}
+	detector := enforce.DetectorForReason(reason)
+	d.DetectorID = detector.ID
 	d.Action, d.WouldAction = enforce.Resolve(d.Mode, reason, r.IsChallengeEligible, r.PoWPassed)
+	return detector
 }
 
 func (c *Coordinator) existing(d *Decision, r RequestFacts, b enforce.Block) {
@@ -377,13 +359,11 @@ func (c *Coordinator) existing(d *Decision, r RequestFacts, b enforce.Block) {
 }
 
 func (c *Coordinator) apply(d *Decision, r RequestFacts, reason string) {
-	basis(d, r, reason)
-	// D11 denies the current RPC. Its sliding budget governs later MCP
-	// traffic without installing a session-wide ban on unrelated APIs.
-	if reason == enforce.MCPBatchBlock || reason == enforce.MCPToolBudgetBlock {
-		return
-	}
-	if d.WouldAction == enforce.ActionBlock && reason != enforce.Unavailable {
+	detector := basis(d, r, reason)
+	// A previous signal's observation window is not a restriction TTL.
+	// In particular, D11 must only reject the current RPC.
+	d.ExpiresAt = time.Time{}
+	if d.WouldAction == enforce.ActionBlock && detector.PersistentTTL {
 		ttl := c.opt.Engine.PlanTTL.Std()
 		d.ExpiresAt = time.Now().UTC().Add(ttl)
 		if d.Action == enforce.ActionBlock && !c.block(enforce.Target{Tenant: d.TenantRef, Scope: d.Scope, Ref: d.TargetRef}, ttl, reason) {

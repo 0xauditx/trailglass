@@ -32,6 +32,13 @@ type Receipt struct {
 	Note        string        `json:"note,omitempty"`
 	OperationID string        `json:"operation_id,omitempty"`
 	ItemID      string        `json:"item_id,omitempty"`
+
+	// The decision action is distinct from the adapter operation (apply/revoke).
+	Action enforce.Action `json:"action,omitempty"`
+}
+
+func (r Receipt) persistent() bool {
+	return r.Action == enforce.ActionBlock && !r.ExpiresAt.IsZero()
 }
 
 func (r Receipt) target() enforce.Target {
@@ -48,6 +55,18 @@ type journal struct {
 const maxActions = 65536
 
 var errJournal = errors.New("remediation journal invalid or unavailable")
+
+func valid(r Receipt) bool {
+	if !validReferences(r) || !validRef(r.Adapter) {
+		return false
+	}
+	// Older journals contain only blocks and omit the decision action.
+	if r.Action == "" {
+		return !r.ExpiresAt.IsZero()
+	}
+	return r.persistent() || (!r.Reversible && notificationKind(r.Adapter) &&
+		(r.Action == enforce.ActionBlock || r.Action == enforce.ActionChallenge))
+}
 
 func (j *journal) open(path string) (map[string]Receipt, error) {
 	if st, err := os.Lstat(path); err == nil && !st.Mode().IsRegular() {
@@ -79,7 +98,7 @@ func (j *journal) open(path string) (map[string]Receipt, error) {
 	now := time.Now()
 	for scan.Scan() {
 		var r Receipt
-		if json.Unmarshal(scan.Bytes(), &r) != nil || !valid(r) || r.ActionID != actionID(r) || r.ExpiresAt.IsZero() || r.Operation != "apply" && r.Operation != "revoke" || !r.Reversible && r.Operation == "revoke" {
+		if json.Unmarshal(scan.Bytes(), &r) != nil || !valid(r) || r.ActionID != actionID(r) || r.Operation != "apply" && r.Operation != "revoke" || !r.Reversible && r.Operation == "revoke" {
 			return nil, errJournal
 		}
 		switch r.State {
