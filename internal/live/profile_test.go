@@ -37,7 +37,7 @@ func TestProfileSessionWindows(t *testing.T) {
 			c.Observe(r)
 		}
 		s := c.Profile()
-		want := RouteProfile{RouteTemplate: f.RouteTemplate, Samples: 100, P50Records: 50, P95Records: 95, P99Records: 99, MaxRecords: 900, P95Pages: 1, MaxPages: 2, SkippedResponses: 2}
+		want := RouteProfile{RouteTemplate: f.RouteTemplate, Samples: 100, P50Records: 50, P95Records: 95, P99Records: 99, MaxRecords: 900, P95Pages: 1, MaxPages: 2, CompleteResponses: 102, SkippedResponses: 2}
 		if len(s.Routes) != 1 || s.Routes[0] != want {
 			t.Fatalf("%s: %+v", mode, s)
 		}
@@ -88,6 +88,26 @@ func TestProfileTenantAndFingerprintSeparation(t *testing.T) {
 	}
 	got := c.Profile().Routes
 	if len(got) != 1 || got[0].Samples != 4 || got[0].MaxRecords != 17 {
+		t.Fatal(got)
+	}
+}
+
+func TestProfileBytesAndInspectionQuality(t *testing.T) {
+	c := create(t, Options{QueueSize: 128})
+	for i := 1; i <= 20; i++ {
+		r := ResponseFacts{Tenant: "t" + strconv.Itoa(i), SessionRef: "s", RouteTemplate: "/feed", Status: 200, BytesObserved: int64(i * 100)}
+		if i == 20 {
+			r.SkippedReason = "non_json"
+		}
+		c.Observe(r)
+		if i == 19 {
+			r.Truncated = true
+			r.BytesObserved = 50
+			c.Observe(r)
+		}
+	}
+	got := c.Profile().Routes
+	if len(got) != 1 || got[0].Samples != 19 || got[0].CompleteResponses != 19 || got[0].TruncatedResponses != 1 || got[0].SkippedResponses != 1 || got[0].P95Bytes != 1950 || got[0].MaxBytes != 2000 {
 		t.Fatal(got)
 	}
 }

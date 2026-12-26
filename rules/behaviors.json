@@ -1,6 +1,6 @@
 {
   "version": "2.0",
-  "description": "Sliding windows. Discount self-throttled 429s. D09 challenges mixed scanner or agent traffic and counts only non-browser families toward the diversity threshold. Set graphql_block_introspection to true only when introspection is a high signal. Route overrides specify all four limits.",
+  "description": "Sliding windows. Discount self-throttled 429s. D09 challenges mixed scanner or agent traffic and counts only non-browser families toward the diversity threshold. Set graphql_block_introspection to true only when introspection is a high signal. Route overrides specify all four record and page limits. Set challenge_bytes and block_bytes together to enable wire byte limits. collection_keys replaces the default collection names.",
   "d08_path_sweep": {
     "window": "60s",
     "challenge_paths": 25,

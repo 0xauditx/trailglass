@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -506,5 +507,81 @@ func TestD11SlidingWindow(t *testing.T) {
 	cache.Advance(start.Add(122 * time.Second))
 	if cache.Len() != 0 {
 		t.Fatal("stale cache entries")
+	}
+}
+
+func TestD10StreamingByteBudget(t *testing.T) {
+	dir := t.TempDir()
+	data, err := embedded.Builtin.ReadFile("behaviors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := strings.Replace(string(data), `"route_overrides": []`, `"challenge_bytes": 100, "block_bytes": 200, "route_overrides": [
+ {"path_prefix":"/large","challenge_records":10,"block_records":20,"challenge_pages":5,"block_pages":10,"challenge_bytes":500,"block_bytes":900}]`, 1)
+	if err := os.WriteFile(filepath.Join(dir, "behaviors.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pack, err := rules.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := create(t, Options{Rules: pack, Mode: enforce.ModeEnforce, Timeout: time.Second})
+	f := RequestFacts{Tenant: "t", SessionRef: "s", RouteTemplate: "/feed", IsChallengeEligible: true}
+	observe := func(n int64) {
+		r := f.Response()
+		r.Status, r.BytesObserved, r.SkippedReason = 200, n, "non_json"
+		c.Observe(r)
+	}
+	check := func(want enforce.Action, reason string) {
+		t.Helper()
+		d := c.Decide(context.Background(), f)
+		if d.Action != want || reason != "" && !slices.Contains(d.ReasonCodes, reason) {
+			t.Fatal(f.RouteTemplate, d)
+		}
+	}
+	observe(60)
+	check(enforce.ActionAllow, "")
+	observe(40)
+	check(enforce.ActionChallenge, enforce.ExfilChallenge)
+	f.SessionRef = "other"
+	check(enforce.ActionAllow, "")
+	f.SessionRef = "s"
+	f.RouteTemplate = "/large/feed"
+	observe(200)
+	check(enforce.ActionAllow, "")
+	f.RouteTemplate = "/feed"
+	observe(100)
+	check(enforce.ActionBlock, enforce.ExfilBlock)
+	f.SessionRef = "other"
+	check(enforce.ActionAllow, "")
+	disabled := create(t, Options{Mode: enforce.ModeEnforce, Timeout: time.Second})
+	r := f.Response()
+	r.Status, r.BytesObserved = 200, 1<<40
+	disabled.Observe(r)
+	if d := disabled.Decide(context.Background(), f); d.Action != enforce.ActionAllow {
+		t.Fatal(d)
+	}
+}
+
+func TestD10ByteWindowExpiryAndOverflow(t *testing.T) {
+	var v volume
+	start := time.Now()
+	for _, tc := range []struct {
+		sec       int
+		add, want int64
+	}{
+		{0, 70, 70}, {1, 80, 150}, {2, 80, 200}, {60, 0, 160}, {61, 0, 80}, {62, 0, 0},
+	} {
+		now := start.Add(time.Duration(tc.sec) * time.Second)
+		if got := v.count64(tc.add, 200, now, now.Add(-time.Minute)); got != tc.want {
+			t.Fatal(tc, got)
+		}
+	}
+	const limit = 1<<63 - 1
+	for _, n := range []int64{limit - 1, limit - 1} {
+		v.count64(n, limit, start, start.Add(-time.Minute))
+	}
+	if v.total != limit {
+		t.Fatal(v.total)
 	}
 }

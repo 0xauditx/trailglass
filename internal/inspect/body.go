@@ -2,6 +2,9 @@
 package inspect
 
 import (
+	"bytes"
+	"compress/gzip"
+	"encoding/csv"
 	"io"
 	"mime"
 	"net/http"
@@ -47,6 +50,7 @@ type Options struct {
 	MaxBytes             int
 	MaxDecompressedBytes int
 	SensitiveKeys        []string
+	CollectionKeys       []string
 	ContentEncoding      string // for ScanJSON; WrapBody uses the response header
 	Limiter              *Limiter
 }
@@ -65,6 +69,7 @@ func (o Options) normalized() Options {
 }
 
 type Summary struct {
+	BytesObserved    int64
 	SkippedReason    string
 	Truncated        bool
 	RecordCount      int
@@ -81,7 +86,7 @@ func mediaType(h http.Header) string {
 	return t
 }
 
-func skipReason(resp *http.Response) string {
+func skipReason(resp *http.Response, t string) string {
 	switch {
 	case resp.Request != nil && resp.Request.Method == http.MethodHead:
 		return "head"
@@ -90,8 +95,10 @@ func skipReason(resp *http.Response) string {
 	case resp.StatusCode == 204 || resp.StatusCode == 304 || resp.Body == nil || resp.Body == http.NoBody:
 		return "no_body"
 	}
-	t := mediaType(resp.Header)
-	if t == "text/event-stream" {
+	switch t {
+	case "text/csv", "application/x-ndjson", "application/ndjson":
+		return ""
+	case "text/event-stream":
 		return "sse"
 	}
 	if t != "application/json" && !(strings.HasPrefix(t, "application/") && strings.HasSuffix(t, "+json") && len(t) > len("application/+json")) {
@@ -104,13 +111,19 @@ func encoding(h http.Header) string {
 	return strings.ToLower(strings.TrimSpace(strings.Join(h.Values("Content-Encoding"), ",")))
 }
 
-// WrapBody reports skipped responses immediately. Otherwise the caller drives
-// inspection by reading and closing resp.Body, with no background readers.
+// WrapBody reports bodyless responses and upgrades immediately. Other streams
+// report on EOF or close, including those that only need byte metering.
 func WrapBody(resp *http.Response, opt Options, onDone func(Summary)) {
 	if onDone == nil {
 		return
 	}
-	reason := skipReason(resp)
+	t := mediaType(resp.Header)
+	reason := skipReason(resp, t)
+	switch reason {
+	case "head", "upgrade", "no_body":
+		onDone(Summary{SkippedReason: reason})
+		return
+	}
 	opt = opt.normalized()
 	opt.ContentEncoding = encoding(resp.Header)
 	charge := int64(opt.MaxBytes)
@@ -126,22 +139,24 @@ func WrapBody(resp *http.Response, opt Options, onDone func(Summary)) {
 	if reason == "" && !opt.Limiter.reserve(charge) {
 		reason = "global_budget_exceeded"
 	}
-	if reason != "" {
-		onDone(Summary{SkippedReason: reason})
-		return
+	b := &body{src: resp.Body, done: onDone, skipped: reason}
+	if reason == "" {
+		b.opt, b.media, b.charge = opt, t, charge
+		b.buf = make([]byte, 0, opt.MaxBytes)
 	}
-	resp.Body = &body{src: resp.Body, opt: opt, done: onDone, charge: charge, buf: make([]byte, 0, opt.MaxBytes)}
+	resp.Body = b
 }
 
 type body struct {
-	src    io.ReadCloser
-	opt    Options
-	done   func(Summary)
-	charge int64
+	src            io.ReadCloser
+	opt            Options
+	done           func(Summary)
+	charge         int64
+	media, skipped string
 	// Never hold the lock across upstream I/O: Close must unblock Read.
 	mu                    sync.Mutex
 	buf                   []byte
-	clipped               bool
+	observed              int64
 	finishOnce, closeOnce sync.Once
 	closeErr              error
 }
@@ -149,10 +164,10 @@ type body struct {
 func (b *body) Read(p []byte) (int, error) {
 	n, err := b.src.Read(p)
 	b.mu.Lock()
+	b.observed += int64(n)
 	if b.buf != nil {
 		take := min(n, cap(b.buf)-len(b.buf))
 		b.buf = append(b.buf, p[:take]...)
-		b.clipped = b.clipped || take < n
 	}
 	b.mu.Unlock()
 	if err != nil {
@@ -174,16 +189,91 @@ func (b *body) finish(early bool) {
 	var report *Summary
 	b.finishOnce.Do(func() {
 		b.mu.Lock()
-		data, clipped := b.buf, b.clipped
+		data, observed := b.buf, b.observed
 		b.buf = nil
 		b.mu.Unlock()
-		s := ScanJSON(data, b.opt)
-		s.Truncated = s.Truncated || early || clipped
-		b.opt.Limiter.remaining.Add(b.charge)
+		s := Summary{SkippedReason: b.skipped}
+		if data != nil {
+			s = scanPrefix(data, b.opt, b.media, early || observed > int64(len(data)))
+			b.opt.Limiter.remaining.Add(b.charge)
+		}
+		s.BytesObserved = observed
 		report = &s
 	})
 	// Run callbacks outside sync.Once so a callback can close the response.
 	if report != nil {
 		b.done(*report)
+	}
+}
+
+func scanPrefix(data []byte, opt Options, media string, truncated bool) Summary {
+	s := Summary{Truncated: truncated || len(data) > opt.MaxBytes}
+	data = data[:min(len(data), opt.MaxBytes)]
+	switch strings.ToLower(strings.TrimSpace(opt.ContentEncoding)) {
+	case "", "identity":
+	case "gzip":
+		gz, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return Summary{Truncated: true}
+		}
+		defer gz.Close()
+		data, err = io.ReadAll(io.LimitReader(gz, int64(opt.MaxDecompressedBytes)))
+		s.Truncated = s.Truncated || err != nil || len(data) == opt.MaxDecompressedBytes
+	default:
+		return Summary{SkippedReason: "unsupported_encoding"}
+	}
+	scanner := newScanner(opt)
+	switch media {
+	case "text/csv":
+		// A clipped unquoted field looks like a valid final row to encoding/csv.
+		if s.Truncated {
+			data = data[:bytes.LastIndexByte(data, '\n')+1]
+		}
+		scanner.scanCSV(data, &s)
+	case "application/x-ndjson", "application/ndjson":
+		scanner.scanNDJSON(data, &s)
+	default:
+		scanner.scanJSON(data, &s)
+	}
+	s.RecordCount = scanner.records
+	s.SensitiveKeyHits = scanner.distinct
+	if scanner.fields > 0 {
+		s.SensitiveFieldDensity = float64(scanner.hits) / float64(scanner.fields)
+	}
+	return s
+}
+
+func (j *jsonScanner) scanCSV(data []byte, s *Summary) {
+	r := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))))
+	r.ReuseRecord = true
+	r.FieldsPerRecord = -1
+	header := true
+	for {
+		row, err := r.Read()
+		if err == io.EOF {
+			return
+		}
+		if err != nil {
+			s.Truncated = true
+			return
+		}
+		nonempty := false
+		for _, v := range row {
+			if strings.TrimSpace(v) != "" {
+				nonempty = true
+				break
+			}
+		}
+		if !nonempty {
+			continue
+		}
+		if header {
+			for _, name := range row {
+				j.field(strings.ToLower(strings.TrimSpace(name)))
+			}
+			header = false
+		} else {
+			j.records++
+		}
 	}
 }

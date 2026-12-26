@@ -2,6 +2,7 @@ package live
 
 import (
 	"hash/maphash"
+	"math"
 	"path"
 	"slices"
 	"strings"
@@ -20,29 +21,35 @@ type ProfileSnapshot struct {
 }
 
 type RouteProfile struct {
-	RouteTemplate    string `json:"route_template"`
-	Samples          int    `json:"samples"`
-	P50Records       int    `json:"p50_records"`
-	P95Records       int    `json:"p95_records"`
-	P99Records       int    `json:"p99_records"`
-	MaxRecords       int    `json:"max_records"`
-	P95Pages         int    `json:"p95_pages"`
-	MaxPages         int    `json:"max_pages"`
-	SkippedResponses uint64 `json:"skipped_responses"`
+	RouteTemplate      string `json:"route_template"`
+	Samples            int    `json:"samples"`
+	P50Records         int    `json:"p50_records"`
+	P95Records         int    `json:"p95_records"`
+	P99Records         int    `json:"p99_records"`
+	MaxRecords         int    `json:"max_records"`
+	P95Pages           int    `json:"p95_pages"`
+	MaxPages           int    `json:"max_pages"`
+	CompleteResponses  uint64 `json:"complete_responses"`
+	TruncatedResponses uint64 `json:"truncated_responses"`
+	P95Bytes           int64  `json:"p95_bytes"`
+	MaxBytes           int64  `json:"max_bytes"`
+	SkippedResponses   uint64 `json:"skipped_responses"`
 }
 
 type profileWindow struct {
-	scope   uint64
-	until   time.Time
-	records int
-	pages   map[uint64]struct{}
+	scope     uint64
+	until     time.Time
+	records   int
+	bytes     int64
+	inspected bool
+	pages     map[uint64]struct{}
 }
 
 type baseline struct {
-	windows []profileWindow
-	current map[uint64]int
-	next    int
-	skipped uint64
+	windows                      []profileWindow
+	current                      map[uint64]int
+	next                         int
+	complete, truncated, skipped uint64
 }
 
 type profiler struct {
@@ -68,7 +75,7 @@ func validTemplate(route string) bool {
 }
 
 func (p *profiler) observe(r ResponseFacts, scope string, now time.Time, window time.Duration, seed maphash.Seed) {
-	if r.Status < 200 || r.Status >= 300 || r.TrustedViolation || r.excludeProfile || r.RecordCount < 0 {
+	if r.Status < 200 || r.Status >= 300 || r.TrustedViolation || r.excludeProfile || r.RecordCount < 0 || r.BytesObserved < 0 {
 		return
 	}
 	if p.window != window {
@@ -91,9 +98,16 @@ func (p *profiler) observe(r ResponseFacts, scope string, now time.Time, window 
 		b = &baseline{current: make(map[uint64]int)}
 		p.routes[route] = b
 	}
-	if r.SkippedReason != "" {
+	switch {
+	case r.SkippedReason != "":
 		b.skipped++
-		return
+		if r.BytesObserved == 0 {
+			return
+		}
+	case r.Truncated:
+		b.truncated++
+	default:
+		b.complete++
 	}
 	// Fixed windows start at the first successful observation, as in the
 	// shared budget store. Totals increase monotonically up to window expiry.
@@ -111,6 +125,11 @@ func (p *profiler) observe(r ResponseFacts, scope string, now time.Time, window 
 		b.current[id] = i
 	}
 	s := &b.windows[i]
+	s.bytes += min(r.BytesObserved, math.MaxInt64-s.bytes)
+	if r.SkippedReason != "" {
+		return
+	}
+	s.inspected = true
 	s.records += r.RecordCount
 	if r.paginationStep != "" && len(s.pages) < profilePages {
 		if s.pages == nil {
@@ -121,8 +140,9 @@ func (p *profiler) observe(r ResponseFacts, scope string, now time.Time, window 
 }
 
 type profileCounts struct {
-	records, pages []int
-	skipped        uint64
+	records, pages               []int
+	bytes                        []int64
+	complete, truncated, skipped uint64
 }
 
 // Only copy counts on the worker. Sorting and merging run on the reader.
@@ -130,9 +150,16 @@ func (p *profiler) counts() map[string]profileCounts {
 	out := make(map[string]profileCounts, len(p.routes))
 	for route, b := range p.routes {
 		n := len(b.windows)
-		x := profileCounts{make([]int, n), make([]int, n), b.skipped}
+		x := profileCounts{
+			records: make([]int, 0, n), pages: make([]int, 0, n), bytes: make([]int64, n),
+			complete: b.complete, truncated: b.truncated, skipped: b.skipped,
+		}
 		for i, w := range b.windows {
-			x.records[i], x.pages[i] = w.records, len(w.pages)
+			x.bytes[i] = w.bytes
+			if w.inspected {
+				x.records = append(x.records, w.records)
+				x.pages = append(x.pages, len(w.pages))
+			}
 		}
 		out[route] = x
 	}
@@ -157,6 +184,9 @@ func (c *Coordinator) Profile() ProfileSnapshot {
 				if prev, ok := all[route]; ok {
 					x.records = append(x.records, prev.records...)
 					x.pages = append(x.pages, prev.pages...)
+					x.bytes = append(x.bytes, prev.bytes...)
+					x.complete += prev.complete
+					x.truncated += prev.truncated
 					x.skipped += prev.skipped
 				}
 				all[route] = x
@@ -165,7 +195,13 @@ func (c *Coordinator) Profile() ProfileSnapshot {
 	}
 	for route, x := range all {
 		n := len(x.records)
-		r := RouteProfile{RouteTemplate: route, Samples: n, SkippedResponses: x.skipped}
+		r := RouteProfile{RouteTemplate: route, Samples: n, SkippedResponses: x.skipped,
+			CompleteResponses: x.complete, TruncatedResponses: x.truncated}
+		if m := len(x.bytes); m > 0 {
+			slices.Sort(x.bytes)
+			r.P95Bytes = x.bytes[(95*m-1)/100]
+			r.MaxBytes = x.bytes[m-1]
+		}
 		if n > 0 {
 			slices.Sort(x.records)
 			slices.Sort(x.pages)

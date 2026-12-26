@@ -38,6 +38,7 @@ type Config struct {
 	IPResolver                         *remediate.IPResolver
 	InspectLimiter                     *inspect.Limiter
 	GraphQLPaths                       []string
+	MCPPaths                           []string
 	Tenant                             string
 	NetworkKey                         []byte
 	CredentialHeaders                  []string `json:"credential_headers,omitzero"`
@@ -48,6 +49,10 @@ type Config struct {
 	TrustedProxies                     []netip.Prefix
 	Templates, DecoyPaths              []string
 	Difficulty                         int
+}
+
+func (cfg *Config) requestOptions() inspect.RequestOptions {
+	return inspect.RequestOptions{GraphQLPaths: cfg.GraphQLPaths, MCPPaths: cfg.MCPPaths, Limiter: cfg.InspectLimiter}
 }
 
 type edgeRules struct {
@@ -89,6 +94,7 @@ func NewEdge(cfg Config, c *live.Coordinator) (*Edge, error) {
 	cfg.TrustedProxies = slices.Clone(cfg.TrustedProxies)
 	cfg.Templates = slices.Clone(cfg.Templates)
 	cfg.GraphQLPaths = slices.Clone(cfg.GraphQLPaths)
+	cfg.MCPPaths = slices.Clone(cfg.MCPPaths)
 	cfg.DecoyPaths = slices.Clone(cfg.DecoyPaths)
 	for _, name := range []string{cfg.SessionHeader, cfg.ActorHeader, cfg.WorkloadHeader} {
 		for _, header := range cfg.CredentialHeaders {
@@ -285,7 +291,7 @@ func (e *Edge) facts(r *http.Request, pack *edgeRules) (live.RequestFacts, enfor
 	f.ProxyMITMSuspected, f.MatchedProfiles = signals.ProxyMITMSuspected, signals.MatchedProfileIDs
 	f.HeaderMismatch = f.HeaderMismatch || signals.StackMismatch
 	f.GraphQLRoute = slices.Contains(cfg.GraphQLPaths, r.URL.Path)
-	hints := inspect.InspectRequestWithTools(r, 16<<10, cfg.GraphQLPaths, func(name string) (bool, bool) {
+	hints := inspect.InspectRequestWithOptions(r, cfg.requestOptions(), func(name string) (bool, bool) {
 		return e.coord.MatchMCPOverflow(&f, name)
 	})
 	f.PaginationStep, f.PageSize = hints.PaginationStep, hints.PageSize
