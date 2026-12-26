@@ -1,0 +1,45 @@
+name: Community rule pack
+description: Propose defensive evidence for an AI agent client stack or behavior.
+title: "[Rule pack] "
+body:
+  - type: dropdown
+    id: signal
+    attributes:
+      label: Signal
+      multiple: true
+      options:
+        - TLS JA4_c
+        - HTTP family
+        - Behavioral window or threshold
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed rule and defensive purpose
+      description: Identify the rules file, proposed JSON change, expected signal and its limits. A shared client stack cannot identify an actor or authorize a block.
+    validations:
+      required: true
+  - type: textarea
+    id: provenance
+    attributes:
+      label: Provenance and confidence
+      description: Distinguish direct observation, a cited public source and synthetic data. Include client and library versions, relevant settings, sample size and what remains unverified.
+    validations:
+      required: true
+  - type: textarea
+    id: controls
+    attributes:
+      label: False positives and test cases
+      description: Provide synthetic matching and benign examples with expected results. Which ordinary clients share this signal? How would you limit false positives?
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Submission requirements
+      options:
+        - label: I have accurately described the source, permission to share and limits of this evidence.
+          required: true
+        - label: This is defensive only and contains no offensive payloads, private traffic, secrets or identifying data.
+          required: true

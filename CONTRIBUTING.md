@@ -1,6 +1,18 @@
 # Contributing to Trailglass
 
-Keep changes focused on passive defense, explainable evidence and reproducible simulation. Please use [private reporting](SECURITY.md) for vulnerabilities.
+We welcome bug fixes, synthetic test cases and community rule packs. Trailglass is **100% defensive (blue team only)**. Keep contributions focused on passive observation, explainable evidence and reproducible simulation. Do not submit offensive payloads, evasion instructions or real traffic. Please use [private reporting](SECURITY.md) for vulnerabilities.
+
+## Contribute a community rule pack
+
+Have an observation but no patch yet? Open a **Community rule pack** issue with the source, a synthetic example and a benign comparison.
+
+1. Edit an existing JSON file under [rules/](rules/). The loader recognizes only these three filenames. Follow the surrounding schema and use a unique ID for each new profile.
+   - [fingerprints.json](rules/fingerprints.json) holds TLS `ja4_c` samples and HTTP family matches. Use narrow literal matches and keep severity `corroborating`.
+   - [behaviors.json](rules/behaviors.json) defines windows, thresholds and route overrides. Explain the chosen limits and test both sides of each boundary.
+   - [decoys.json](rules/decoys.json) describes simulated routes. Use synthetic responses only.
+2. Document provenance in the PR and in the profile’s `source` field where supported. Give the client, library versions, configuration and sample size. Distinguish observations from cited reports and synthetic fixtures. State what you could not verify.
+3. Add synthetic tests for a match and a benign control. Describe likely false positives, such as unrelated clients sharing a TLS library or users sharing an exit address. A fingerprint alone cannot identify an agent, authorize action or justify blocking.
+4. Run `go test ./internal/rules ./internal/integration` to check rule loading and behavior, then run `make verify` from the repository root. Include the results in your PR.
 
 ## Local development
 
@@ -11,9 +23,9 @@ Use Go 1.24 or later and Make on a supported Unix-like development host. Race te
 | `make build` | Build the CGO-disabled CLI at `build/trailglass` |
 | `make test` / `make race` | Run the complete test suite normally or with race detection |
 | `make cover` | Report statement coverage by package |
-| `make fuzz` | Run three short parser fuzz sessions |
+| `make fuzz` | Run short fuzz sessions for parsers and verification |
 | `make lint` | Check zero module requirements, formatting and vet diagnostics |
-| `make verify` | Run local checks, build, terminal demo and seeded smoke benchmark |
+| `make verify` | Run lint, tests, race detection, coverage, fuzzing, build, demos, evaluation and a seeded benchmark |
 | `make demo` | Open the demo listener on loopback. Stop with Ctrl-C |
 | `make bench` | Run both core seeds plus JSON and saturation profiles |
 | `make clean` | Remove the Make-built binary |

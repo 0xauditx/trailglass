@@ -102,6 +102,10 @@ func NewLive(addr string, c *live.Coordinator, opts LiveOptions) (*LiveServer, e
 		})
 	}
 	mux.HandleFunc("GET /api/live/snapshot", s.snapshot)
+	mux.HandleFunc("GET /api/live/profile", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(s.coord.Profile())
+	})
 	mux.HandleFunc("GET /v1/snapshot", s.snapshot)
 	mux.HandleFunc("GET /api/live/events", s.hub.stream)
 	mux.HandleFunc("POST /api/operator/mode", s.operator)

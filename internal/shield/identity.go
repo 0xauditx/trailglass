@@ -29,22 +29,23 @@ import (
 )
 
 type Config struct {
-	Keys                  *store.KeySet
-	Nonces                enforce.NonceConsumer
-	Rules                 *rules.Snapshot
-	EnableSimulatedWrites bool
-	IPResolver            *remediate.IPResolver
-	InspectLimiter        *inspect.Limiter
-	GraphQLPaths          []string
-	Tenant                string
-	NetworkKey            []byte
-	SessionCookie         string
-	SessionHeader         string
-	ActorHeader           string
-	WorkloadHeader        string
-	TrustedProxies        []netip.Prefix
-	Templates, DecoyPaths []string
-	Difficulty            int
+	DisableAcceptEncodingNormalization bool
+	Keys                               *store.KeySet
+	Nonces                             enforce.NonceConsumer
+	Rules                              *rules.Snapshot
+	EnableSimulatedWrites              bool
+	IPResolver                         *remediate.IPResolver
+	InspectLimiter                     *inspect.Limiter
+	GraphQLPaths                       []string
+	Tenant                             string
+	NetworkKey                         []byte
+	SessionCookie                      string
+	SessionHeader                      string
+	ActorHeader                        string
+	WorkloadHeader                     string
+	TrustedProxies                     []netip.Prefix
+	Templates, DecoyPaths              []string
+	Difficulty                         int
 }
 
 type edgeRules struct {
@@ -108,6 +109,20 @@ func NewEdge(cfg Config, c *live.Coordinator) (*Edge, error) {
 	return e, nil
 }
 
+// DecoyRoutes returns the same active routes used by the edge and preflight.
+func (cfg Config) DecoyRoutes(s *rules.Snapshot, declarative bool) []enforce.DecoyRoute {
+	var routes []enforce.DecoyRoute
+	for _, r := range s.Decoys(cfg.EnableSimulatedWrites) {
+		if r.SimulatedWrite || cfg.DecoyPaths == nil && declarative || slices.Contains(cfg.DecoyPaths, r.Path) {
+			routes = append(routes, r)
+		}
+	}
+	for _, p := range cfg.DecoyPaths {
+		routes = append(routes, enforce.DecoyRoute{Path: p})
+	}
+	return routes
+}
+
 // Publish the matcher and profiles together. A request retains its original
 // route through authorization, even when an operator reloads mid-request.
 func (e *Edge) SetRules(s *rules.Snapshot) bool {
@@ -118,15 +133,7 @@ func (e *Edge) install(s *rules.Snapshot, declarative bool) bool {
 	if s == nil || s.Hash() == "" {
 		return false
 	}
-	var routes []enforce.DecoyRoute
-	for _, r := range s.Decoys(e.cfg.EnableSimulatedWrites) {
-		if r.SimulatedWrite || e.cfg.DecoyPaths == nil && declarative || slices.Contains(e.cfg.DecoyPaths, r.Path) {
-			routes = append(routes, r)
-		}
-	}
-	for _, p := range e.cfg.DecoyPaths {
-		routes = append(routes, enforce.DecoyRoute{Path: p})
-	}
+	routes := e.cfg.DecoyRoutes(s, declarative)
 	d, err := enforce.NewDecoyWithRules(e.signingID, e.signing, e.reference, routes)
 	if err != nil {
 		return false

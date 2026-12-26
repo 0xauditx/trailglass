@@ -32,6 +32,7 @@ func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, 
 	listen := "127.0.0.1:8790"
 	if command == "shield" {
 		listen = "127.0.0.1:8080"
+		f.BoolVar(&r.NormalizeAcceptEncoding, "normalize-accept-encoding", r.NormalizeAcceptEncoding, "negotiate inspectable gzip or identity responses")
 		f.StringVar(&r.Upstream, "upstream", "", "HTTP(S) origin")
 		f.StringVar(&r.ConsoleListen, "console-listen", "", "optional loopback war-room listener (127.0.0.1:8787)")
 		f.StringVar(&r.OperatorTokenFile, "operator-token-file", "", "protected console token file")
@@ -118,6 +119,31 @@ func openRealtimeStore(ctx context.Context, r config.RuntimeConfig) (realtimeSto
 	return store.NewMemory(65536), "memory", nil
 }
 
+func edgeConfig(r config.RuntimeConfig) (shield.Config, error) {
+	cfg := shield.Config{
+		DisableAcceptEncodingNormalization: !r.NormalizeAcceptEncoding,
+		Tenant:                             r.Tenant, SessionCookie: r.SessionCookie, SessionHeader: r.SessionHeader,
+		ActorHeader: r.ActorHeader, WorkloadHeader: r.WorkloadHeader, Templates: r.RouteTemplates,
+		DecoyPaths: r.DecoyPaths, Difficulty: r.PoWDifficulty, EnableSimulatedWrites: r.EnableSimulatedWrites,
+		IPResolver: remediate.NewIPResolver(65536),
+	}
+	for _, raw := range r.TrustedProxies {
+		prefix, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return shield.Config{}, invalid
+		}
+		cfg.TrustedProxies = append(cfg.TrustedProxies, prefix)
+	}
+	if len(r.DecoyPaths) == 1 && r.DecoyPaths[0] == "default" {
+		cfg.DecoyPaths = enforce.DefaultDecoyPaths
+	}
+	// Preserve v1 read-decoy opt-in when no custom pack was configured.
+	if r.RulesDir == "" && cfg.DecoyPaths == nil {
+		cfg.DecoyPaths = []string{}
+	}
+	return cfg, nil
+}
+
 func realtime(command string, args []string) (err error) {
 	r, networkKey, err := runtimeFlags(command, args)
 	if err != nil {
@@ -126,21 +152,9 @@ func realtime(command string, args []string) (err error) {
 	if (r.TLSCert == "") != (r.TLSKey == "") || r.Listen == "" || networkKey == "-" || r.TokenFile == "-" || r.EnableApply && r.RemediateConfig == "" || r.OperatorTokenFile != "" && (r.ConsoleListen == "" || r.OperatorTokenFile == "-") || !enforce.Mode(r.Mode).Valid() {
 		return invalid
 	}
-	cfg := shield.Config{
-		Tenant: r.Tenant, SessionCookie: r.SessionCookie, SessionHeader: r.SessionHeader,
-		ActorHeader: r.ActorHeader, WorkloadHeader: r.WorkloadHeader, Templates: r.RouteTemplates,
-		DecoyPaths: r.DecoyPaths, Difficulty: r.PoWDifficulty, EnableSimulatedWrites: r.EnableSimulatedWrites,
-		IPResolver: remediate.NewIPResolver(65536),
-	}
-	for _, raw := range r.TrustedProxies {
-		prefix, err := netip.ParsePrefix(raw)
-		if err != nil {
-			return invalid
-		}
-		cfg.TrustedProxies = append(cfg.TrustedProxies, prefix)
-	}
-	if len(r.DecoyPaths) == 1 && r.DecoyPaths[0] == "default" {
-		cfg.DecoyPaths = enforce.DefaultDecoyPaths
+	cfg, err := edgeConfig(r)
+	if err != nil {
+		return err
 	}
 	engineConfig, err := loadConfig(r.EngineConfig)
 	if err != nil {
@@ -150,11 +164,7 @@ func realtime(command string, args []string) (err error) {
 	if err != nil {
 		return invalid
 	}
-	// Preserve v1 read-decoy opt-in when no custom pack was configured.
 	cfg.Rules = snap
-	if r.RulesDir == "" && cfg.DecoyPaths == nil {
-		cfg.DecoyPaths = []string{}
-	}
 	if networkKey != "" {
 		cfg.NetworkKey, err = readSmall(networkKey, 4096)
 		if err != nil {

@@ -1,0 +1,278 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/0xauditx/trailglass/internal/config"
+	"github.com/0xauditx/trailglass/internal/enforce"
+	"github.com/0xauditx/trailglass/internal/live"
+	"github.com/0xauditx/trailglass/internal/rules"
+	"github.com/0xauditx/trailglass/internal/shield"
+	"github.com/0xauditx/trailglass/internal/store"
+)
+
+const (
+	pass = "PASS"
+	warn = "WARN"
+	fail = "FAIL"
+)
+
+type doctorCheck struct {
+	Name    string `json:"name"`
+	Status  string `json:"status"`
+	Message string `json:"message"`
+}
+
+func doctorCommand(args []string) error {
+	f := flags("doctor")
+	path := f.String("runtime-config", "", "runtime JSON configuration")
+	probe := f.Bool("probe-upstream", true, "check origin and active decoy paths with read-only requests")
+	asJSON := f.Bool("json", false, "emit JSON checklist")
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	if *path == "" {
+		return invalid
+	}
+	checks := preflight(*path, *probe)
+	ok := true
+	for _, c := range checks {
+		if c.Status == fail {
+			ok = false
+		}
+	}
+	if *asJSON {
+		if err := json.NewEncoder(os.Stdout).Encode(struct {
+			OK     bool          `json:"ok"`
+			Checks []doctorCheck `json:"checks"`
+		}{ok, checks}); err != nil {
+			return err
+		}
+	} else {
+		for _, c := range checks {
+			if _, err := fmt.Fprintf(os.Stdout, "%-4s  %-30s  %s\n", c.Status, c.Name, c.Message); err != nil {
+				return err
+			}
+		}
+	}
+	if !ok {
+		return assertion
+	}
+	return nil
+}
+
+func preflight(path string, probe bool) []doctorCheck {
+	data, err := readSmall(path, 1<<20)
+	if err != nil {
+		return []doctorCheck{{"runtime_config", fail, "cannot read runtime configuration"}}
+	}
+	defer clear(data)
+	r, err := config.LoadRuntime(bytes.NewReader(data))
+	if err != nil || !validRuntime(r) {
+		return []doctorCheck{{"runtime_config", fail, "invalid runtime configuration"}}
+	}
+	edge, err := edgeConfig(r)
+	if err != nil {
+		return []doctorCheck{{"runtime_config", fail, "invalid trusted proxy CIDR"}}
+	}
+	pack, err := rules.Load(r.RulesDir)
+	ruleCheck := doctorCheck{"rules", fail, "invalid rule packs"}
+	if err == nil {
+		ruleCheck = doctorCheck{"rules", pass, fmt.Sprintf("version %s, hash %.12s", pack.Version(), pack.Hash())}
+		edge.Rules = pack
+	}
+	checks := []doctorCheck{checkRuntime(r, edge), ruleCheck, checkState(r), checkStore(r.StoreURL), checkTLS(r.TLSCert, r.TLSKey)}
+	if probe && r.Upstream != "" && pack != nil && checks[0].Status == pass {
+		checks = append(checks, checkOrigin(r.Upstream, edge.DecoyRoutes(pack, true)))
+	}
+	posture := doctorCheck{"safety_posture", pass, "no deployment warnings"}
+	var warnings []string
+	if r.Mode == "enforce" && r.StoreURL == "" && r.StateDir == "" {
+		warnings = append(warnings, "enforce mode has no persistent store")
+	}
+	if r.NetworkRemediation && len(r.TrustedProxies) == 0 {
+		warnings = append(warnings, "network remediation enabled without trusted proxies")
+	}
+	if len(warnings) > 0 {
+		posture.Status, posture.Message = warn, strings.Join(warnings, ", ")
+	}
+	return append(checks, posture)
+}
+
+func checkRuntime(r config.RuntimeConfig, edge shield.Config) doctorCheck {
+	const name = "runtime_config"
+	engine, err := loadConfig(r.EngineConfig)
+	if err != nil {
+		return doctorCheck{name, fail, "invalid engine configuration"}
+	}
+	if edge.Rules != nil {
+		c, err := live.New(live.Options{Engine: engine, Rules: edge.Rules, Mode: enforce.Mode(r.Mode)})
+		if err != nil {
+			return doctorCheck{name, fail, "invalid live engine settings"}
+		}
+		_, err = shield.NewEdge(edge, c)
+		c.Close()
+		if err != nil {
+			return doctorCheck{name, fail, "invalid identity or decoy configuration"}
+		}
+	}
+	if r.RemediateConfig != "" {
+		// Never enable the journal or apply adapters during a dry check.
+		d, err := openRemediation(r.RemediateConfig, "", false, edge.IPResolver)
+		if err != nil || d.Close() != nil {
+			return doctorCheck{name, fail, "invalid remediation configuration"}
+		}
+	}
+	return doctorCheck{name, pass, "runtime and optional configurations valid"}
+}
+
+func checkState(r config.RuntimeConfig) doctorCheck {
+	const name = "state_and_keys"
+	if r.StateDir == "" {
+		status := pass
+		if r.Mode == "enforce" {
+			status = warn
+		}
+		return doctorCheck{name, status, "ephemeral keys, no state directory"}
+	}
+	dir, err := os.Lstat(r.StateDir)
+	if err != nil || !dir.IsDir() || dir.Mode().Perm() != 0700 {
+		return doctorCheck{name, fail, "state directory must exist with mode 0700"}
+	}
+	keyPath := filepath.Join(r.StateDir, "keys.json")
+	info, err := os.Lstat(keyPath)
+	if err != nil || info.Mode() != 0600 {
+		return doctorCheck{name, fail, "keys.json must be a regular non-symlink file with mode 0600"}
+	}
+	if _, err = store.LoadOrCreateKeys(keyPath); err != nil {
+		return doctorCheck{name, fail, "invalid keys.json"}
+	}
+	tmp, err := os.CreateTemp(r.StateDir, ".doctor-*")
+	if err != nil || errors.Join(tmp.Close(), os.Remove(tmp.Name())) != nil {
+		return doctorCheck{name, fail, "cannot create and remove a file in state directory"}
+	}
+	return doctorCheck{name, pass, "private writable directory and valid keys"}
+}
+
+func checkStore(raw string) doctorCheck {
+	const name = "store_connectivity"
+	if raw == "" {
+		return doctorCheck{name, pass, "external store not configured"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	// OpenRedis issues PING after authentication and database selection.
+	db, err := store.OpenRedis(ctx, raw, 3*time.Second)
+	if err != nil {
+		return doctorCheck{name, fail, "Redis/Valkey connection or PING failed"}
+	}
+	if err = db.Close(); err != nil {
+		return doctorCheck{name, fail, "store close failed"}
+	}
+	return doctorCheck{name, pass, "Redis/Valkey PING succeeded"}
+}
+
+func checkTLS(cert, key string) doctorCheck {
+	const name = "tls_pair"
+	if cert == "" && key == "" {
+		return doctorCheck{name, pass, "TLS not configured"}
+	}
+	pair, err := tls.LoadX509KeyPair(cert, key)
+	if err != nil {
+		return doctorCheck{name, fail, "cannot load matching certificate and private key"}
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return doctorCheck{name, fail, "invalid leaf certificate"}
+	}
+	now := time.Now()
+	switch {
+	case now.Before(leaf.NotBefore):
+		return doctorCheck{name, fail, "certificate not yet valid"}
+	case !now.Before(leaf.NotAfter):
+		return doctorCheck{name, fail, "certificate expired"}
+	case leaf.NotAfter.Sub(now) < 14*24*time.Hour:
+		return doctorCheck{name, warn, "certificate expires in under 14 days"}
+	}
+	return doctorCheck{name, pass, "matching TLS pair and current certificate"}
+}
+
+func checkOrigin(raw string, routes []enforce.DecoyRoute) doctorCheck {
+	const name = "upstream_and_decoy_collisions"
+	origin, err := url.Parse(raw)
+	if err != nil {
+		return doctorCheck{name, fail, "invalid upstream"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	client := directClient()
+	defer client.CloseIdleConnections()
+	probe := func(method string, target *url.URL) (int, error) {
+		req, err := http.NewRequestWithContext(ctx, method, target.String(), nil)
+		if err != nil {
+			return 0, err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		return resp.StatusCode, resp.Body.Close()
+	}
+	if code, err := probe(http.MethodHead, origin); err != nil || code >= 500 {
+		return doctorCheck{name, fail, "upstream unreachable or returned a server error"}
+	}
+	seen := make(map[string]bool)
+	var collision string
+	inconclusive := false
+	for _, r := range routes {
+		method := http.MethodHead
+		if r.SimulatedWrite {
+			method = http.MethodOptions
+		}
+		key := method + " " + r.Path
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		// Match ReverseProxy's base-path and query joining exactly.
+		p := httputil.ProxyRequest{Out: &http.Request{URL: &url.URL{Path: r.Path}}}
+		p.SetURL(origin)
+		code, err := probe(method, p.Out.URL)
+		if err != nil || code >= 500 {
+			inconclusive = true
+			if ctx.Err() != nil {
+				break
+			}
+			continue
+		}
+		switch code {
+		case 200, 201, 204, 301, 302, 307, 308:
+			if collision == "" {
+				collision = fmt.Sprintf("decoy route collides with live upstream route %q (HTTP %d)", r.Path, code)
+			}
+		case 404, 405, 401, 403:
+		default:
+			inconclusive = true
+		}
+	}
+	if collision != "" {
+		return doctorCheck{name, fail, collision}
+	}
+	if inconclusive {
+		return doctorCheck{name, fail, "could not verify every decoy route"}
+	}
+	return doctorCheck{name, pass, fmt.Sprintf("origin reachable, %d decoy probes clear", len(seen))}
+}

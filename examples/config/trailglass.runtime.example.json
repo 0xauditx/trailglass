@@ -8,6 +8,7 @@
   "store_url": "",
   "rules_dir": "",
   "fail_open": true,
+  "normalize_accept_encoding": true,
   "trusted_proxies": ["127.0.0.1/32", "10.0.0.0/8"],
   "session_cookie": "sid",
   "route_templates": ["/api/v2/customers/{id}", "/api/v2/orders/{id}"],

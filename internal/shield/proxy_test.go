@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/netip"
 	"net/url"
 	"strconv"
@@ -311,5 +312,41 @@ func TestResponsePreservation(t *testing.T) {
 	data, err := io.ReadAll(resp.Body)
 	if err != nil || resp.StatusCode != 206 || resp.Header.Get("Content-Range") != "bytes 0-7/200" || resp.Header.Get("Content-Encoding") != "gzip" || string(data) != string(payload) {
 		t.Fatal("response changed", err)
+	}
+}
+
+func TestNormalizeAcceptEncoding(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"", ""}, {"identity", "identity"}, {"gzip;q=0.8", "gzip;q=0.8"},
+		{"gzip, deflate, br, zstd", "gzip"}, {"GZip;Q=0.2, BR", "gzip"},
+		{"br", "identity"}, {"zstd,deflate", "identity"}, {"br, *", "gzip"},
+		{"br, gzip;q=0, *", "identity"}, {"br, *;q=0, gzip", "gzip"},
+		{"br, identity;q=0", "br, identity;q=0"},
+		{"br, gzip;q=bad", "identity"}, {"br, x-gzip", "identity"},
+	} {
+		h := http.Header{}
+		if tc.in != "" {
+			h.Set("Accept-Encoding", tc.in)
+		}
+		normalizeAcceptEncoding(h)
+		if got := h.Get("Accept-Encoding"); got != tc.want {
+			t.Errorf("%q got %q want %q", tc.in, got, tc.want)
+		}
+	}
+	_, p, _ := fixture(t, enforce.ModeShadow, func(w http.ResponseWriter, r *http.Request) {})
+	for _, tc := range []struct{ method, upgrade, want string }{
+		{"POST", "", "gzip"}, {"GET", "", "gzip"}, {"GET", "websocket", "br"}, {"HEAD", "", "br"}, {"PUT", "", "br"},
+	} {
+		req := httptest.NewRequest(tc.method, "http://example.test/api", nil)
+		req.Header.Add("Accept-Encoding", "br")
+		req.Header.Add("Accept-Encoding", "gzip")
+		if tc.upgrade != "" {
+			req.Header.Set("Upgrade", tc.upgrade)
+		}
+		out := req.Clone(t.Context())
+		p.proxy.Rewrite(&httputil.ProxyRequest{In: req, Out: out})
+		if out.Header.Get("Accept-Encoding") != tc.want || req.Header.Get("Accept-Encoding") != "br" {
+			t.Fatal(tc)
+		}
 	}
 }

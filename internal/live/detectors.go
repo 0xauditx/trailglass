@@ -75,6 +75,7 @@ type signal struct {
 }
 
 type worker struct {
+	profile  profiler
 	paths    *state.Cache[*pathWindow]
 	families *state.Cache[*distinct[string]]
 	routes   *state.Cache[*routeWindow]
@@ -196,6 +197,7 @@ func (w *worker) observe(r ResponseFacts, now time.Time) {
 		return
 	}
 	cfg := w.c.Rules().Behaviors()
+	w.profile.observe(r, client.ScopeKey(), now, time.Duration(cfg.ExfilBudget.Window), w.c.seed)
 	if w.pathSweep(client, r.PathHash, r.Status, now, cfg.PathSweep) == enforce.PathSweepBlock {
 		w.responseBlock(client, enforce.PathSweepBlock)
 	}

@@ -58,6 +58,8 @@ type RequestFacts struct {
 }
 
 type ResponseFacts struct {
+	paginationStep        string
+	excludeProfile        bool
 	PathHash              uint64        `json:"path_hash"`
 	RecordCount           int           `json:"record_count"`
 	SensitiveKeyHits      int           `json:"sensitive_key_hits"`
@@ -126,6 +128,7 @@ type Options struct {
 
 func (f RequestFacts) Response() ResponseFacts {
 	return ResponseFacts{
+		paginationStep: f.PaginationStep, excludeProfile: f.IsDecoyRoute || f.HoneyKeyValid || f.MarkerValid || f.GraphQLIntrospection,
 		PathHash: f.PathHash, ReservedCost: f.ReservedCost, BudgetRouteKey: f.BudgetRouteKey, BudgetWindow: f.BudgetWindow,
 		Tenant: f.Tenant, RequestID: f.RequestID, SessionRef: f.SessionRef, NetworkRef: f.NetworkRef, FingerprintRef: f.FingerprintRef(),
 		ActorRef: f.ActorRef, Method: f.Method, RouteTemplate: f.RouteTemplate, RouteGroup: f.RouteGroup,

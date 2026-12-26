@@ -1,0 +1,129 @@
+name: Release
+
+"on":
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag (defaults to the selected tag or latest stable release)
+        required: false
+        type: string
+
+permissions: {}
+
+jobs:
+  binaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.build.outputs.sha }}
+    steps:
+      - name: Resolve release tag
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+        run: |
+          if [[ -z "$TAG" ]]; then
+            TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          fi
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || {
+            echo "Expected a tag like v2.1.0 or v2.1.0-rc.1" >&2
+            exit 1
+          }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.resolve.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Require zero Go dependencies
+        shell: bash
+        run: go mod edit -json | jq -e '(.Require | length) == 0'
+      - run: go test -race ./...
+      - name: Build and package
+        id: build
+        shell: bash
+        run: |
+          VERSION=${TAG#v}
+          SHA=$(git rev-parse HEAD)
+          TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          mkdir dist
+          for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            OS=${platform%/*}
+            ARCH=${platform#*/}
+            CGO_ENABLED=0 GOOS="$OS" GOARCH="$ARCH" go build -trimpath \
+              -ldflags="-s -w -X main.version=${TAG} -X main.commit=${SHA} -X main.buildTime=${TIME}" \
+              -o dist/trailglass ./cmd/trailglass
+            tar -czf "dist/trailglass_${VERSION}_${OS}_${ARCH}.tar.gz" \
+              LICENSE README.md rules -C dist trailglass
+          done
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Publish release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null; then
+            flags=()
+            if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$TAG" --verify-tag --generate-notes "${flags[@]}"
+          fi
+          gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS --clobber
+
+  container:
+    needs: binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.binaries.outputs.sha }}
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}},value=${{ needs.binaries.outputs.tag }}
+            type=raw,value=latest,enable=${{ !contains(needs.binaries.outputs.tag, '-') }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.binaries.outputs.sha }}
+      - uses: docker/build-push-action@v6
+        id: push
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true

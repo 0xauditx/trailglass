@@ -1,6 +1,8 @@
-# Trailglass v2.0 — Real-Time Agentic Attack Behavioral IPS & API Exfiltration Circuit Breaker
+# Trailglass — Real-Time Agentic Attack Behavioral IPS & API Exfiltration Circuit Breaker
 
-Stop autonomous attacks on HTTP APIs as they unfold, from high-cardinality path sweeps and mixed toolchains to authenticated headless browsers draining records through successful requests. Trailglass runs alongside your WAF, endpoint defenses and application authorization.
+Stop autonomous attacks on HTTP APIs as they unfold, from high-cardinality path sweeps and mixed toolchains to authenticated headless browsers draining records through successful requests. Single static Go binary, **zero external Go dependencies**, runs alongside your existing WAF, EDR and application authorization.
+
+![Trailglass Live Shield War-Room Console](docs/assets/war-room.png)
 
 | Protection | What happens on live traffic |
 |---|---|
@@ -32,13 +34,25 @@ A valid session can request page after page of customer data. Every response can
 
 ## Quickstart
 
-Build from the repository root with Go 1.24+ and Make. [go.mod](go.mod) has zero external Go requirements. [The build](Makefile) produces one `CGO_ENABLED=0` executable. The [Linux container](Dockerfile) uses a static binary and a non-root runtime.
+Install a checksum-verified static binary (`linux`/`darwin`, `amd64`/`arm64`), pull the multi-arch container image, or build locally with Go 1.24+ ([go.mod](go.mod) has zero external requirements):
 
 ```sh
+# Option 1: verified static binary (checks SHA256SUMS before extracting)
+curl -fsSL https://raw.githubusercontent.com/0xauditx/trailglass/main/scripts/install.sh | sh
+
+# Option 2: multi-arch distroless OCI image
+docker pull ghcr.io/0xauditx/trailglass:latest
+
+# Option 3: build from source
 make build
 export PATH="$PWD/build:$PATH"
-./build/trailglass eval
-./build/trailglass demo --live --no-serve
+```
+
+Run the TLS loopback evaluation and interactive HTTP demo locally:
+
+```sh
+trailglass eval
+trailglass demo --live --no-serve
 ```
 
 `eval` exercises six TLS scenarios on loopback. The [evaluation guide](docs/evaluation.md#tls-loopback-evaluation) explains the measurements from this run.
@@ -72,15 +86,27 @@ PASS  E  Operator unblock    403 → 200 · Nginx entry removed
 
 These are synthetic checks. Neither run measures a production false-positive rate. For the interactive version run `trailglass demo --live` and open `http://127.0.0.1:8787/` on a trusted machine. The demo grants local visitors access to disposable fixtures. Stop with Ctrl-C.
 
-### Put Shield in front of a test origin
+### Enterprise drop-in rollout (init → doctor → shadow → learn → enforce)
 
-With an HTTP service already listening on port 9000, run
+Generate a private deployment directory (`runtime.json`, `0600` versioned `keys.json` and editable `rules/`), validate upstream reachability and decoy non-collision before serving traffic, then calibrate per-route D10 budgets automatically from observed shadow traffic:
 
 ```sh
-trailglass shield --upstream http://127.0.0.1:9000 --listen 127.0.0.1:8080 --mode shadow --session-cookie sid --console-listen 127.0.0.1:8787
+# 1. Initialize config, 0600 keystore and rule packs
+trailglass init --upstream http://127.0.0.1:9000 --out ./tg-deploy
+
+# 2. Run pre-flight checks (config, keys, Redis, TLS, upstream & decoy collision probes)
+trailglass doctor --runtime-config ./tg-deploy/runtime.json
+
+# 3. Start Shield in shadow mode (normalizes Accept-Encoding br/zstd -> gzip by default)
+trailglass shield --runtime-config ./tg-deploy/runtime.json
+
+# 4. Calibrate per-route D10 exfiltration budgets from shadow traffic & hot-reload atomically
+trailglass learn --from-console http://127.0.0.1:8787 --output ./tg-deploy/behaviors.learned.json
+mv ./tg-deploy/behaviors.learned.json ./tg-deploy/rules/behaviors.json
+kill -HUP <shield-pid>
 ```
 
-Send test traffic through port 8080. Use the operator credential printed to private stderr at startup to review `would_action` on the loopback console. Validate session identity, proxy trust, route templates and legitimate exports before advancing from `shadow` to `challenge` to `enforce`. **Opted-in simulated writes are isolated even in shadow.** Leave them disabled until you have reserved those routes.
+Review `would_action` on the loopback console (`http://127.0.0.1:8787/`) before advancing from `shadow` to `challenge` to `enforce`. **Opted-in simulated writes are isolated even in shadow.** Leave them disabled until `trailglass doctor` confirms zero route collisions.
 
 ### Deploy and operate
 
@@ -114,6 +140,9 @@ Use `trailglass shield --help` or `trailglass authorize --help` for deployment f
 
 | Command | Flags and behavior |
 |---|---|
+| `init` | Create a deployment directory with `runtime.json`, `0600` `keys.json` and editable `rules/` |
+| `doctor` | Pre-flight validator for config, rules, `0600` keys, Redis, TLS expiry and read-only decoy collision probes |
+| `learn` | Read shadow route profiles from `/api/live/profile` (or `--from-file`) and emit validated `behaviors.json` overrides |
 | `eval` | Run the TLS loopback suite. Use `--json` for stdout or `--output FILE` for a new report |
 | `version` | Print version, commit, build time and Go runtime metadata as JSON |
 | `demo` | `--live` for loopback HTTP or `--seed 42` for passive replay, `--listen 127.0.0.1:8787`, `--no-serve` to exit after the report |

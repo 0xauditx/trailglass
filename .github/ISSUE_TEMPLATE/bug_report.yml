@@ -1,0 +1,40 @@
+name: Bug report
+description: Report unexpected behavior with a minimal synthetic example.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: Report vulnerabilities privately via SECURITY.md. Use synthetic data only. Remove credentials, headers containing secrets, identifiers and private network details.
+  - type: input
+    id: version
+    attributes:
+      label: Trailglass version
+      description: Include the release tag or commit from trailglass version and your OS and architecture.
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment mode
+      options:
+        - Standalone CLI
+        - Container
+        - Kubernetes / Helm
+        - Embedded Go library
+        - Other (describe below)
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Anonymized reproduction
+      description: Give numbered steps, relevant flags and the smallest synthetic input that reproduces the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual results
+      description: Explain the impact and include only sanitized output.
+    validations:
+      required: true

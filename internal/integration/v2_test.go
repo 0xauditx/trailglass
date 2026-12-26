@@ -731,3 +731,74 @@ func TestV2SharedWarning(t *testing.T) {
 		t.Fatal("challenge consumed budget")
 	}
 }
+
+func TestV2BrotliPreferenceStillTripsD10(t *testing.T) {
+	const advertised = "gzip, deflate, br, zstd"
+	payload := "[" + strings.Repeat("1,", 499) + "1]"
+	for _, disabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disabled=%t", disabled), func(t *testing.T) {
+			c := waveCoordinator(t, live.Options{Mode: enforce.ModeEnforce})
+			s, _ := waveProxy(t, c, shield.Config{DisableAcceptEncodingNormalization: disabled}, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.Contains(r.Header.Get("Accept-Encoding"), "br") {
+					w.Header().Set("Content-Encoding", "br")
+					// Static Brotli stream for the JSON array [1].
+					w.Write([]byte{0x0b, 0x01, 0x80, '[', '1', ']', 0x03})
+					return
+				}
+				if r.Header.Get("Accept-Encoding") != "gzip" {
+					t.Error("unexpected upstream encoding")
+				}
+				w.Header().Set("Content-Encoding", "gzip")
+				z := gzip.NewWriter(w)
+				if _, err := io.WriteString(z, payload); err != nil {
+					t.Error(err)
+				}
+				if err := z.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			req, err := http.NewRequest("GET", s.URL+"/api/items?page=1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Accept-Encoding", advertised)
+			req.Header.Set("Cookie", "sid=reader")
+			resp, err := s.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			wire, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != 200 {
+				t.Fatal("invalid response", err)
+			}
+			if disabled {
+				if resp.Header.Get("Content-Encoding") != "br" {
+					t.Fatal("opt-out lost")
+				}
+				got := c.Profile().Routes
+				if len(got) != 1 || got[0].SkippedResponses != 1 || got[0].Samples != 0 {
+					t.Fatal(got)
+				}
+				return
+			}
+			if resp.Header.Get("Content-Encoding") != "gzip" {
+				t.Fatal("client did not receive gzip")
+			}
+			z, err := gzip.NewReader(bytes.NewReader(wire))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(z)
+			if z.Close() != nil || err != nil || string(got) != payload {
+				t.Fatal("gzip content changed")
+			}
+			expectHTTP(t, s, "GET", "/api/items?page=2", "", map[string]string{"Cookie": "sid=reader", "Accept-Encoding": advertised}, 403)
+			snap := c.Snapshot()
+			if len(snap.ActiveBlocks) != 1 || snap.ActiveBlocks[0].Reason != enforce.ExfilBlock || snap.RecentDecisions[len(snap.RecentDecisions)-1].DetectorID != "D10" {
+				t.Fatal("D10 did not trip")
+			}
+		})
+	}
+}

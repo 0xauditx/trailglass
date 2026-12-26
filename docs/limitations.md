@@ -7,7 +7,7 @@
 | Boundary | Consequence and operator check |
 |---|---|
 | Streaming inspection | [Default limits](../internal/inspect/body.go) are 64 KiB of raw prefix and up to 256 KiB expanded for gzip. A global 16 MiB reservation cap covers inspection prefixes in one process, excluding other allocations. Exhaustion skips inspection without waiting. |
-| Content encoding and type | Identity and gzip are supported for `application/json` and `application/*+json`. `br`, `zstd`, stacked encodings, non-JSON, SSE, upgrades and bodyless responses are skipped. Check the actual origin-to-Shield encoding. |
+| Content encoding and type | Identity and gzip are supported for `application/json` and `application/*+json`. By default Shield normalizes outbound `Accept-Encoding` (`br`, `zstd`, `deflate` -> `gzip` or `identity`) on `GET`/`POST` requests so Brotli-preferring origins do not silently bypass D10. If normalization is disabled (`normalize_accept_encoding: false`) or an origin ignores `Accept-Encoding` and sends `br`/`zstd`, inspection is skipped and recorded in `/api/live/profile`. Non-JSON, SSE, upgrades and bodyless responses are skipped. |
 | Record meaning | [The scanner](../internal/inspect/json.go) counts complete collection elements. Truncated, malformed or unfamiliar payloads can undercount. A skipped body is not evidence of zero data transfer. Key-name matches cannot establish sensitivity or ownership. |
 | GraphQL | The edge examines a bounded 16 KiB prefix of eligible uncompressed POST bodies. Persisted queries and complex schemas require application-side controls. |
 | Gateway observations | `authorize` sees a subrequest. Missing, late or misrouted `/v1/observe` calls can leave slots reserved until expiry or omit usage. A full queue can lose observations. |

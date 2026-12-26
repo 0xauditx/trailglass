@@ -10,37 +10,38 @@ import (
 // RuntimeConfig is shared by shield and authorize. Listener defaults depend
 // on the selected command. File options contain paths, never key material.
 type RuntimeConfig struct {
-	Tenant                string   `json:"tenant"`
-	Mode                  string   `json:"mode"`
-	Listen                string   `json:"listen"`
-	Upstream              string   `json:"upstream"`
-	ConsoleListen         string   `json:"console_listen"`
-	OperatorTokenFile     string   `json:"operator_token_file"`
-	TLSCert               string   `json:"tls_cert"`
-	TLSKey                string   `json:"tls_key"`
-	StateDir              string   `json:"state_dir"`
-	StoreURL              string   `json:"store_url"`
-	RulesDir              string   `json:"rules_dir"`
-	EngineConfig          string   `json:"engine_config"`
-	RemediateConfig       string   `json:"remediate_config"`
-	EnableApply           bool     `json:"enable_apply"`
-	FailOpen              bool     `json:"fail_open"`
-	TrustedProxies        []string `json:"trusted_proxies"`
-	SessionCookie         string   `json:"session_cookie"`
-	SessionHeader         string   `json:"session_header"`
-	ActorHeader           string   `json:"actor_header"`
-	WorkloadHeader        string   `json:"workload_header"`
-	RouteTemplates        []string `json:"route_templates"`
-	DecoyPaths            []string `json:"decoy_paths"`
-	EnableSimulatedWrites bool     `json:"enable_simulated_writes"`
-	NetworkRemediation    bool     `json:"network_remediation"`
-	PoWDifficulty         int      `json:"pow_difficulty"`
-	Adapter               string   `json:"adapter"`
-	TokenFile             string   `json:"token_file"`
+	Tenant                  string   `json:"tenant"`
+	Mode                    string   `json:"mode"`
+	Listen                  string   `json:"listen"`
+	Upstream                string   `json:"upstream"`
+	ConsoleListen           string   `json:"console_listen"`
+	OperatorTokenFile       string   `json:"operator_token_file"`
+	TLSCert                 string   `json:"tls_cert"`
+	TLSKey                  string   `json:"tls_key"`
+	StateDir                string   `json:"state_dir"`
+	StoreURL                string   `json:"store_url"`
+	RulesDir                string   `json:"rules_dir"`
+	EngineConfig            string   `json:"engine_config"`
+	RemediateConfig         string   `json:"remediate_config"`
+	EnableApply             bool     `json:"enable_apply"`
+	NormalizeAcceptEncoding bool     `json:"normalize_accept_encoding"`
+	FailOpen                bool     `json:"fail_open"`
+	TrustedProxies          []string `json:"trusted_proxies,omitzero"`
+	SessionCookie           string   `json:"session_cookie"`
+	SessionHeader           string   `json:"session_header"`
+	ActorHeader             string   `json:"actor_header"`
+	WorkloadHeader          string   `json:"workload_header"`
+	RouteTemplates          []string `json:"route_templates,omitzero"`
+	DecoyPaths              []string `json:"decoy_paths,omitzero"`
+	EnableSimulatedWrites   bool     `json:"enable_simulated_writes"`
+	NetworkRemediation      bool     `json:"network_remediation"`
+	PoWDifficulty           int      `json:"pow_difficulty"`
+	Adapter                 string   `json:"adapter"`
+	TokenFile               string   `json:"token_file"`
 }
 
 func DefaultRuntime() RuntimeConfig {
-	return RuntimeConfig{Tenant: "local", Mode: "shadow", FailOpen: true, PoWDifficulty: 16, Adapter: "envoy"}
+	return RuntimeConfig{Tenant: "local", Mode: "shadow", NormalizeAcceptEncoding: true, FailOpen: true, PoWDifficulty: 16, Adapter: "envoy"}
 }
 
 func LoadRuntime(r io.Reader) (RuntimeConfig, error) {

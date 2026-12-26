@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,6 +43,9 @@ func New(upstream string, cfg Config, c *live.Coordinator) (*Proxy, error) {
 			p.SetURL(u)
 			p.SetXForwarded()
 			stripPrivate(p.Out.Header)
+			if !cfg.DisableAcceptEncodingNormalization && (p.In.Method == http.MethodGet || p.In.Method == http.MethodPost) && p.Out.Header.Get("Upgrade") == "" {
+				normalizeAcceptEncoding(p.Out.Header)
+			}
 		},
 		ModifyResponse: e.observe,
 		ErrorHandler: func(w http.ResponseWriter, req *http.Request, _ error) {
@@ -86,4 +90,42 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := context.WithValue(r.Context(), responseKey{}, f.Response())
 	p.proxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
+// Explicit weights take precedence over the wildcard. The transport has
+// automatic compression disabled, so the negotiated bytes reach the client.
+func normalizeAcceptEncoding(h http.Header) {
+	var unsupported, gzipSet, gzipOK, wildcardSet, wildcardOK, identitySet, identityOK bool
+	for _, line := range h.Values("Accept-Encoding") {
+		for item := range strings.SplitSeq(line, ",") {
+			name, params, hasParams := strings.Cut(item, ";")
+			accepted := true
+			if hasParams {
+				key, value, _ := strings.Cut(params, "=")
+				q, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+				accepted = strings.EqualFold(strings.TrimSpace(key), "q") && err == nil && q > 0 && q <= 1
+			}
+			switch strings.ToLower(strings.TrimSpace(name)) {
+			case "":
+			case "gzip":
+				gzipSet, gzipOK = true, accepted
+			case "identity":
+				identitySet, identityOK = true, accepted
+			case "*":
+				wildcardSet, wildcardOK = true, accepted
+				unsupported = true
+			default:
+				unsupported = true
+			}
+		}
+	}
+	if !unsupported {
+		return
+	}
+	if gzipOK || !gzipSet && wildcardOK {
+		h.Set("Accept-Encoding", "gzip")
+	} else if identityOK || !identitySet && (!wildcardSet || wildcardOK) {
+		h.Set("Accept-Encoding", "identity")
+	}
+	// If the client forbids both representations, preserve its negotiation.
 }

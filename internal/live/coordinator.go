@@ -18,6 +18,7 @@ import (
 )
 
 type job struct {
+	profile  chan map[string]profileCounts
 	req      *RequestFacts
 	resp     *ResponseFacts
 	reply    chan Decision
@@ -190,6 +191,8 @@ func (w *worker) run() {
 			w.signals.Advance(now)
 			w.engine.AdvanceClock(now)
 			switch {
+			case j.profile != nil:
+				j.profile <- w.profile.counts()
 			case j.snapshot != nil:
 				j.snapshot <- w.engine.Snapshot()
 			case j.resp != nil:

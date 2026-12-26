@@ -52,6 +52,12 @@ func main() {
 func run(args []string) error {
 	if len(args) > 0 {
 		switch args[0] {
+		case "init":
+			return initCommand(args[1:])
+		case "doctor":
+			return doctorCommand(args[1:])
+		case "learn":
+			return learnCommand(args[1:])
 		case "version":
 			if len(args) != 1 {
 				return invalid
@@ -77,7 +83,7 @@ func run(args []string) error {
 			}
 		}
 	}
-	fmt.Fprintln(os.Stderr, "usage: trailglass version | demo | replay | bench | eval [--output FILE] [--json] | ingest | serve | marker mint | marker verify | shield | authorize | remediate")
+	fmt.Fprintln(os.Stderr, "usage: trailglass version | demo | replay | bench | eval [--output FILE] [--json] | ingest | serve | marker mint | marker verify | init | doctor | learn | shield | authorize | remediate")
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		return flag.ErrHelp
 	}
