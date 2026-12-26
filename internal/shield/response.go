@@ -13,7 +13,16 @@ import (
 // Authorize serves terminal decisions directly. An external auth subrequest
 // must use a non-2xx status for a decoy so it cannot authorize the real route.
 func (e *Edge) Authorize(w http.ResponseWriter, r *http.Request, challengeStatus int, external bool) (live.RequestFacts, bool) {
-	return e.authorize(w, r, challengeStatus, external, e.active.Load())
+	f, allowed, _ := e.AuthorizeWithRules(w, r, challengeStatus, external)
+	return f, allowed
+}
+
+// AuthorizeWithRules returns the exact snapshot used for admission so a
+// response arriving after a reload still uses the same policy.
+func (e *Edge) AuthorizeWithRules(w http.ResponseWriter, r *http.Request, challengeStatus int, external bool) (live.RequestFacts, bool, *rules.Snapshot) {
+	pack := e.active.Load()
+	f, allowed := e.authorize(w, r, challengeStatus, external, pack)
+	return f, allowed, pack.snapshot
 }
 
 func (e *Edge) authorize(w http.ResponseWriter, r *http.Request, challengeStatus int, external bool, pack *edgeRules) (live.RequestFacts, bool) {

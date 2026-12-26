@@ -12,6 +12,14 @@ import (
 	"github.com/0xauditx/trailglass/internal/state"
 )
 
+func validSkipReason(reason string) bool {
+	switch reason {
+	case "", "head", "upgrade", "no_body", "sse", "non_json", "unsupported_encoding", "global_budget_exceeded", "other":
+		return true
+	}
+	return false
+}
+
 func (s *Server) observe(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		w.WriteHeader(405)
@@ -25,6 +33,7 @@ func (s *Server) observe(w http.ResponseWriter, r *http.Request) {
 	if d.Decode(&v) != nil || d.Decode(new(any)) != io.EOF || v.Tenant != "" && v.Tenant != s.tenant ||
 		v.CredentialRef != "" && (!s.credentialHeaders || !enforce.ValidCredentialRef(v.CredentialRef)) ||
 		!event.ValidRef(v.RequestID) || (v.SessionRef == "" && v.CredentialRef == "" && v.NetworkRef == "" && v.FingerprintRef == "") || v.Status < 100 || v.Status > 599 || v.RecordCount < 0 || v.SensitiveKeyHits < 0 ||
+		v.BytesObserved < 0 || !(v.SensitiveFieldDensity >= 0 && v.SensitiveFieldDensity <= 1) || !validSkipReason(v.SkippedReason) ||
 		v.TrustedViolation && !event.ValidRef(v.PolicyViolationRef) {
 		w.WriteHeader(400)
 		return
@@ -47,11 +56,15 @@ func (s *Server) observe(w http.ResponseWriter, r *http.Request) {
 	}
 	s.pendingMu.Unlock()
 	if ok {
-		pending.Status, pending.ObservedAt = v.Status, v.ObservedAt
-		pending.RecordCount, pending.SensitiveKeyHits = v.RecordCount, v.SensitiveKeyHits
-		pending.PolicyViolationRef, pending.TrustedViolation = v.PolicyViolationRef, v.TrustedViolation
-		v = pending
+		f := &pending.facts
+		f.Status, f.ObservedAt = v.Status, v.ObservedAt
+		f.RecordCount, f.BytesObserved = v.RecordCount, v.BytesObserved
+		f.SensitiveKeyHits, f.SensitiveFieldDensity = v.SensitiveKeyHits, v.SensitiveFieldDensity
+		f.Truncated, f.SkippedReason = v.Truncated, v.SkippedReason
+		f.PolicyViolationRef, f.TrustedViolation = v.PolicyViolationRef, v.TrustedViolation
+		s.coord.ObserveWithRules(pending.facts, pending.pack)
+	} else {
+		s.coord.Observe(v)
 	}
-	s.coord.Observe(v)
 	w.WriteHeader(202)
 }

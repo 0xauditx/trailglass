@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -521,5 +522,27 @@ func TestMCPPeekBound(t *testing.T) {
 	InspectRequest(r, 0)
 	if data, err := io.ReadAll(r.Body); err != context.Canceled || string(data) != "[{}]" {
 		t.Fatal("lost transport failure", err)
+	}
+}
+
+func TestGraphQLGET(t *testing.T) {
+	const query = "{ a: users { id } b: user(id: 1) { id } __schema { types { name } } }"
+	for _, tc := range []struct {
+		path, text     string
+		limit, aliases int
+		introspection  bool
+	}{
+		{"/GraphQL", query, 0, 2, true},
+		{"/custom", query, 0, 2, true},
+		{"/Custom", query, 0, 0, false},
+		{"/graphql", query, 18, 1, false},
+		{"/graphql", strings.Repeat(" ", defaultPeek) + query, 0, 0, false},
+		{"/graphql", "{ search(q: \"__schema\") }", 0, 0, false},
+	} {
+		r := httptest.NewRequest("GET", tc.path+"?limit=5&query="+url.QueryEscape(tc.text), nil)
+		got := InspectRequestWithPaths(r, tc.limit, []string{"/custom"})
+		if got.GraphQLAliases != tc.aliases || got.GraphQLIntrospection != tc.introspection || got.PageSize != 5 || got.MCPDetected {
+			t.Errorf("%s limit=%d: %+v", tc.path, tc.limit, got)
+		}
 	}
 }

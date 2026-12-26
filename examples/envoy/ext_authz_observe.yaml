@@ -1,0 +1,46 @@
+# Insert this list item after ext_authz and before the router in http_filters.
+- name: envoy.filters.http.lua
+  typed_config:
+    "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+    default_source_code:
+      inline_string: |
+        -- Only the authorization response can populate this metadata.
+        local function valid(ref)
+          return type(ref) == "string" and #ref <= 96 and ref:match("^[%w_-]+$")
+        end
+
+        function envoy_on_request(handle)
+          local meta = handle:streamInfo():dynamicMetadata()
+          local auth = meta:get("envoy.filters.http.ext_authz")
+          if not auth then return end
+          local id = auth["x-trailglass-request"]
+          if not valid(id) then return end
+          for _, kind in ipairs({"session", "credential", "fingerprint"}) do
+            local ref = auth["x-trailglass-" .. kind]
+            if valid(ref) then
+              meta:set("trailglass.observe", "ticket", string.format(
+                '"request_id":"%s","%s_ref":"%s"', id, kind, ref))
+              return
+            end
+          end
+        end
+
+        function envoy_on_response(handle)
+          local state = handle:streamInfo():dynamicMetadata():get("trailglass.observe")
+          if not state or not state.ticket then return end
+          local status = tonumber(handle:headers():get(":status"))
+          if not status or status < 100 or status > 599 then return end
+          local bytes = 0
+          for chunk in handle:bodyChunks() do
+            bytes = bytes + chunk:length()
+          end
+          -- Byte-only observation. Do not classify unparsed data as inspected JSON.
+          local body = string.format('{%s,"status":%d,"bytes_observed":%d,"skipped_reason":"other"}',
+                                     state.ticket, status, bytes)
+          handle:httpCall("trailglass", {
+            [":method"] = "POST", [":path"] = "/v1/observe",
+            [":authority"] = "127.0.0.1:8790",
+            ["content-type"] = "application/json",
+            ["x-trailglass-auth"] = "Bearer <GATEWAY_TOKEN>"
+          }, body, 500, true)
+        end

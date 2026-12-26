@@ -80,11 +80,20 @@ func InspectRequestWithOptions(r *http.Request, opt RequestOptions, matchOverflo
 			}
 		}
 	}
+	path := strings.ToLower(r.URL.Path)
+	graphql := strings.Contains(path, "graphql") || slices.Contains(opt.GraphQLPaths, r.URL.Path)
+	maxBodyBytes := opt.MaxBodyBytes
+	if maxBodyBytes <= 0 {
+		maxBodyBytes = defaultPeek
+	}
+	if graphql && r.Method == http.MethodGet {
+		q := query.Get("query")
+		inspectGraphQL(q[:min(len(q), maxBodyBytes)], &out)
+		return out
+	}
 	if r.Method != http.MethodPost || r.Body == nil || r.Body == http.NoBody {
 		return out
 	}
-	path := strings.ToLower(r.URL.Path)
-	graphql := strings.Contains(path, "graphql") || slices.Contains(opt.GraphQLPaths, r.URL.Path)
 	mcp := slices.Contains(opt.MCPPaths, r.URL.Path) || strings.Contains(path, "mcp") || strings.Contains(path, "jsonrpc") ||
 		strings.Contains(path, "/rpc") || strings.Contains(path, "/messages") ||
 		r.Header.Values("Mcp-Protocol-Version") != nil || r.Header.Values("Mcp-Session-Id") != nil
@@ -98,10 +107,6 @@ func InspectRequestWithOptions(r *http.Request, opt RequestOptions, matchOverflo
 	t := mediaType(r.Header)
 	if t != "application/json" && !(graphql && t == "application/graphql") {
 		return out
-	}
-	maxBodyBytes := opt.MaxBodyBytes
-	if maxBodyBytes <= 0 {
-		maxBodyBytes = defaultPeek
 	}
 	mcp = mcp && t == "application/json"
 	if mcp || enc == "gzip" {

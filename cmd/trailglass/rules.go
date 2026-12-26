@@ -172,7 +172,8 @@ func formatLimits(l rules.Limits) string {
 }
 
 func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) error {
-	if in.method == "" || !strings.HasPrefix(in.path, "/") || strings.ContainsAny(in.path, "# ") || in.ja4 != "unknown" && !fingerprint.ParseJA4(in.ja4).Valid {
+	targetPath, _, _ := strings.Cut(in.path, "?")
+	if in.method == "" || !strings.HasPrefix(in.path, "/") || strings.Contains(in.path, "#") || strings.Contains(targetPath, " ") || in.ja4 != "unknown" && !fingerprint.ParseJA4(in.ja4).Valid {
 		return invalid
 	}
 	var body io.Reader
@@ -204,11 +205,15 @@ func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) e
 	var usage live.MCPUsage
 	var graphqlReason, mcpReason string
 	var graphqlAction, mcpAction enforce.Action
-	if in.body != nil {
+	graphqlGET := req.Method == http.MethodGet && strings.Contains(strings.ToLower(req.URL.Path), "graphql") && req.URL.Query().Has("query")
+	inspectRequest := in.body != nil || graphqlGET
+	if inspectRequest {
 		// Mirror the live inspection limit, even for larger CLI inputs.
 		facts.SetRequestSignals(inspect.InspectRequestWithTools(req, 16<<10, nil, pack.MatchMCPTool))
-		if err := req.Body.Close(); err != nil {
-			return err
+		if req.Body != nil {
+			if err := req.Body.Close(); err != nil {
+				return err
+			}
 		}
 		usage = facts.MCPUsage(b.MCPGuard)
 		graphqlReason = facts.GraphQLReason(b.ExfilBudget)
@@ -225,10 +230,12 @@ func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) e
 			"reasons": append(append([]string{}, signals.Reasons...), reasons...),
 			"decoy":   matched, "decoy_template": route.TemplateKind, "simulated_write": write, "d10_limits": limits,
 		}
-		if in.body != nil {
+		if inspectRequest {
 			report["d10_graphql"] = map[string]any{
 				"aliases": facts.GraphQLAliases, "introspection": facts.GraphQLIntrospection, "action": graphqlAction, "reason": graphqlReason,
 			}
+		}
+		if in.body != nil {
 			report["d11_mcp"] = map[string]any{
 				"detected": facts.MCPDetected, "batch_size": usage.BatchSize, "tool_calls": usage.ToolCalls, "resource_reads": usage.ResourceReads,
 				"enum_calls": usage.EnumCalls, "sensitive_tool_calls": usage.SensitiveCalls, "blocked_tool": usage.BlockedTool,
@@ -239,10 +246,14 @@ func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) e
 	}
 	_, err = fmt.Fprintf(out, "Matched profiles %v\nTool family %s  scanner=%t\nJA4_c=%s  contradiction=%t  proxy_mitm_suspected=%t\nHeader mismatch=%t  reasons=%v\nDecoy=%t  simulated_write=%t  template=%s\nD10  %s\n",
 		signals.MatchedProfileIDs, signals.ToolFamily, signals.ScannerDetected, signals.JA4C, signals.StackMismatch, signals.ProxyMITMSuspected, mismatch, append(signals.Reasons, reasons...), matched, write, route.TemplateKind, formatLimits(limits))
+	if err != nil || !inspectRequest {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "Single request (enforce, empty windows)\nD10 GraphQL  aliases=%d  introspection=%t  action=%s  reason=%s\n", facts.GraphQLAliases, facts.GraphQLIntrospection, graphqlAction, graphqlReason)
 	if err != nil || in.body == nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "Single request (enforce, empty windows)\nD10 GraphQL  aliases=%d  introspection=%t  action=%s  reason=%s\nD11 MCP  detected=%t  batch_size=%d  tool_calls=%d  resource_reads=%d  enum_calls=%d  sensitive_tool_calls=%d  blocked_tool=%t  truncated=%t  action=%s  reason=%s\n",
-		facts.GraphQLAliases, facts.GraphQLIntrospection, graphqlAction, graphqlReason, facts.MCPDetected, usage.BatchSize, usage.ToolCalls, usage.ResourceReads, usage.EnumCalls, usage.SensitiveCalls, usage.BlockedTool, facts.MCPTruncated, mcpAction, mcpReason)
+	_, err = fmt.Fprintf(out, "D11 MCP  detected=%t  batch_size=%d  tool_calls=%d  resource_reads=%d  enum_calls=%d  sensitive_tool_calls=%d  blocked_tool=%t  truncated=%t  action=%s  reason=%s\n",
+		facts.MCPDetected, usage.BatchSize, usage.ToolCalls, usage.ResourceReads, usage.EnumCalls, usage.SensitiveCalls, usage.BlockedTool, facts.MCPTruncated, mcpAction, mcpReason)
 	return err
 }

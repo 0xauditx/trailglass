@@ -3,16 +3,27 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/enforce"
+	"github.com/0xauditx/trailglass/internal/inspect"
 	"github.com/0xauditx/trailglass/internal/live"
+	"github.com/0xauditx/trailglass/internal/rules"
 	"github.com/0xauditx/trailglass/internal/shield"
+	"github.com/0xauditx/trailglass/internal/state"
+	"github.com/0xauditx/trailglass/internal/store"
+	embedded "github.com/0xauditx/trailglass/rules"
 )
 
 func gate(t *testing.T) *Server {
@@ -207,5 +218,160 @@ func TestCredentialAuthorizationAndObservation(t *testing.T) {
 	s.ServeHTTP(out, r)
 	if out.Code != 200 || out.Header().Get("X-Trailglass-Credential") != "" {
 		t.Fatal("gateway authentication used for client correlation")
+	}
+}
+
+func TestObserveMeasurements(t *testing.T) {
+	s := gate(t)
+	check := func(fields string, want int) {
+		t.Helper()
+		body := `{"request_id":"req","session_ref":"reader","status":200,` + fields + `}`
+		r := httptest.NewRequest("POST", "/v1/observe", strings.NewReader(body))
+		r.Header.Set("X-Trailglass-Auth", "Bearer test-only")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("%s: got %d, want %d", fields, w.Code, want)
+		}
+	}
+	for _, fields := range []string{
+		`"bytes_observed":-1`, `"sensitive_field_density":-0.1`, `"sensitive_field_density":1.1`,
+		`"sensitive_field_density":NaN`, `"sensitive_field_density":1e999`, `"skipped_reason":"custom"`,
+	} {
+		check(fields, 400)
+	}
+	for _, reason := range []string{"", "head", "upgrade", "no_body", "sse", "non_json", "unsupported_encoding", "global_budget_exceeded", "other"} {
+		check(fmt.Sprintf(`"skipped_reason":%q,"sensitive_field_density":1,"bytes_observed":0`, reason), 202)
+	}
+}
+
+func TestShieldGatewayParity(t *testing.T) {
+	data, err := embedded.Builtin.ReadFile("behaviors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := strings.NewReplacer(
+		`"challenge_records": 250`, `"challenge_records": 2, "challenge_bytes": 64, "block_bytes": 128`,
+		`"block_records": 500`, `"block_records": 3`,
+		`"exemptions": []`, `"exemptions": [{"id":"job","paths":["/api/batch"],"detectors":["D10"],"reason":"scheduled"}]`,
+	).Replace(string(data))
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "behaviors.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pack, err := rules.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := rules.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, path, media, body string
+		records                 int
+		block                   bool
+		truncated, skipped      uint64
+	}{
+		{"records", "/api/export", "application/json", `[{"email":1},{},{}]`, 3, true, 0, 0},
+		{"bytes", "/api/export", "application/json", "[]" + strings.Repeat(" ", 126), 0, true, 0, 0},
+		{"truncated", "/api/export", "application/json", `[{},{"data":"` + strings.Repeat("x", 65536) + `"}]`, 1, true, 1, 0},
+		{"skipped", "/api/export", "text/plain", strings.Repeat("x", 128), 0, true, 0, 1},
+		{"exempt", "/api/batch", "application/json", "[" + strings.Repeat("{},", 500) + "{}]", 501, false, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			coordinator := func() *live.Coordinator {
+				db := store.NewMemory(16)
+				t.Cleanup(func() { db.Close() })
+				c, err := live.New(live.Options{Mode: enforce.ModeEnforce, Rules: pack, Budgets: db, Timeout: time.Second})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(c.Close)
+				return c
+			}
+			cfg := shield.Config{Tenant: "local", Rules: pack, TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}, SessionHeader: "X-Session-Ref"}
+			direct, external := coordinator(), coordinator()
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.media)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer origin.Close()
+			proxy, err := shield.New(origin.URL, cfg, direct)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer proxy.Close()
+			s, err := New("", "envoy", []byte("test-only"), cfg, external)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A split publication must still use the edge's admission thresholds.
+			if !direct.SetRules(next) || !external.SetRules(next) {
+				t.Fatal("reload")
+			}
+			target := tc.path + "?page=1"
+			r := request(target, target)
+			r.Header.Del("Authorization")
+			w := httptest.NewRecorder()
+			proxy.ServeHTTP(w, r)
+			if w.Code != 200 || w.Body.String() != tc.body {
+				t.Fatal("forwarding", w.Code)
+			}
+			auth := request("/v1/authorize", target)
+			auth.Header.Set("X-Forwarded-Method", "GET")
+			w = httptest.NewRecorder()
+			s.ServeHTTP(w, auth)
+			if w.Code != 200 || !s.SetRules(next) {
+				t.Fatal("authorization or reload", w.Code)
+			}
+			id := w.Header().Get("X-Trailglass-Request")
+			key := state.Key{Tenant: "local", ID: id}
+			s.pending.Advance(time.Now().Add(90 * time.Second))
+			p, ok := s.pending.Peek(key)
+			if !ok || p.pack != pack || (p.facts.ReservedCost == 0) != (tc.name == "exempt") {
+				t.Fatal("lost pending context")
+			}
+			// The observer supplies measurements only. Request metadata wins.
+			v := live.ResponseFacts{RequestID: id, SessionRef: "different", RouteTemplate: "/different", Status: 200}
+			resp := &http.Response{Request: r, StatusCode: 200, Header: http.Header{"Content-Type": {tc.media}}, Body: io.NopCloser(strings.NewReader(tc.body))}
+			inspect.WrapBody(resp, inspect.Options{}, func(sum inspect.Summary) {
+				v.BytesObserved, v.RecordCount = sum.BytesObserved, sum.RecordCount
+				v.Truncated, v.SkippedReason = sum.Truncated, sum.SkippedReason
+				v.SensitiveKeyHits, v.SensitiveFieldDensity = sum.SensitiveKeyHits, sum.SensitiveFieldDensity
+			})
+			_, err = io.Copy(io.Discard, resp.Body)
+			if closeErr := resp.Body.Close(); err != nil || closeErr != nil {
+				t.Fatal(err, closeErr)
+			}
+			body, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			obs := httptest.NewRequest("POST", "/v1/observe", bytes.NewReader(body))
+			obs.Header.Set("X-Trailglass-Auth", "Bearer test-only")
+			w = httptest.NewRecorder()
+			s.ServeHTTP(w, obs)
+			if w.Code != 202 || s.pending.Len() != 0 {
+				t.Fatal("observe", w.Code)
+			}
+			profiles := direct.Profile().Routes
+			if got := external.Profile().Routes; len(profiles) != 1 || !slices.Equal(got, profiles) {
+				t.Fatal("profiles", profiles, got)
+			}
+			row := profiles[0]
+			if row.RouteTemplate != tc.path || row.MaxRecords != tc.records || row.MaxBytes != int64(len(tc.body)) || row.TruncatedResponses != tc.truncated || row.SkippedResponses != tc.skipped {
+				t.Fatal(row)
+			}
+			for _, c := range []*live.Coordinator{direct, external} {
+				snap := c.Snapshot()
+				if snap.Counters["d10_records_inspected"] != uint64(tc.records) || snap.Counters["d10_sensitive_key_hits"] != uint64(v.SensitiveKeyHits) || snap.D10ResponsesSkipped["non_json"] != tc.skipped || snap.Counters["store_errors"] != 0 {
+					t.Fatal(snap.Counters)
+				}
+				if (len(snap.ActiveBlocks) > 0) != tc.block || tc.block && (snap.ActiveBlocks[0].Reason != enforce.ExfilBlock || snap.ActiveBlocks[0].Ref != "example") {
+					t.Fatal(snap.ActiveBlocks)
+				}
+			}
+		})
 	}
 }
