@@ -2,10 +2,17 @@ package store
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"net"
 	"os"
 	"path/filepath"
@@ -365,15 +372,26 @@ type mockRedis struct {
 	budgets        map[string]budget
 	fault          atomic.Int32
 	auth, selected atomic.Int32
+	waiting        chan struct{}
+	release        chan struct{}
 }
 
 func startRedis(t *testing.T) *mockRedis {
+	t.Helper()
+	return startRedisServer(t, nil)
+}
+
+func startRedisServer(t *testing.T, cfg *tls.Config) *mockRedis {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if cfg != nil {
+		listener = tls.NewListener(listener, cfg)
+	}
 	m := &mockRedis{addr: listener.Addr().String(), kv: map[string]string{}, expires: map[string]time.Time{}, budgets: map[string]budget{}}
+	m.waiting, m.release = make(chan struct{}, 128), make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -426,6 +444,14 @@ func startRedis(t *testing.T) *mockRedis {
 							reply = "$1048577\r\n"
 						case 4:
 							reply = "-ERR test:pass\r\n"
+						case 5:
+							m.waiting <- struct{}{}
+							select {
+							case <-m.release:
+								reply = m.handle(args)
+							case <-t.Context().Done():
+								return
+							}
 						default:
 							reply = m.handle(args)
 						}
@@ -576,6 +602,262 @@ func TestRedisConcurrent(t *testing.T) {
 	exerciseConcurrent(t, a, b)
 	if m.auth.Load() < 2 || m.auth.Load() > 16 || m.selected.Load() != m.auth.Load() {
 		t.Fatal("pool or handshake")
+	}
+}
+
+func TestRedisMTLS(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, data []byte) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	issue := func(serial int64, parent *x509.Certificate, signer *ecdsa.PrivateKey, usage x509.ExtKeyUsage) (*x509.Certificate, *ecdsa.PrivateKey) {
+		t.Helper()
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert := &x509.Certificate{
+			SerialNumber: big.NewInt(serial), NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour),
+			BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature,
+		}
+		if parent == nil {
+			cert.IsCA, cert.KeyUsage = true, x509.KeyUsageCertSign
+			parent, signer = cert, key
+		} else {
+			cert.ExtKeyUsage = []x509.ExtKeyUsage{usage}
+			if usage == x509.ExtKeyUsageServerAuth {
+				cert.IPAddresses = []net.IP{net.ParseIP("127.0.0.1")}
+			}
+		}
+		der, err := x509.CreateCertificate(rand.Reader, cert, parent, &key.PublicKey, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err = x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert, key
+	}
+	ca, caKey := issue(1, nil, nil, 0)
+	server, serverKey := issue(2, ca, caKey, x509.ExtKeyUsageServerAuth)
+	client, clientKey := issue(3, ca, caKey, x509.ExtKeyUsageClientAuth)
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	m := startRedisServer(t, &tls.Config{
+		MinVersion: tls.VersionTLS12, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots,
+		Certificates: []tls.Certificate{{Certificate: [][]byte{server.Raw}, PrivateKey: serverKey}},
+	})
+	raw := "rediss://:test%3Apass@" + m.addr + "/3"
+	key, err := x509.MarshalECPrivateKey(clientKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw})
+	caFile := write("ca.pem", caPEM)
+	certFile := write("client.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: client.Raw}))
+	keyFile := write("client.key", pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: key}))
+	for name, opts := range map[string]RedisOptions{
+		"no trust":            {TLSCertFile: certFile, TLSKeyFile: keyFile},
+		"no client":           {CAFile: caFile},
+		"missing key":         {CAFile: caFile, TLSCertFile: certFile},
+		"missing certificate": {CAFile: caFile, TLSKeyFile: keyFile},
+		"bad key":             {CAFile: caFile, TLSCertFile: certFile, TLSKeyFile: caFile},
+		"invalid CA":          {CAFile: write("invalid.pem", []byte("invalid")), TLSCertFile: certFile, TLSKeyFile: keyFile},
+		"oversized CA":        {CAFile: write("large.pem", append(caPEM, make([]byte, 1<<20)...)), TLSCertFile: certFile, TLSKeyFile: keyFile},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts.Timeout = 2 * time.Second
+			if db, err := OpenRedisWithOptions(t.Context(), raw, opts); err == nil {
+				db.Close()
+				t.Fatal("invalid TLS setup accepted")
+			}
+		})
+	}
+	db, err := OpenRedisWithOptions(t.Context(), raw, RedisOptions{
+		Timeout: 2 * time.Second, CAFile: caFile, TLSCertFile: certFile, TLSKeyFile: keyFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if db.tlsConfig.MinVersion != tls.VersionTLS12 || db.tlsConfig.ServerName != "127.0.0.1" || m.selected.Load() != 1 {
+		t.Fatal("expected verified TLS connection with AUTH and SELECT")
+	}
+	if err := db.Ping(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRedisOptions(t *testing.T) {
+	m := startRedis(t)
+	raw := "redis://:test%3Apass@" + m.addr + "/3"
+	for _, opts := range []RedisOptions{
+		{Timeout: -1}, {PoolSize: -1}, {PoolSize: 129}, {CircuitFailures: -1}, {CircuitFailures: 1001},
+		{CircuitCooldown: -1}, {CAFile: "ca.pem"}, {TLSCertFile: "cert.pem", TLSKeyFile: "client.key"},
+	} {
+		if _, err := OpenRedisWithOptions(t.Context(), raw, opts); !errors.Is(err, ErrInvalid) {
+			t.Fatal("invalid Redis options accepted", opts, err)
+		}
+	}
+	r, err := OpenRedis(t.Context(), raw, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if cap(r.slots) != 8 || r.timeout != 50*time.Millisecond || r.failureLimit != 5 || r.cooldown != 5*time.Second {
+		t.Fatal("wrong defaults")
+	}
+}
+
+func (m *mockRedis) waitForCommands(t *testing.T, n int) {
+	t.Helper()
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	for i := range n {
+		select {
+		case <-m.waiting:
+		case <-timer.C:
+			t.Fatalf("only %d of %d commands reached Redis", i, n)
+		}
+	}
+}
+
+func TestRedisPoolSize(t *testing.T) {
+	const size = 16
+	m := startRedis(t)
+	r, err := OpenRedisWithOptions(t.Context(), "redis://:test%3Apass@"+m.addr+"/3", RedisOptions{Timeout: 2 * time.Second, PoolSize: size})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	m.fault.Store(5)
+	done := make(chan error, size)
+	for i := range size {
+		go func() {
+			_, err := r.Consume(t.Context(), "tenant", strconv.Itoa(i), time.Now().Add(time.Minute))
+			done <- err
+		}()
+	}
+	m.waitForCommands(t, size)
+	if m.selected.Load() != size || r.Stats().Commands != 1 {
+		t.Fatal("expected 16 in-flight commands after startup PING")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := r.Ping(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("pool limit did not bound admission", err)
+	}
+	close(m.release)
+	for range size {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		_ = r.Stats()
+	}
+	if s := r.Stats(); s.Commands != size+2 || s.Errors != 1 || s.CircuitOpen || s.TotalLatencyNS == 0 {
+		t.Fatal(s)
+	}
+}
+
+func TestRedisCircuit(t *testing.T) {
+	m := startRedis(t)
+	opts := RedisOptions{Timeout: time.Second, CircuitFailures: 2, CircuitCooldown: 80 * time.Millisecond}
+	r, err := OpenRedisWithOptions(t.Context(), "redis://:test%3Apass@"+m.addr+"/3", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	consume := func(ctx context.Context) error {
+		_, err := r.Consume(ctx, "tenant", "nonce", time.Now().Add(time.Minute))
+		return err
+	}
+	m.fault.Store(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancel()
+	var timeout net.Error
+	if err := consume(ctx); !errors.As(err, &timeout) || !timeout.Timeout() || r.Stats().CircuitOpen {
+		t.Fatal("expected one timeout", err)
+	}
+	m.fault.Store(2)
+	if err := consume(t.Context()); !errors.Is(err, io.EOF) || !r.Stats().CircuitOpen {
+		t.Fatal("connection loss did not trip circuit", err)
+	}
+	start := time.Now()
+	err = r.Ping(t.Context())
+	if elapsed := time.Since(start); !errors.Is(err, ErrCircuitOpen) || elapsed >= 5*time.Millisecond {
+		t.Fatal("did not fail fast", elapsed, err)
+	}
+	time.Sleep(opts.CircuitCooldown)
+	m.fault.Store(5)
+	probe := make(chan error, 1)
+	go func() { probe <- consume(t.Context()) }()
+	m.waitForCommands(t, 1)
+	if err := r.Ping(t.Context()); !errors.Is(err, ErrCircuitOpen) || !r.Stats().CircuitOpen {
+		t.Fatal("second probe admitted", err)
+	}
+	close(m.release)
+	if err := <-probe; err != nil {
+		t.Fatal(err)
+	}
+	if s := r.Stats(); s.CircuitOpen || s.CircuitTrips != 1 || s.Commands != 6 || s.Errors != 4 || s.TotalLatencyNS == 0 {
+		t.Fatal(s)
+	}
+	if err := r.Ping(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRedisCircuitReopen(t *testing.T) {
+	m := startRedis(t)
+	opts := RedisOptions{Timeout: time.Second, CircuitFailures: 1, CircuitCooldown: 80 * time.Millisecond}
+	r, err := OpenRedisWithOptions(t.Context(), "redis://:test%3Apass@"+m.addr+"/3", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	consume := func() error {
+		_, err := r.Consume(t.Context(), "tenant", "nonce", time.Now().Add(time.Minute))
+		return err
+	}
+	for _, fault := range []int32{3, 4} {
+		m.fault.Store(fault)
+		if err := consume(); err == nil || r.Stats().CircuitOpen {
+			t.Fatal("protocol or command rejection affected circuit", err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if !errors.Is(r.Ping(ctx), context.Canceled) || r.Stats().CircuitOpen {
+		t.Fatal("caller cancellation affected circuit")
+	}
+	m.fault.Store(5)
+	late := make(chan error, 1)
+	go func() { late <- consume() }()
+	m.waitForCommands(t, 1)
+	m.fault.Store(2)
+	if err := consume(); !errors.Is(err, io.EOF) || !r.Stats().CircuitOpen {
+		t.Fatal("expected trip", err)
+	}
+	close(m.release)
+	if err := <-late; err != nil || !r.Stats().CircuitOpen {
+		t.Fatal("late success closed circuit", err)
+	}
+	time.Sleep(opts.CircuitCooldown)
+	if err := consume(); !errors.Is(err, io.EOF) || r.Stats().CircuitTrips != 2 {
+		t.Fatal("failed probe did not reopen circuit", err)
+	}
+	if err := r.Ping(t.Context()); !errors.Is(err, ErrCircuitOpen) {
+		t.Fatal("missing cooldown after failed probe", err)
+	}
+	time.Sleep(opts.CircuitCooldown)
+	if err := r.Ping(t.Context()); err != nil || r.Stats().CircuitOpen {
+		t.Fatal("probe did not restore service", err)
 	}
 }
 

@@ -178,8 +178,8 @@ func checkStore(r config.RuntimeConfig) doctorCheck {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	// OpenRedis issues PING after authentication and database selection.
-	db, err := store.OpenRedis(ctx, raw, 3*time.Second)
+	// Probe with the same trust roots and client identity as the runtime.
+	db, err := store.OpenRedisWithOptions(ctx, raw, redisOptions(r, 3*time.Second))
 	if err != nil {
 		return doctorCheck{name, fail, "Redis/Valkey connection or PING failed"}
 	}

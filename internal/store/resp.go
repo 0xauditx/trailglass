@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,15 +22,47 @@ const maxReply = 1 << 20
 
 var errReply = errors.New("invalid or oversized Redis reply")
 var errCommand = errors.New("Redis rejected command")
+var errDial = errors.New("Redis dial failed")
+var ErrCircuitOpen = errors.New("Redis circuit open")
+
+type RedisOptions struct {
+	Timeout         time.Duration
+	PoolSize        int
+	CAFile          string
+	TLSCertFile     string
+	TLSKeyFile      string
+	CircuitFailures int
+	CircuitCooldown time.Duration
+}
+
+// RedisStats counts completed commands, including startup PING and fast failures.
+type RedisStats struct {
+	Commands       uint64
+	Errors         uint64
+	CircuitOpen    bool
+	CircuitTrips   uint64
+	TotalLatencyNS uint64
+}
+
+// StatsProvider is optional for stores that expose command metrics.
+type StatsProvider interface {
+	Stats() RedisStats
+}
 
 type Redis struct {
 	address, username, password, db string
 	tlsConfig                       *tls.Config
 	timeout                         time.Duration
 	slots                           chan struct{}
+	failureLimit                    int
+	cooldown                        time.Duration
 	mu                              sync.Mutex
 	idle                            []net.Conn
 	closed                          bool
+	stats                           RedisStats
+	failures                        int
+	probeAfter                      time.Time
+	probing                         bool
 }
 
 // ValidRedisURL applies the same endpoint and userinfo checks during init and startup.
@@ -53,18 +87,53 @@ func ValidRedisURL(u *url.URL) bool {
 // OpenRedis verifies the endpoint and credentials before admitting traffic.
 // A zero timeout selects 50 ms per command, including pool admission.
 func OpenRedis(ctx context.Context, raw string, timeout time.Duration) (*Redis, error) {
+	return OpenRedisWithOptions(ctx, raw, RedisOptions{Timeout: timeout})
+}
+
+// OpenRedisWithOptions defaults to 50 ms, eight connections and a five-second
+// cooldown after five consecutive transport failures.
+func OpenRedisWithOptions(ctx context.Context, raw string, opts RedisOptions) (*Redis, error) {
 	u, err := url.Parse(raw)
-	if err != nil || timeout < 0 || !ValidRedisURL(u) {
+	if err != nil || !ValidRedisURL(u) || opts.Timeout < 0 || opts.PoolSize < 0 || opts.PoolSize > 128 ||
+		opts.CircuitFailures < 0 || opts.CircuitFailures > 1000 || opts.CircuitCooldown < 0 ||
+		(opts.TLSCertFile == "") != (opts.TLSKeyFile == "") ||
+		opts.CAFile == "-" || opts.TLSCertFile == "-" || opts.TLSKeyFile == "-" ||
+		u.Scheme != "rediss" && (opts.CAFile != "" || opts.TLSCertFile != "") {
 		return nil, ErrInvalid
 	}
-	db := strings.TrimPrefix(u.Path, "/")
-	if timeout == 0 {
-		timeout = 50 * time.Millisecond
+	if opts.Timeout == 0 {
+		opts.Timeout = 50 * time.Millisecond
+	}
+	if opts.PoolSize == 0 {
+		opts.PoolSize = 8
+	}
+	if opts.CircuitFailures == 0 {
+		opts.CircuitFailures = 5
+	}
+	if opts.CircuitCooldown == 0 {
+		opts.CircuitCooldown = 5 * time.Second
 	}
 	password, _ := u.User.Password()
-	r := &Redis{address: u.Host, username: u.User.Username(), password: password, db: db, timeout: timeout, slots: make(chan struct{}, 8)}
+	r := &Redis{
+		address: u.Host, username: u.User.Username(), password: password, db: strings.TrimPrefix(u.Path, "/"),
+		timeout: opts.Timeout, slots: make(chan struct{}, opts.PoolSize),
+		failureLimit: opts.CircuitFailures, cooldown: opts.CircuitCooldown,
+	}
 	if u.Scheme == "rediss" {
 		r.tlsConfig = &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12}
+		if opts.CAFile != "" {
+			r.tlsConfig.RootCAs, err = redisRoots(opts.CAFile)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if opts.TLSCertFile != "" {
+			pair, err := tls.LoadX509KeyPair(opts.TLSCertFile, opts.TLSKeyFile)
+			if err != nil {
+				return nil, fmt.Errorf("load Redis client certificate: %w", err)
+			}
+			r.tlsConfig.Certificates = []tls.Certificate{pair}
+		}
 	}
 	if err = r.Ping(ctx); err != nil {
 		return nil, errors.Join(err, r.Close())
@@ -72,11 +141,33 @@ func OpenRedis(ctx context.Context, raw string, timeout time.Duration) (*Redis, 
 	return r, nil
 }
 
-func (r *Redis) connect(ctx context.Context) (net.Conn, error) {
+func redisRoots(path string) (*x509.CertPool, error) {
+	const maxPEM = 1 << 20
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxPEM+1))
+	if err = errors.Join(err, f.Close()); err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	if len(data) > maxPEM || !pool.AppendCertsFromPEM(data) {
+		return nil, fmt.Errorf("invalid or oversized Redis CA file: %w", ErrInvalid)
+	}
+	return pool, nil
+}
+
+func (r *Redis) connect(ctx context.Context, generation uint64) (net.Conn, error) {
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
 		return nil, ErrClosed
+	}
+	// A command queued for a slot may predate the current circuit trip.
+	if generation != r.stats.CircuitTrips {
+		r.mu.Unlock()
+		return nil, ErrCircuitOpen
 	}
 	if n := len(r.idle); n > 0 {
 		c := r.idle[n-1]
@@ -93,7 +184,7 @@ func (r *Redis) connect(ctx context.Context) (net.Conn, error) {
 		c, err = (&net.Dialer{}).DialContext(ctx, "tcp", r.address)
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errDial, err)
 	}
 	auth := []string{"AUTH", r.password}
 	if r.username != "" {
@@ -114,7 +205,72 @@ func (r *Redis) connect(ctx context.Context) (net.Conn, error) {
 	return c, nil
 }
 
+func (r *Redis) Stats() RedisStats {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stats
+}
+
 func (r *Redis) command(parent context.Context, args ...string) (any, error) {
+	start := time.Now()
+	r.mu.Lock()
+	generation := r.stats.CircuitTrips
+	probe := r.stats.CircuitOpen
+	var v any
+	var err error
+	switch {
+	case r.closed:
+		err = ErrClosed
+	case probe && (r.probing || start.Before(r.probeAfter)):
+		err = ErrCircuitOpen
+	case parent.Err() != nil:
+		err = parent.Err()
+	default:
+		r.probing = probe
+		r.mu.Unlock()
+		v, err = r.execute(parent, generation, args...)
+		r.mu.Lock()
+		// Late completions from before a trip cannot close or extend it.
+		if generation == r.stats.CircuitTrips {
+			r.probing = false
+			r.recordResult(err, probe)
+		}
+	}
+	r.stats.Commands++
+	if err != nil {
+		r.stats.Errors++
+	}
+	r.stats.TotalLatencyNS += uint64(time.Since(start))
+	r.mu.Unlock()
+	return v, err
+}
+
+func transportFailure(err error) bool {
+	var networkErr net.Error
+	return errors.Is(err, errDial) || errors.As(err, &networkErr) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, io.ErrShortWrite) || errors.Is(err, io.ErrClosedPipe)
+}
+
+// A Redis error response still demonstrates that the transport is working.
+func (r *Redis) recordResult(err error, probe bool) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, ErrClosed) {
+		return
+	}
+	if err == nil || !transportFailure(err) {
+		r.failures = 0
+		r.stats.CircuitOpen = false
+		return
+	}
+	r.failures++
+	if probe || r.failures >= r.failureLimit {
+		r.stats.CircuitOpen = true
+		r.stats.CircuitTrips++
+		r.probeAfter = time.Now().Add(r.cooldown)
+	}
+}
+
+func (r *Redis) execute(parent context.Context, generation uint64, args ...string) (any, error) {
 	ctx, cancel := context.WithTimeout(parent, r.timeout)
 	defer cancel()
 	select {
@@ -126,17 +282,18 @@ func (r *Redis) command(parent context.Context, args ...string) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	c, err := r.connect(ctx)
+	c, err := r.connect(ctx, generation)
 	if err != nil {
 		return nil, err
 	}
 	v, err := exchange(ctx, c, args...)
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if err != nil || r.closed {
+		r.mu.Unlock()
 		return v, errors.Join(err, c.Close())
 	}
 	r.idle = append(r.idle, c)
+	r.mu.Unlock()
 	return v, nil
 }
 
@@ -149,13 +306,14 @@ func (r *Redis) Ping(ctx context.Context) error {
 }
 func (r *Redis) Close() error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.closed = true
+	idle := r.idle
+	r.idle = nil
+	r.mu.Unlock()
 	var err error
-	for _, c := range r.idle {
+	for _, c := range idle {
 		err = errors.Join(err, c.Close())
 	}
-	r.idle = nil
 	return err
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/live"
 	"github.com/0xauditx/trailglass/internal/remediate"
+	"github.com/0xauditx/trailglass/internal/store"
 )
 
 type operations struct{ canceled enforce.Target }
@@ -109,6 +110,56 @@ func TestMetricsServer(t *testing.T) {
 		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.want) {
 			t.Errorf("%s %s: status %d, expected %d and %q", tc.method, tc.path, w.Code, tc.status, tc.want)
 		}
+	}
+}
+
+type measuredStore struct {
+	store.BudgetStore
+	stats store.RedisStats
+}
+
+func (s measuredStore) Stats() store.RedisStats { return s.stats }
+
+func TestStoreMetrics(t *testing.T) {
+	for _, state := range []string{"absent", "0", "1"} {
+		t.Run(state, func(t *testing.T) {
+			var db store.BudgetStore = store.NewMemory(8)
+			if state != "absent" {
+				db = measuredStore{db, store.RedisStats{Commands: 12, Errors: 4, CircuitTrips: 2, CircuitOpen: state == "1", TotalLatencyNS: 125000000}}
+			}
+			c, err := live.New(live.Options{Budgets: db})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			s, err := MetricsServer("127.0.0.1:0", c, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			s.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+			body := w.Body.String()
+			if w.Code != http.StatusOK {
+				t.Fatal(w.Code)
+			}
+			if state == "absent" {
+				if strings.Contains(body, "trailglass_live_store_") {
+					t.Fatal("metrics reported for uninstrumented store")
+				}
+				return
+			}
+			for _, metric := range []string{
+				"commands_total 12", "errors_total 4", "circuit_trips_total 2",
+				"circuit_open " + state, "duration_seconds_sum 0.125",
+			} {
+				if strings.Count(body, "\ntrailglass_live_store_"+metric+"\n") != 1 {
+					t.Errorf("expected exactly one store sample for %q", metric)
+				}
+			}
+			if !strings.Contains(body, "# TYPE trailglass_live_store_circuit_open gauge\n") {
+				t.Fatal("expected a circuit state gauge")
+			}
+		})
 	}
 }
 

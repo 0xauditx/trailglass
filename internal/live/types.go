@@ -114,6 +114,7 @@ type LiveSnapshot struct {
 	RulesVersion       string                  `json:"rules_version"`
 	RulesHash          string                  `json:"rules_hash"`
 	StoreBackend       string                  `json:"store_backend"`
+	StoreStats         *store.RedisStats       `json:"-"`
 	Mode               enforce.Mode            `json:"mode"`
 	RPS                float64                 `json:"rps"`
 	TotalRequests      uint64                  `json:"total_requests"`

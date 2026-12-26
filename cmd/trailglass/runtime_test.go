@@ -54,6 +54,30 @@ func TestRuntimeStoreAndMetricsFlags(t *testing.T) {
 	}
 }
 
+func TestRuntimeRedisFlags(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.json")
+	if err := os.WriteFile(path, []byte(`{"store_url_file":"url","store_pool_size":8,"store_ca_file":"old"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"shield", "authorize"} {
+		r, _, err := runtimeFlags(cmd, []string{"--runtime-config", path, "--store-pool-size=16", "--store-ca-file=ca", "--store-tls-cert=cert", "--store-tls-key=key"})
+		opts := redisOptions(r, time.Second)
+		if err != nil || opts.PoolSize != 16 || opts.CAFile != "ca" || opts.TLSCertFile != "cert" || opts.TLSKeyFile != "key" || opts.Timeout != time.Second {
+			t.Fatal(cmd, "Redis overrides failed", err)
+		}
+		for _, args := range [][]string{
+			{"--store-pool-size=-1"}, {"--store-pool-size=129"}, {"--store-ca-file=-"},
+			{"--store-tls-cert=cert"}, {"--store-tls-key=key"},
+			{"--store-tls-cert=-", "--store-tls-key=key"}, {"--store-tls-cert=cert", "--store-tls-key=-"},
+			{"--store-url=redis://localhost:6379", "--store-ca-file=ca"},
+		} {
+			if _, _, err := runtimeFlags(cmd, args); !errors.Is(err, invalid) {
+				t.Fatal(cmd, "invalid Redis flags accepted", args)
+			}
+		}
+	}
+}
+
 func TestRuntimeStoreFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store_url")
 	r := config.RuntimeConfig{StoreURLFile: path}
