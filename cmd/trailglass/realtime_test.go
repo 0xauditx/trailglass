@@ -29,7 +29,7 @@ func TestRealtimeCommands(t *testing.T) {
 func TestRealtimeShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := serveRealtime(ctx, &http.Server{Addr: "127.0.0.1:0"}, &http.Server{Addr: "127.0.0.1:0"}, "", ""); err != nil {
+	if err := serveRealtime(ctx, &http.Server{Addr: "127.0.0.1:0"}, &http.Server{Addr: "127.0.0.1:0"}, &http.Server{Addr: ":0"}, "", ""); err != nil {
 		t.Fatal(err)
 	}
 }

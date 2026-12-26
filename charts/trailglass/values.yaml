@@ -1,8 +1,7 @@
 replicaCount: 2
 image:
-  # Override with the published v2 Shield image in your registry.
-  repository: trailglass
-  tag: "2.0.0"
+  repository: ghcr.io/0xauditx/trailglass
+  tag: "4.1.0"
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 mode: shadow
@@ -21,10 +20,25 @@ decoyPaths:
   - /swagger-internal.json
 powDifficulty: 16
 
+store:
+  # Mount only this key from an existing Secret containing the Redis URL.
+  existingSecret: ""
+  secretKey: store_url
 redis:
-  # Credential-free URLs only. For authenticated Redis use a Secret with key store_url.
+  # Legacy settings. Use only one of redis.url (credential-free),
+  # redis.existingSecret or store.existingSecret.
   url: ""
   existingSecret: ""
+  secretKey: store_url
+metrics:
+  # Exposes unauthenticated /metrics and /healthz on the Service.
+  enabled: true
+  port: 9090
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    labels: {}
 keys:
   # Secret containing a Trailglass-generated keys.json. Roll pods after rotation.
   existingSecret: ""

@@ -1,3 +1,7 @@
+{{- $store := ternary .Values.store .Values.redis (not (empty .Values.store.existingSecret)) }}
+{{- if and $store.existingSecret (or (not (regexMatch "^[a-zA-Z0-9_.-]+$" $store.secretKey)) (eq $store.secretKey ".") (hasPrefix ".." $store.secretKey)) }}
+{{- fail "secretKey must be a valid Secret key and filename" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -80,39 +84,64 @@ spec:
             - shield
             - --runtime-config
             - /etc/trailglass/runtime.json
-            {{- if .Values.redis.existingSecret }}
-            - --store-url
-            - $(STORE_URL)
-          env:
-            - name: STORE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.redis.existingSecret | quote }}
-                  key: store_url
+            {{- if $store.existingSecret }}
+            - --store-url-file=/var/run/trailglass/store/{{ $store.secretKey }}
+            {{- end }}
+            {{- if .Values.metrics.enabled }}
+            - --metrics-listen=:{{ .Values.metrics.port }}
             {{- end }}
           ports:
             - name: http
               containerPort: 8080
-          # Kubelet cannot reach loopback /healthz. Keep the console private.
+            {{- if .Values.metrics.enabled }}
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+            {{- end }}
           readinessProbe:
+            {{- if .Values.metrics.enabled }}
+            httpGet:
+              path: /healthz
+              port: metrics
+            {{- else }}
             tcpSocket:
               port: http
+            {{- end }}
             periodSeconds: 5
           livenessProbe:
+            {{- if .Values.metrics.enabled }}
+            httpGet:
+              path: /healthz
+              port: metrics
+            {{- else }}
             tcpSocket:
               port: http
+            {{- end }}
             periodSeconds: 15
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            {{- if $store.existingSecret }}
+            - name: store
+              mountPath: /var/run/trailglass/store
+              readOnly: true
+            {{- end }}
             - name: config
               mountPath: /etc/trailglass
               readOnly: true
             - name: state
               mountPath: /var/lib/trailglass
       volumes:
+        {{- if $store.existingSecret }}
+        - name: store
+          secret:
+            secretName: {{ $store.existingSecret | quote }}
+            defaultMode: 0400
+            items:
+              - key: {{ $store.secretKey | quote }}
+                path: {{ $store.secretKey | quote }}
+        {{- end }}
         - name: config
           configMap:
             name: {{ include "trailglass.fullname" . }}

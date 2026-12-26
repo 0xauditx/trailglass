@@ -15,12 +15,14 @@ type RuntimeConfig struct {
 	Listen                  string   `json:"listen"`
 	Upstream                string   `json:"upstream"`
 	ConsoleListen           string   `json:"console_listen"`
+	MetricsListen           string   `json:"metrics_listen,omitempty"`
 	OperatorTokenFile       string   `json:"operator_token_file"`
 	TLSCert                 string   `json:"tls_cert"`
 	TLSKey                  string   `json:"tls_key"`
 	StateDir                string   `json:"state_dir"`
 	AuditLog                string   `json:"audit_log,omitempty"`
 	StoreURL                string   `json:"store_url"`
+	StoreURLFile            string   `json:"store_url_file,omitempty"`
 	RulesDir                string   `json:"rules_dir"`
 	EngineConfig            string   `json:"engine_config"`
 	RemediateConfig         string   `json:"remediate_config"`
@@ -45,6 +47,10 @@ func DefaultRuntime() RuntimeConfig {
 	return RuntimeConfig{Tenant: "local", Mode: "shadow", NormalizeAcceptEncoding: true, FailOpen: true, PoWDifficulty: 16, Adapter: "envoy"}
 }
 
+func (r RuntimeConfig) ValidStoreSource() bool {
+	return r.StoreURLFile == "" || (r.StoreURLFile != "-" && r.StoreURL == "")
+}
+
 func LoadRuntime(r io.Reader) (RuntimeConfig, error) {
 	const limit = 1 << 20
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
@@ -57,7 +63,7 @@ func LoadRuntime(r io.Reader) (RuntimeConfig, error) {
 	cfg := DefaultRuntime()
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if d.Decode(&cfg) != nil || len(bytes.Trim(data[d.InputOffset():], " \n\r\t")) > 0 {
+	if d.Decode(&cfg) != nil || len(bytes.Trim(data[d.InputOffset():], " \n\r\t")) > 0 || !cfg.ValidStoreSource() {
 		return RuntimeConfig{}, ErrInvalid
 	}
 	return cfg, nil
