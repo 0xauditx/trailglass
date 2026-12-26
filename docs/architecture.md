@@ -1,8 +1,8 @@
-# Trailglass v6.1 architecture
+# Trailglass architecture
 
 The [CLI](../cmd/trailglass/realtime.go) runs either an inline reverse proxy (`shield`) or a private gateway decision service (`authorize`). Both use the same policy engine. Only the proxy sees the origin response stream directly.
 
-![Trailglass v4.0 inline data plane architecture](assets/architecture.svg)
+![Trailglass inline data plane architecture](assets/architecture.svg)
 
 ```text
  embedded rules/ + --rules-dir ── startup / SIGHUP ──► validated snapshot
@@ -32,7 +32,7 @@ The [CLI](../cmd/trailglass/realtime.go) runs either an inline reverse proxy (`s
 
 ## Request admission
 
-1. [Rules](../internal/rules/rules.go) compile embedded JSON plus whole-file overrides. Each request pins the active snapshot at admission and carries it through response settlement so `SIGHUP` rule reloads never cause split-brain budgets. Failed reloads retain the previous rules.
+1. [Rules](../internal/rules/rules.go) compile embedded JSON plus whole-file overrides. Each request uses the same snapshot from admission through response settlement, even during a `SIGHUP` reload. Failed reloads retain the previous rules.
 2. [The edge](../internal/shield/identity.go) scopes references by tenant, extracts trusted identity, hashes cleaned paths and normalizes route templates. It records the observed client address in a bounded, process-local `IPResolver`. Native TLS supplies JA4. D07 correlates its `JA4_c` component with HTTP claims.
 3. The [coordinator](../internal/live/coordinator.go) routes requests and observations through a tenant worker. Sessions and anonymous network-plus-fingerprint targets occupy separate namespaces. D05 tracks objects and denials, D06 verifies synthetic credentials, D08 counts distinct paths and errors, and D09 counts tool families by network. [Policy](../internal/enforce/policy.go) resolves the proposed and actual actions for the current mode.
 4. Only allowed requests proceed. A gateway receives a decision and correlation headers. Shield forwards the request itself. The operator console reads bounded snapshots and uses revision checks to serialize changes.
@@ -43,7 +43,7 @@ The [CLI](../cmd/trailglass/realtime.go) runs either an inline reverse proxy (`s
 
 For eligible GET and POST requests, the coordinator reserves the requested page size (at least one) and an in-flight slot by tenant, scope and route before forwarding. This store call runs outside the worker. A solved proof cannot turn a refused reservation into an unbudgeted admission in enforce mode. Degraded operation and trusted exemptions have [separate limits](limitations.md).
 
-[Response inspection](../internal/inspect/body.go) copies a bounded prefix as the proxy reads. The original stream continues to the client. EOF or close finalizes the summary once and releases the buffer charge. The worker settles the estimate against observed records and updates the local window. A new enforce-mode block can enqueue an asynchronous action on the threshold response, even if no further request arrives. Queue pressure can drop observations or actions.
+[Response inspection](../internal/inspect/body.go) copies a bounded prefix as the proxy reads. The original stream continues to the client. Inspection releases the prefix buffer as soon as it fills. Byte metering continues until EOF or close. The coordinator settles the record reservation before queuing the observation for local window updates. A new enforce-mode block can enqueue an asynchronous action on the threshold response, even if no further request arrives. Queue pressure can drop observations or actions.
 
 For gateways, [the observer](../internal/gateway/observe.go) consumes a matching local pending reservation once. Route the observation back to the authorizing process. Shared storage alone cannot reconstruct missing response facts.
 

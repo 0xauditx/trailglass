@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" width="1200" height="430" role="img" aria-label="Trailglass v4.0 Real-Time Defense Architecture">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" width="1200" height="430" role="img" aria-label="Trailglass · Inline Data Plane &amp; Response-Aware Circuit Breaker">
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 0 1 L 10 5 L 0 9 z" fill="#58e4bf"/>
@@ -14,8 +14,8 @@
   <rect width="1200" height="430" rx="16" fill="#080e15"/>
   <rect x="1" y="1" width="1198" height="428" rx="15" fill="none" stroke="#203142" stroke-width="1.5"/>
 
-  <text x="34" y="38" fill="#eef5fc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="19" font-weight="700">Trailglass v4.0 · Inline Data Plane &amp; Response-Aware Circuit Breaker</text>
-  <text x="34" y="59" fill="#8ea4bb" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">Zero external Go dependencies · Lock-free hot path · SIGHUP hot-reload for rules, TLS certificates and SIEM audit logs</text>
+  <text x="34" y="38" fill="#eef5fc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="19" font-weight="700">Trailglass · Inline Data Plane &amp; Response-Aware Circuit Breaker</text>
+  <text x="34" y="59" fill="#8ea4bb" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">Zero external Go dependencies · Bounded inspection · SIGHUP hot-reload for rules, TLS certificates and SIEM audit logs</text>
 
   <!-- Column 1: Clients -->
   <g transform="translate(34, 88)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
@@ -76,8 +76,8 @@
 
       <rect y="82" width="348" height="58" rx="8" fill="#102b2c" stroke="#58e4bf"/>
       <text x="12" y="103" fill="#58e4bf" font-weight="700" font-size="12">D10 · Response-Aware Exfil &amp; GraphQL Breaker</text>
-      <text x="12" y="121" fill="#bfe7dc" font-size="10.5">Reserve before proxy → stream-count gzip/JSON records</text>
-      <text x="12" y="135" fill="#bfe7dc" font-size="10.5">→ settle budget → block page N+1 + fire async webhook</text>
+      <text x="12" y="121" fill="#bfe7dc" font-size="10.5">Reserve at admission → count records and bytes</text>
+      <text x="12" y="135" fill="#bfe7dc" font-size="10.5">→ settle usage → limit subsequent requests</text>
     </g>
   </g>
 
@@ -97,8 +97,8 @@
     <text x="26" y="70" fill="#e0eeff" font-size="12">REST / GraphQL APIs</text>
     <rect x="14" y="96" width="190" height="40" rx="7" fill="#161b2f" stroke="#3c4c7d"/>
     <text x="26" y="120" fill="#d3dfff" font-size="12">MCP Tool Servers</text>
-    <text x="16" y="160" fill="#8ea4bb" font-size="10.5">• Zero decoy/write hits</text>
-    <text x="16" y="177" fill="#8ea4bb" font-size="10.5">• Zero post-budget pages</text>
+    <text x="16" y="160" fill="#8ea4bb" font-size="10.5">• Authorize each object</text>
+    <text x="16" y="177" fill="#8ea4bb" font-size="10.5">• Cap export size</text>
   </g>
 
   <!-- Bottom Row: 3 Production Backplanes -->
@@ -117,7 +117,7 @@
     <rect width="360" height="82" rx="11" fill="#0e1824" stroke="#274059"/>
     <text x="16" y="26" fill="#ff888a" font-size="11.5" font-weight="700">ASYNC ACTIVE REMEDIATION</text>
     <text x="16" y="48" fill="#cfe0f0" font-size="11.5">Cloudflare Rules Lists · Nginx geo · CAEP Revoke</text>
-    <text x="16" y="67" fill="#8ea4bb" font-size="11">Slack · Feishu/Lark · Crash-safe 0600 journal</text>
+    <text x="16" y="67" fill="#8ea4bb" font-size="11">Slack · Feishu/Lark · 0600 action journal</text>
   </g>
 
   <g transform="translate(806, 322)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">

@@ -1,10 +1,10 @@
-# Evaluating Trailglass v6.0
+# Evaluating Trailglass
 
-Use `eval` (and `eval --compare`) for live 7-scenario TLS enforcement across modes (including `S7 D11 MCP Guard`), `benchmarks/real-world-lab/` for separate OS-process HTTP clients (`curl`, `python3`, `node`) covering both the W6 benign baseline and `--enterprise` verification, `demo --live` for the interactive HTTP operator workflow and `bench` for offline event processing. All use synthetic traffic. Production false-positive rates, sustained proxy throughput and vendor delivery guarantees remain unmeasured.
+Use `eval` (and `eval --compare`) for live 7-scenario TLS enforcement across modes (including `S7 D11 MCP Guard`), `benchmarks/real-world-lab/` for separate OS-process HTTP clients (`curl`, `python3`, `node`) covering both the benign baseline and `--enterprise` verification, `demo --live` for the interactive HTTP operator workflow and `bench` for offline event processing. All use synthetic traffic. Production false-positive rates, sustained proxy throughput and vendor delivery guarantees remain unmeasured.
 
 ## TLS loopback evaluation
 
-After the [build](../README.md#quickstart), run either the enforce suite or the 3-mode comparison from the repository root:
+After the [source build](../README.md#local-demo), run either the enforce suite or the 3-mode comparison from the repository root:
 
 ```sh
 ./build/trailglass eval
@@ -36,17 +36,6 @@ S7  D11 MCP Guard               3    3    0    0     3    3    0    0     3    2
 Measured on local loopback evaluation harness only; validate in shadow mode on production traffic before enforcing.
 ```
 
-## External-process client lab (`curl`, `python3`, `node`)
-
-To verify zero false positives and live enterprise enforcement outside Go's in-process HTTP client, run [benchmarks/real-world-lab/run_lab.py](../benchmarks/real-world-lab/run_lab.py). The default W6 run executes 42 real external-process requests per mode sharing `127.0.0.1` across 18 browser-header SPA requests, 6 trusted CI requests and 18 native developer CLI requests (`curl`, `python3` urllib and `node` http with default User-Agents). Pass `--enterprise` to run 10 live enforcement checks (shared-NAT `X-API-Key` isolation, gzip POST GraphQL/MCP, Streamable HTTP MCP SSE, GraphQL GET, CSV/NDJSON streaming D10 cutoff, and declarative exemptions):
-
-```sh
-python3 benchmarks/real-world-lab/run_lab.py --binary build/trailglass
-python3 benchmarks/real-world-lab/run_lab.py --binary build/trailglass --enterprise
-```
-
-See [benchmarks/real-world-lab/report.example.md](../benchmarks/real-world-lab/report.example.md) for the recorded table (**42/42 valid, 100.0% success, 0 HTTP 429, 0 HTTP 403** across Unprotected, Challenge-Only and Trailglass Enforce).
-
 The [harness](../internal/eval/eval.go) creates a fresh TLS Shield listener, counted HTTP origin, temporary file store, journal, local Cloudflare stand-in and webhook receiver per scenario. It loads embedded packs, enables enforcement, simulated writes and network escalation, and sets a one-second coordinator timeout. It checks actual status codes, origin counters and [scenario-specific assertions](../internal/eval/scenarios.go). No external provider, Nginx process, Redis cluster or browser installation participates.
 
 | Scenario | How to interpret the result |
@@ -57,12 +46,24 @@ The [harness](../internal/eval/eval.go) creates a fresh TLS Shield listener, cou
 | S4 · GraphQL | The origin receives the normal query unchanged. Relay edges and nodes count once. Introspection gets a challenge and the 31-alias query gets a block before origin access. |
 | S5 · Decoy | One simulated token write returns 201. A second session on another exit presents the Honey-Key. The harness checks both the block and cross-session evidence. |
 | S6 · Shared exit | Three browser identities make five requests each. A trusted `authorized_batch` CI client adds twelve export requests. All 27 are compared with direct TLS controls. The exemption is part of the experiment. |
+| S7 · MCP | A catalog lookup and a same-session profile request pass. In enforce mode, a batch of five sensitive tool calls receives 403 and triggers one webhook without a persistent session block. |
 
 S6 sorts Shield durations and paired differences (Shield time minus direct TLS time) independently. Each control runs before its paired request. With 27 observations the nearest-rank p99 is the maximum. The reported disruption fraction counts challenges and blocks per fixture request. These requests share sessions and a network. They cannot establish a population rate or a latency service objective.
 
+## External-process client lab (`curl`, `python3`, `node`)
+
+To measure disruption to a fixed set of benign clients and check enforcement outside the Go test harness, run [benchmarks/real-world-lab/run_lab.py](../benchmarks/real-world-lab/run_lab.py). The default run executes 42 real external-process requests per mode sharing `127.0.0.1` across 18 browser-header SPA requests, 6 trusted CI requests and 18 native developer CLI requests (`curl`, `python3` urllib and `node` http with default User-Agents). Pass `--enterprise` to run 10 live enforcement checks (shared-NAT `X-API-Key` isolation, gzip POST GraphQL/MCP, Streamable HTTP MCP SSE, GraphQL GET, CSV/NDJSON streaming D10 cutoff, and declarative exemptions):
+
+```sh
+python3 benchmarks/real-world-lab/run_lab.py --binary build/trailglass
+python3 benchmarks/real-world-lab/run_lab.py --binary build/trailglass --enterprise
+```
+
+See [benchmarks/real-world-lab/report.example.md](../benchmarks/real-world-lab/report.example.md) for the recorded table (**42/42 valid, 100.0% success, 0 HTTP 429, 0 HTTP 403** across Unprotected, Challenge-Only and Trailglass Enforce).
+
 ## HTTP demo and historical microbenchmarks
 
-Run `./build/trailglass demo --live --no-serve` for the [verbatim HTTP results](../README.md#quickstart). The [seeded demo](../README.md#pre-deployment-shadow-validation--blast-radius-replay) instead exercises passive plan selection. The microbenchmark and offline tables below retain earlier measurements for comparison. They were collected separately from this v2.0 loopback run.
+Run `./build/trailglass demo --live --no-serve` for a one-shot HTTP check or open the [interactive demo](../README.md#local-demo). The [seeded replay](../README.md#passive-blast-radius-replay) exercises passive plan selection. The microbenchmark and offline tables below come from separate runs.
 
 The loopback demo drives a real shield, a counted HTTP origin, a temporary Nginx map and a local webhook receiver. It checks each response for the origin header and compares the final origin counter with expected admissions. The D05 scenario uses a threshold of 12 distinct objects and 12 denials. It holds the twelfth response in flight until the next object triggers a challenge. Once that denial arrives the following requests are blocked. The demo client independently solves a 14-bit proof and repeats the challenged request with a signed cookie. The cache fixture carries a one-way tag on two HTTP responses and reports the corresponding marker through a trusted observer. Only the labeled office fixtures feed the benign disruption counter.
 

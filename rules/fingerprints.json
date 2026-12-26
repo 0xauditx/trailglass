@@ -4,7 +4,7 @@
   "profiles": [
     {
       "id": "proxy_mitm_go", "severity": "corroborating", "stack": "proxy", "ja4_c": "ab7e3b40a677",
-      "source": "Trailglass Wave 1A supplied go-mitmproxy Go TLS stack observation. Not independently verified or unique to that proxy."
+      "source": "Community-supplied go-mitmproxy Go TLS stack observation. Not independently verified or unique to that proxy."
     },
     {
       "id": "go_net_http_tls", "severity": "corroborating", "stack": "non_browser", "ja4_c": "e5728521abd4",
