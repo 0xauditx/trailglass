@@ -94,6 +94,23 @@ func TestRotationAndRestart(t *testing.T) {
 	}
 }
 
+func TestExemptionID(t *testing.T) {
+	for _, id := range []string{"ci-export", "", "192.0.2.1", "Bearer_private"} {
+		raw, err := json.Marshal(project(enforce.DecisionRecord{ExemptionID: id}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var row map[string]any
+		if err := json.Unmarshal(raw, &row); err != nil {
+			t.Fatal(err)
+		}
+		got, present := row["exemption_id"]
+		if present != (id == "ci-export") || present && got != id {
+			t.Errorf("exemption_id for %q: got %v, present %t", id, got, present)
+		}
+	}
+}
+
 func TestBoundedQueue(t *testing.T) {
 	l := &Logger{queue: make(chan entry, capacity)}
 	for range 4097 {
