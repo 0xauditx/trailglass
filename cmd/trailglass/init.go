@@ -27,6 +27,11 @@ func validPort(raw string) bool {
 	return err == nil && port > 0
 }
 
+func validListener(addr string) bool {
+	host, port, err := net.SplitHostPort(addr)
+	return err == nil && validPort(port) && !strings.ContainsAny(host, " /\t\r\n")
+}
+
 func validStoreURL(u *url.URL) bool {
 	return store.ValidRedisURL(u)
 }
@@ -45,11 +50,8 @@ func validRuntime(r config.RuntimeConfig) bool {
 	if r.SessionCookie != "" && (&http.Cookie{Name: r.SessionCookie}).Valid() != nil {
 		return false
 	}
-	if r.Listen != "" {
-		host, port, err := net.SplitHostPort(r.Listen)
-		if err != nil || !validPort(port) || strings.ContainsAny(host, " /\t\r\n") {
-			return false
-		}
+	if r.Listen != "" && !validListener(r.Listen) {
+		return false
 	}
 	if r.ConsoleListen != "" {
 		addr, err := netip.ParseAddrPort(r.ConsoleListen)
@@ -79,18 +81,47 @@ func initCommand(args []string) error {
 	f.StringVar(&r.Upstream, "upstream", "", "HTTP(S) origin")
 	f.StringVar(&r.Listen, "listen", "127.0.0.1:8080", "shield listener")
 	f.StringVar(&r.ConsoleListen, "console-listen", "127.0.0.1:8787", "loopback console listener")
+	f.StringVar(&r.MetricsListen, "metrics-listen", "", "optional HTTP listener for /metrics and /healthz")
 	f.StringVar(&r.Tenant, "tenant", "production", "tenant reference")
 	f.StringVar(&r.Mode, "mode", r.Mode, "shadow | challenge | enforce")
 	f.StringVar(&r.AuditLog, "audit-log", "", "decision JSONL file or - for stdout")
 	f.StringVar(&r.StoreURL, "store-url", "", "redis:// or rediss:// endpoint")
+	f.StringVar(&r.StoreURLFile, "store-url-file", "", "file containing the Redis state URL")
+	f.IntVar(&r.StorePoolSize, "store-pool-size", 0, "Redis connection limit (1..128, 0 selects 8)")
+	f.StringVar(&r.StoreCAFile, "store-ca-file", "", "PEM root CA file for rediss")
+	f.StringVar(&r.StoreTLSCert, "store-tls-cert", "", "client certificate file for rediss")
+	f.StringVar(&r.StoreTLSKey, "store-tls-key", "", "client private key file for rediss")
 	f.StringVar(&r.SessionCookie, "session-cookie", "sid", "session cookie name")
+	split := func(value string) []string {
+		items := strings.Split(value, ",")
+		for i := range items {
+			items[i] = strings.Trim(items[i], " \t")
+		}
+		return items
+	}
+	f.Func("credential-headers", "ordered credential headers or default (Authorization,X-API-Key)", func(value string) error {
+		var err error
+		r.CredentialHeaders, err = config.NormalizeCredentialHeaders(split(value))
+		return err
+	})
+	graphql := f.String("graphql-paths", "", "comma-separated exact GraphQL paths")
+	mcp := f.String("mcp-paths", "", "comma-separated exact MCP paths")
 	trusted := f.String("trusted-proxies", "", "comma-separated trusted gateway CIDRs")
 	f.BoolVar(&r.EnableSimulatedWrites, "enable-simulated-writes", false, "isolate simulated writes")
 	if err := parse(f, args); err != nil {
 		return err
 	}
-	if *out == "" || r.Upstream == "" || r.Listen == "" || !validRuntime(r) {
+	if *out == "" || r.Upstream == "" || r.Listen == "" || !validRuntime(r) || !r.ValidStoreSource() {
 		return invalid
+	}
+	if addr := r.MetricsListen; addr != "" && (!validListener(addr) || addr == r.Listen || addr == r.ConsoleListen) {
+		return invalid
+	}
+	if *graphql != "" {
+		r.GraphQLPaths = split(*graphql)
+	}
+	if *mcp != "" {
+		r.MCPPaths = split(*mcp)
 	}
 	if *trusted != "" {
 		for cidr := range strings.SplitSeq(*trusted, ",") {

@@ -2,6 +2,15 @@
 {{- if and $store.existingSecret (or (not (regexMatch "^[a-zA-Z0-9_.-]+$" $store.secretKey)) (eq $store.secretKey ".") (hasPrefix ".." $store.secretKey)) }}
 {{- fail "secretKey must be a valid Secret key and filename" }}
 {{- end }}
+{{- /* An upgrade with --reuse-values may omit the new filename defaults. */}}
+{{- $caKey := dig "caSecretKey" "ca.crt" .Values.store }}
+{{- $certKey := dig "tlsCertKey" "tls.crt" .Values.store }}
+{{- $privateKey := dig "tlsKeyKey" "tls.key" .Values.store }}
+{{- range $name, $key := dict "caSecretKey" $caKey "tlsCertKey" $certKey "tlsKeyKey" $privateKey }}
+{{- if or (not (regexMatch "^[a-zA-Z0-9_.-]+$" $key)) (hasPrefix "." $key) }}
+{{- fail (printf "store.%s must be a valid Secret key and filename" $name) }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -87,6 +96,13 @@ spec:
             {{- if $store.existingSecret }}
             - --store-url-file=/var/run/trailglass/store/{{ $store.secretKey }}
             {{- end }}
+            {{- if .Values.store.caExistingSecret }}
+            - --store-ca-file=/var/run/trailglass/store-ca/{{ $caKey }}
+            {{- end }}
+            {{- if .Values.store.tlsExistingSecret }}
+            - --store-tls-cert=/var/run/trailglass/store-tls/{{ $certKey }}
+            - --store-tls-key=/var/run/trailglass/store-tls/{{ $privateKey }}
+            {{- end }}
             {{- if .Values.metrics.enabled }}
             - --metrics-listen=:{{ .Values.metrics.port }}
             {{- end }}
@@ -127,6 +143,16 @@ spec:
               mountPath: /var/run/trailglass/store
               readOnly: true
             {{- end }}
+            {{- if .Values.store.caExistingSecret }}
+            - name: store-ca
+              mountPath: /var/run/trailglass/store-ca
+              readOnly: true
+            {{- end }}
+            {{- if .Values.store.tlsExistingSecret }}
+            - name: store-tls
+              mountPath: /var/run/trailglass/store-tls
+              readOnly: true
+            {{- end }}
             - name: config
               mountPath: /etc/trailglass
               readOnly: true
@@ -141,6 +167,26 @@ spec:
             items:
               - key: {{ $store.secretKey | quote }}
                 path: {{ $store.secretKey | quote }}
+        {{- end }}
+        {{- if .Values.store.caExistingSecret }}
+        - name: store-ca
+          secret:
+            secretName: {{ .Values.store.caExistingSecret | quote }}
+            defaultMode: 0400
+            items:
+              - key: {{ $caKey | quote }}
+                path: {{ $caKey | quote }}
+        {{- end }}
+        {{- if .Values.store.tlsExistingSecret }}
+        - name: store-tls
+          secret:
+            secretName: {{ .Values.store.tlsExistingSecret | quote }}
+            defaultMode: 0400
+            items:
+              - key: {{ $certKey | quote }}
+                path: {{ $certKey | quote }}
+              - key: {{ $privateKey | quote }}
+                path: {{ $privateKey | quote }}
         {{- end }}
         - name: config
           configMap:
