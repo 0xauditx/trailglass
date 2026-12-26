@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/0xauditx/trailglass/internal/enforce"
+	"github.com/0xauditx/trailglass/internal/inspect"
 )
 
 func TestProxyStreamableMCPExfiltration(t *testing.T) {
@@ -102,4 +103,62 @@ func TestProxyStreamableMCPExfiltration(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProxyOpenSSEReturnsInspectionBudget(t *testing.T) {
+	const limit = 64 << 10
+	const frame = "data: [{\"email\":1}]\r\n\r\n"
+	prefix := frame + ":" + strings.Repeat("x", limit) + "\n\n"
+	const tail = "data: [{\"phone\":2}]\n\n"
+	const follow = "[{\"token\":1}]"
+	release := make(chan struct{})
+	c, p, server := fixture(t, enforce.ModeShadow, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/follow" {
+			w.Header().Set("Content-Type", "application/json")
+			if _, err := io.WriteString(w, follow); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if _, err := io.WriteString(w, prefix); err != nil {
+			t.Error(err)
+			return
+		}
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+			if _, err := io.WriteString(w, tail); err != nil {
+				t.Error(err)
+			}
+		case <-r.Context().Done():
+		}
+	})
+	p.edge.cfg.InspectLimiter = inspect.NewLimiter(limit)
+	resp, err := server.Client().Get(server.URL + "/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	buf := make([]byte, len(prefix))
+	if _, err := io.ReadFull(resp.Body, buf); err != nil || string(buf) != prefix {
+		t.Fatal("stream prefix changed", err)
+	}
+	if status, _, body := get(t, server, "/follow", "reader", ""); status != http.StatusOK || body != follow {
+		t.Fatal(status, body)
+	}
+	check := func(want uint64) {
+		t.Helper()
+		s := c.Snapshot()
+		if s.Counters["d10_responses"] != want || s.Counters["d10_records_inspected"] != want ||
+			s.Counters["d10_sensitive_key_hits"] != want || s.D10ResponsesSkipped["global_budget_exceeded"] != 0 {
+			t.Fatal(s.Counters, s.D10ResponsesSkipped)
+		}
+	}
+	check(1)
+	close(release)
+	if rest, err := io.ReadAll(resp.Body); err != nil || string(rest) != tail {
+		t.Fatal("stream tail changed", err)
+	}
+	check(2)
 }
