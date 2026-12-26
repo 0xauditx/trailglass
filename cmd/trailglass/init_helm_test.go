@@ -198,10 +198,23 @@ func TestHelmEnterpriseRuntime(t *testing.T) {
 		}
 		return manifest, r
 	}
+	chartYAML, err := os.ReadFile(filepath.Join(chart, "Chart.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var appVersion string
+	for _, line := range strings.Split(string(chartYAML), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "appVersion:"); ok {
+			appVersion = strings.Trim(strings.TrimSpace(v), `"`)
+		}
+	}
+	if appVersion == "" {
+		t.Fatal("missing appVersion in Chart.yaml")
+	}
 	invoke("", "lint", chart)
 	defaults, r := render()
 	if r.StorePoolSize != 0 || r.AuditLog != "" || len(r.CredentialHeaders)+len(r.GraphQLPaths)+len(r.MCPPaths) != 0 ||
-		strings.Contains(defaults, "/var/run/trailglass/store") || !strings.Contains(defaults, "ghcr.io/0xauditx/trailglass:5.1.0") {
+		strings.Contains(defaults, "/var/run/trailglass/store") || !strings.Contains(defaults, "ghcr.io/0xauditx/trailglass:"+appVersion) {
 		t.Fatal("unsafe chart defaults or unexpected image version")
 	}
 	// Remove new defaults to simulate upgrading a v5.0 release with --reuse-values.
