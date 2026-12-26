@@ -25,6 +25,10 @@ type RuntimeConfig struct {
 	AuditLog                string   `json:"audit_log,omitempty"`
 	StoreURL                string   `json:"store_url"`
 	StoreURLFile            string   `json:"store_url_file,omitempty"`
+	StorePoolSize           int      `json:"store_pool_size,omitempty"`
+	StoreCAFile             string   `json:"store_ca_file,omitempty"`
+	StoreTLSCert            string   `json:"store_tls_cert,omitempty"`
+	StoreTLSKey             string   `json:"store_tls_key,omitempty"`
 	RulesDir                string   `json:"rules_dir"`
 	EngineConfig            string   `json:"engine_config"`
 	RemediateConfig         string   `json:"remediate_config"`
@@ -51,7 +55,15 @@ func DefaultRuntime() RuntimeConfig {
 }
 
 func (r RuntimeConfig) ValidStoreSource() bool {
-	return r.StoreURLFile == "" || (r.StoreURLFile != "-" && r.StoreURL == "")
+	if r.StoreURLFile == "-" || r.StoreURLFile != "" && r.StoreURL != "" ||
+		r.StorePoolSize < 0 || r.StorePoolSize > 128 ||
+		r.StoreCAFile == "-" || r.StoreTLSCert == "-" || r.StoreTLSKey == "-" ||
+		(r.StoreTLSCert == "") != (r.StoreTLSKey == "") {
+		return false
+	}
+	// File-backed URLs are checked when the store is opened.
+	return r.StoreURL == "" || r.StoreCAFile == "" && r.StoreTLSCert == "" ||
+		strings.HasPrefix(strings.ToLower(r.StoreURL), "rediss://")
 }
 
 func LoadRuntime(r io.Reader) (RuntimeConfig, error) {

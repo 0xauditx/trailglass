@@ -330,6 +330,9 @@ func (s *LiveServer) snapshot(w http.ResponseWriter, r *http.Request) {
 
 func writeMetrics(w http.ResponseWriter, v live.LiveSnapshot, remediationDrops uint64) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	counter := func(name string, n uint64) {
+		fmt.Fprintf(w, "# TYPE trailglass_live_%s_total counter\ntrailglass_live_%s_total %d\n", name, name, n)
+	}
 	for _, m := range []struct {
 		name string
 		n    uint64
@@ -346,7 +349,18 @@ func writeMetrics(w http.ResponseWriter, v live.LiveSnapshot, remediationDrops u
 		{"d10_settlement_errors", v.Counters["d10_settlement_errors"]},
 		{"marker_correlation_revocations", v.Counters["marker_correlation_revocations"]},
 	} {
-		fmt.Fprintf(w, "# TYPE trailglass_live_%s_total counter\ntrailglass_live_%s_total %d\n", m.name, m.name, m.n)
+		counter(m.name, m.n)
+	}
+	if stats := v.StoreStats; stats != nil {
+		counter("store_commands", stats.Commands)
+		counter("store_errors", stats.Errors)
+		counter("store_circuit_trips", stats.CircuitTrips)
+		open := 0
+		if stats.CircuitOpen {
+			open = 1
+		}
+		fmt.Fprintf(w, "# TYPE trailglass_live_store_circuit_open gauge\ntrailglass_live_store_circuit_open %d\n", open)
+		fmt.Fprintf(w, "# TYPE trailglass_live_store_duration_seconds_sum counter\ntrailglass_live_store_duration_seconds_sum %g\n", float64(stats.TotalLatencyNS)/float64(time.Second))
 	}
 	fmt.Fprintln(w, "# TYPE trailglass_live_detector_hits_total counter")
 	for _, id := range slices.Sorted(maps.Keys(v.DetectorHits)) {

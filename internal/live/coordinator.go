@@ -602,6 +602,10 @@ func (c *Coordinator) Snapshot() LiveSnapshot {
 	s.ActiveBlocks = c.blocks.List()
 	s.Counters["action_drops"] = c.actionDrops.Load()
 	s.Counters["store_errors"] = c.storeErrors.Load()
+	if provider, ok := c.ledger.BudgetStore.(store.StatsProvider); ok {
+		stats := provider.Stats()
+		s.StoreStats = &stats
+	}
 	if c.opt.SyncedBlocks != nil && c.opt.SyncedBlocks.Err() != nil {
 		s.Counters["store_sync_error"] = 1
 	}

@@ -57,6 +57,10 @@ func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, 
 	f.StringVar(&r.StateDir, "state-dir", "", "private directory for keys and local state")
 	f.StringVar(&r.StoreURL, "store-url", "", "Redis state URL")
 	f.StringVar(&r.StoreURLFile, "store-url-file", "", "file containing the Redis state URL")
+	f.IntVar(&r.StorePoolSize, "store-pool-size", 0, "Redis connection limit (1..128, 0 selects 8)")
+	f.StringVar(&r.StoreCAFile, "store-ca-file", "", "PEM root CA file for rediss")
+	f.StringVar(&r.StoreTLSCert, "store-tls-cert", "", "client certificate file for rediss")
+	f.StringVar(&r.StoreTLSKey, "store-tls-key", "", "client private key file for rediss")
 	f.StringVar(&r.AuditLog, "audit-log", "", "decision JSONL file or - for stdout")
 	f.StringVar(&r.RulesDir, "rules-dir", "", "rule pack override directory")
 	f.BoolVar(&r.EnableSimulatedWrites, "enable-simulated-writes", false, "isolate simulated writes in every mode")
@@ -122,11 +126,11 @@ type realtimeStore interface {
 }
 
 func readStoreURL(r config.RuntimeConfig) (string, error) {
-	if r.StoreURLFile == "" {
-		return r.StoreURL, nil
-	}
 	if !r.ValidStoreSource() {
 		return "", invalid
+	}
+	if r.StoreURLFile == "" {
+		return r.StoreURL, nil
 	}
 	raw, err := readSmall(r.StoreURLFile, 4096)
 	if err != nil {
@@ -140,13 +144,20 @@ func readStoreURL(r config.RuntimeConfig) (string, error) {
 	return string(url), nil
 }
 
+func redisOptions(r config.RuntimeConfig, timeout time.Duration) store.RedisOptions {
+	return store.RedisOptions{
+		Timeout: timeout, PoolSize: r.StorePoolSize, CAFile: r.StoreCAFile,
+		TLSCertFile: r.StoreTLSCert, TLSKeyFile: r.StoreTLSKey,
+	}
+}
+
 func openRealtimeStore(ctx context.Context, r config.RuntimeConfig) (realtimeStore, string, error) {
 	url, err := readStoreURL(r)
 	if err != nil {
 		return nil, "", err
 	}
 	if url != "" {
-		db, err := store.OpenRedis(ctx, url, 0)
+		db, err := store.OpenRedisWithOptions(ctx, url, redisOptions(r, 0))
 		if err != nil {
 			return nil, "", errors.New("Redis unavailable or invalid configuration")
 		}
