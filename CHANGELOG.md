@@ -2,7 +2,7 @@
 
 This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). It highlights user-visible changes and upgrade decisions. Release dates follow the repository’s Git tags.
 
-## v6.2.0 — Unreleased
+## v6.2.0 — 2026-12-27
 
 ### Added
 

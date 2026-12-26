@@ -1,6 +1,6 @@
 # Evaluating Trailglass
 
-Use `eval` (and `eval --compare`) for live 7-scenario TLS enforcement across modes (including `S7 D11 MCP Guard`), `benchmarks/real-world-lab/` for separate OS-process HTTP clients (`curl`, `python3`, `node`) covering both the benign baseline and `--enterprise` verification, `demo --live` for the interactive HTTP operator workflow and `bench` for offline event processing. All use synthetic traffic. Production false-positive rates, sustained proxy throughput and vendor delivery guarantees remain unmeasured.
+Use `eval` (and `eval --compare`) for live 7-scenario TLS enforcement across modes (including `S7 D11 MCP Guard`), `benchmarks/real-world-lab/` for separate OS-process HTTP clients (`curl`, `python3`, `node`) covering both the benign baseline and `--enterprise` verification, `benchmarks/load-test/` for sustained local HTTP reverse-proxy throughput and SSE concurrency sizing, `demo --live` for the interactive HTTP operator workflow and `bench` for offline event processing. All use synthetic traffic on loopback. Production false-positive rates, multi-hop network TLS latency and vendor delivery guarantees remain unmeasured.
 
 ## TLS loopback evaluation
 
@@ -60,6 +60,26 @@ python3 benchmarks/real-world-lab/run_lab.py --binary build/trailglass --enterpr
 ```
 
 See [benchmarks/real-world-lab/report.example.md](../benchmarks/real-world-lab/report.example.md) for the recorded table (**42/42 valid, 100.0% success, 0 HTTP 429, 0 HTTP 403** across Unprotected, Challenge-Only and Trailglass Enforce).
+
+## Sustained HTTP reverse-proxy load test
+
+To measure sustained keep-alive throughput, latency overhead, heap/Sys footprint and concurrent SSE stream non-starvation through the production `shield` reverse proxy, run [benchmarks/load-test](../benchmarks/load-test/README.md):
+
+```sh
+go run ./benchmarks/load-test --duration 3s --concurrency 32 --sse-conns 64
+```
+
+**Measured environment** — `darwin/arm64` · 10 logical CPUs · `go1.26.4` · `GOMAXPROCS=10` · in-memory store · `3s/case` · 32 concurrent HTTP/1.1 keep-alive clients · 4,935 B JSON (32 customers) / 430 B gzip. Client, origin and Shield share one process on loopback, so heap/Sys includes all three. Every scenario verifies exact D10 inspected record counts and zero `global_budget_exceeded` skips.
+
+| Scenario | RPS | p50 ms | p95 ms | p99 ms | Δ p50 ms | Heap MiB | Sys MiB | Budget skips |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|
+| Direct Origin (5 KB JSON) | 108,516 | 0.219 | 0.792 | 1.144 | +0.000 | 4.2 | 22.5 | 0 |
+| Shield Shadow (5 KB JSON, D10 inspect) | 19,509 | 1.396 | 3.488 | 4.655 | +1.177 | 146.5 | 173.8 | 0 |
+| Shield Enforce (5 KB JSON, D10 inspect) | 18,210 | 1.468 | 3.815 | 5.193 | +1.248 | 118.1 | 174.0 | 0 |
+| Shield Enforce (5 KB gzip JSON, D10 inspect) | 15,632 | 1.755 | 4.473 | 6.212 | +1.536 | 108.7 | 174.3 | 0 |
+| Shield Enforce (64 open SSE streams + JSON) | 18,205 | 1.468 | 3.815 | 5.297 | +1.248 | 128.1 | 174.3 | 0 |
+
+Pass `--store-url` pointing at a disposable Redis or Valkey instance to include live RESP2 round-trip latency in your own sizing baseline. See [benchmarks/load-test/README.md](../benchmarks/load-test/README.md) for methodology and limits.
 
 ## HTTP demo and historical microbenchmarks
 
