@@ -15,7 +15,19 @@ import (
 type budget struct {
 	Used      int64
 	Inflight  int
-	ExpiresAt time.Time
+	ExpiresAt time.Time // end of admission
+	WindowID  string
+	Window    time.Duration
+	Pending   map[string]int64
+	Previous  *budget `json:",omitempty"`
+}
+
+// Only windows with unfinished requests need the settlement grace period.
+func (b budget) deadline() time.Time {
+	if len(b.Pending) != 0 {
+		return b.ExpiresAt.Add(b.Window)
+	}
+	return b.ExpiresAt
 }
 
 // Memory has a single admission limit. Never evict an unexpired nonce or
@@ -67,7 +79,14 @@ func (m *Memory) prune(now time.Time) {
 		return false
 	}
 	maps.DeleteFunc(m.nonces, func(_ string, t time.Time) bool { return expired(t) })
-	maps.DeleteFunc(m.budgets, func(_ string, b budget) bool { return expired(b.ExpiresAt) })
+	for k, b := range m.budgets {
+		if expired(b.deadline()) {
+			delete(m.budgets, k)
+		} else if b.Previous != nil && expired(b.Previous.deadline()) {
+			b.Previous = nil
+			m.budgets[k] = b
+		}
+	}
 	maps.DeleteFunc(m.restrictions, func(_ restrictionKey, r Restriction) bool { return expired(r.ExpiresAt) })
 }
 func (m *Memory) full(now time.Time) bool {
@@ -153,44 +172,74 @@ func (m *Memory) Reserve(ctx context.Context, q BudgetReservation) (BudgetGrant,
 		return BudgetGrant{}, ErrInvalid
 	}
 	now := time.Now()
-	k := q.key()
-	b := m.budgets[k]
-	fresh := !b.ExpiresAt.After(now)
-	if fresh {
-		b = budget{ExpiresAt: now.Add(q.Window)}
+	full := m.full(now)
+	lease := q.lease()
+	b, exists := m.budgets[lease.Key]
+	if !now.Before(b.ExpiresAt) {
+		next := budget{WindowID: lease.WindowID, Window: q.Window, ExpiresAt: now.Add(q.Window), Pending: make(map[string]int64)}
+		if exists {
+			// The preceding window has already aged out by this rollover.
+			previous := b
+			previous.Previous = nil
+			next.Previous = &previous
+		}
+		b = next
 	}
 	if q.Cost > q.Limit-b.Used || q.MaxInflight > 0 && b.Inflight >= q.MaxInflight {
 		return BudgetGrant{Used: b.Used, Inflight: b.Inflight}, nil
 	}
-	if fresh && m.full(now) {
+	if !exists && full || b.Inflight >= defaultLimit {
 		return BudgetGrant{}, ErrCapacity
 	}
+	if b.Pending == nil {
+		// Existing version-1 snapshots have aggregate counts only.
+		b.Pending = make(map[string]int64)
+		b.WindowID, b.Window = lease.WindowID, q.Window
+	}
+	lease.WindowID = b.WindowID
+	b.Pending[lease.ID] = lease.Reserved
 	b.Used += q.Cost
 	b.Inflight++
 	m.trackExpiry(b.ExpiresAt)
-	m.budgets[k] = b
-	return BudgetGrant{Allowed: true, Used: b.Used, Inflight: b.Inflight}, nil
+	m.budgets[lease.Key] = b
+	if err := m.flush(); err != nil {
+		return BudgetGrant{Degraded: true}, err
+	}
+	return BudgetGrant{Lease: lease, Allowed: true, Used: b.Used, Inflight: b.Inflight}, nil
 }
 
-func (m *Memory) Settle(ctx context.Context, tenant, scopeKey, routeKey string, window time.Duration, reserved, actual int64) (int64, error) {
+func (m *Memory) Settle(ctx context.Context, key, windowID, id string, window time.Duration, reserved, actual int64) (int64, error) {
+	lease := BudgetLease{ID: id, Key: key, WindowID: windowID, Window: window, Reserved: reserved}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.check(ctx); err != nil {
 		return 0, err
 	}
-	q := BudgetReservation{Tenant: tenant, ScopeKey: scopeKey, RouteKey: routeKey, Window: window, Cost: reserved}
-	if !q.valid() || actual < 0 {
+	if !lease.valid() || actual < 0 {
 		return 0, ErrInvalid
 	}
-	k := q.key()
-	b := m.budgets[k]
-	if !b.ExpiresAt.After(time.Now()) || b.Inflight == 0 || b.Used < reserved || b.Used-reserved > math.MaxInt64-actual {
+	current := m.budgets[lease.Key]
+	b := &current
+	if b.WindowID != lease.WindowID {
+		b = b.Previous
+	}
+	if b == nil || b.WindowID != lease.WindowID || !time.Now().Before(b.deadline()) {
+		return 0, nil
+	}
+	// Consume the outstanding token instead of accumulating settled IDs.
+	estimate, pending := b.Pending[lease.ID]
+	if !pending {
+		return b.Used, nil
+	}
+	if b.Window != lease.Window || estimate != lease.Reserved || b.Used < reserved || b.Used-reserved > math.MaxInt64-actual {
 		return 0, ErrSettlement
 	}
 	b.Used = b.Used - reserved + actual
 	b.Inflight--
-	m.budgets[k] = b
-	return b.Used, nil
+	delete(b.Pending, lease.ID)
+	m.trackExpiry(b.deadline())
+	m.budgets[lease.Key] = current
+	return b.Used, m.flush()
 }
 
 func (m *Memory) Close() error {

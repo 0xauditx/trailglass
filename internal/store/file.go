@@ -21,6 +21,28 @@ type snapshot struct {
 	Budgets      map[string]budget
 }
 
+func (b budget) valid() bool {
+	if b.Used < 0 || b.Inflight < len(b.Pending) || b.ExpiresAt.IsZero() {
+		return false
+	}
+	if b.WindowID == "" {
+		return b.Window == 0 && len(b.Pending) == 0 && b.Previous == nil
+	}
+	if b.Window <= 0 || len(b.Pending) > defaultLimit {
+		return false
+	}
+	left := b.Used
+	for id, cost := range b.Pending {
+		if id == "" || cost < 0 || cost > left {
+			return false
+		}
+		left -= cost
+	}
+	p := b.Previous
+	return p == nil || p.Previous == nil && p.Window == b.Window && p.WindowID != b.WindowID &&
+		!p.deadline().After(b.ExpiresAt) && p.valid()
+}
+
 // OpenFile returns a single-writer store. Lock a stable inode, since every
 // successful commit replaces state.json. Use Redis for concurrent replicas.
 func OpenFile(stateDir string, maxEntries int) (store *Memory, err error) {
@@ -62,7 +84,7 @@ func OpenFile(stateDir string, maxEntries int) (store *Memory, err error) {
 		}
 	}
 	for key, b := range s.Budgets {
-		if len(key) != 64 || b.Used < 0 || b.Inflight < 0 || b.ExpiresAt.IsZero() {
+		if len(key) != 64 || !b.valid() {
 			return nil, ErrInvalid
 		}
 	}

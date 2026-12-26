@@ -7,13 +7,23 @@ import (
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/inspect"
 	"github.com/0xauditx/trailglass/internal/live"
+	"github.com/0xauditx/trailglass/internal/rules"
 )
 
 // Authorize serves terminal decisions directly. An external auth subrequest
 // must use a non-2xx status for a decoy so it cannot authorize the real route.
 func (e *Edge) Authorize(w http.ResponseWriter, r *http.Request, challengeStatus int, external bool) (live.RequestFacts, bool) {
-	pack := e.active.Load()
+	return e.authorize(w, r, challengeStatus, external, e.active.Load())
+}
+
+func (e *Edge) authorize(w http.ResponseWriter, r *http.Request, challengeStatus int, external bool, pack *edgeRules) (live.RequestFacts, bool) {
 	f, route := e.facts(r, pack)
+	if f.PinRules(pack.snapshot) {
+		// The edge and coordinator publish separately. Only a mismatched
+		// overflow classification needs to revisit the replayable prefix.
+		hints := inspect.InspectRequestWithTools(r, 16<<10, e.cfg.GraphQLPaths, pack.snapshot.MatchMCPTool)
+		f.MCPOverflowBlocked, f.MCPOverflowSensitive = hints.MCPOverflowBlocked, hints.MCPOverflowSensitive
+	}
 	if !external && f.RawPath == enforce.VerifyPath && !f.HoneyKeyValid {
 		if e.pow.Solve(w, r, f.Tenant, f.ScopeKey(), e.secureOrigin(r)) {
 			e.coord.Solved()
@@ -57,16 +67,22 @@ func (e *Edge) Authorize(w http.ResponseWriter, r *http.Request, challengeStatus
 
 type responseKey struct{}
 
+type responseTicket struct {
+	facts live.ResponseFacts
+	pack  *rules.Snapshot
+}
+
 func (e *Edge) observe(resp *http.Response) error {
-	if f, ok := resp.Request.Context().Value(responseKey{}).(live.ResponseFacts); ok {
-		cfg := e.active.Load().snapshot.Behaviors().ExfilBudget
+	if ticket, ok := resp.Request.Context().Value(responseKey{}).(responseTicket); ok {
+		f := ticket.facts
+		cfg := ticket.pack.Behaviors().ExfilBudget
 		inspect.WrapBody(resp, inspect.Options{SensitiveKeys: cfg.SensitiveKeys, Limiter: e.cfg.InspectLimiter}, func(sum inspect.Summary) {
 			f.ObservedAt = time.Now().UTC()
 			f.Status = resp.StatusCode
 			f.RecordCount, f.SensitiveKeyHits = sum.RecordCount, sum.SensitiveKeyHits
 			f.SensitiveFieldDensity = sum.SensitiveFieldDensity
 			f.Truncated, f.SkippedReason = sum.Truncated, sum.SkippedReason
-			e.coord.Observe(f)
+			e.coord.ObserveWithRules(f, ticket.pack)
 		})
 	}
 	return nil
