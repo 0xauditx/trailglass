@@ -379,6 +379,21 @@ func TestD11Budgets(t *testing.T) {
 	}
 }
 
+func TestD11PromptAndResourceReadsShareBudget(t *testing.T) {
+	c := create(t, Options{Mode: enforce.ModeEnforce, Timeout: time.Second})
+	resource := mcpRequest(t, c, "reader", `{"jsonrpc":"2.0","method":"resources/read"}`)
+	prompt := mcpRequest(t, c, "reader", `{"jsonrpc":"2.0","method":"prompts/get","params":{"name":"template"}}`)
+	for range 19 {
+		checkMCP(t, c, resource, enforce.ActionAllow, "")
+	}
+	for range 20 {
+		checkMCP(t, c, prompt, enforce.ActionChallenge, enforce.MCPAbuseChallenge)
+	}
+	checkMCP(t, c, prompt, enforce.ActionBlock, enforce.MCPToolBudgetBlock)
+	prompt.SessionRef = "other"
+	checkMCP(t, c, prompt, enforce.ActionAllow, "")
+}
+
 func TestD11BatchAndDiscovery(t *testing.T) {
 	c := create(t, Options{Mode: enforce.ModeEnforce, Timeout: time.Second})
 	const ping = `{"jsonrpc":"2.0","method":"ping"}`

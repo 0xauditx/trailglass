@@ -401,6 +401,8 @@ func TestMCPBatch(t *testing.T) {
 		{"jsonrpc":"2.0","method":"tools/list"},
 		{"jsonrpc":"2.0","method":"resources/list"},
 		{"jsonrpc":"2.0","method":"prompts/list"},
+		{"jsonrpc":"2.0","method":"prompts/get","params":{"name":"private_prompt"}},
+		{"jsonrpc":"1.0","method":"prompts/get"},
 		{"jsonrpc":"2.0","method":"ping","params":[1]},
   {"jsonrpc":"2.0","method":"resources/read","params":{"uri":"demo://catalog"}},
   {"jsonrpc":"2.0","method":"resources/read"},
@@ -413,7 +415,7 @@ func TestMCPBatch(t *testing.T) {
 	r := httptest.NewRequest("POST", "/rpc", strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	got := InspectRequest(r, 0)
-	if !got.MCPDetected || got.MCPTruncated || got.MCPBatchSize != 10 || got.MCPResourceReads != 2 || got.MCPToolCalls != 4 || got.MCPEnumCalls != 3 ||
+	if !got.MCPDetected || got.MCPTruncated || got.MCPBatchSize != 11 || got.MCPResourceReads != 3 || got.MCPToolCalls != 4 || got.MCPEnumCalls != 3 ||
 		!slices.Equal(got.MCPToolNames, []string{"read.one", "write-two"}) || !slices.Equal(got.MCPToolCounts, []int{2, 1}) {
 		t.Fatal(got)
 	}
