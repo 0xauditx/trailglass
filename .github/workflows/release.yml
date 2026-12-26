@@ -18,9 +18,12 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
+      attestations: write
+      id-token: write
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
       sha: ${{ steps.build.outputs.sha }}
+      build_time: ${{ steps.build.outputs.build_time }}
     steps:
       - name: Resolve release tag
         id: resolve
@@ -56,7 +59,10 @@ jobs:
         run: |
           VERSION=${TAG#v}
           SHA=$(git rev-parse HEAD)
+          # Normalize archive mtimes and share one build timestamp across platforms.
+          EPOCH=$(git show -s --format=%ct HEAD)
           TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          echo "build_time=$TIME" >> "$GITHUB_OUTPUT"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           mkdir dist
           for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
@@ -65,12 +71,92 @@ jobs:
             CGO_ENABLED=0 GOOS="$OS" GOARCH="$ARCH" go build -trimpath \
               -ldflags="-s -w -X main.version=${TAG} -X main.commit=${SHA} -X main.buildTime=${TIME}" \
               -o dist/trailglass ./cmd/trailglass
-            tar -czf "dist/trailglass_${VERSION}_${OS}_${ARCH}.tar.gz" \
+            tar --sort=name --mtime="@$EPOCH" --owner=0 --group=0 --numeric-owner -czf "dist/trailglass_${VERSION}_${OS}_${ARCH}.tar.gz" \
               LICENSE README.md rules -C dist trailglass
           done
+      - name: Generate SPDX 2.3 SBOM and checksums
+        shell: bash
+        env:
+          BUILD_TIME: ${{ steps.build.outputs.build_time }}
+          COMMIT: ${{ steps.build.outputs.sha }}
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          dist = Path("dist")
+          tag = os.environ["TAG"]
+          version = tag.removeprefix("v")
+          module = subprocess.check_output(["go", "list", "-m"], text=True).strip()
+          go = subprocess.check_output(["go", "env", "GOVERSION"], text=True).strip()
+          source = f"https://{module}"
+          files = []
+          for artifact in sorted(dist.glob("*.tar.gz")):
+              with artifact.open("rb") as stream:
+                  digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                  # SPDX 2.3 also requires a SHA1 identifier for each file.
+                  stream.seek(0)
+                  sha1 = hashlib.file_digest(stream, "sha1").hexdigest()
+              files.append({
+                  "SPDXID": f"SPDXRef-Archive-{len(files)}",
+                  "fileName": "./" + artifact.name,
+                  "fileTypes": ["ARCHIVE"],
+                  "checksums": [{"algorithm": "SHA256", "checksumValue": digest},
+                                {"algorithm": "SHA1", "checksumValue": sha1}],
+                  "licenseConcluded": "NOASSERTION",
+                  "copyrightText": "NOASSERTION",
+              })
+          if len(files) != 4:
+              raise SystemExit("expected four release archives")
+
+          def package(identifier, name, version, url, license_id):
+              return {
+                  "SPDXID": "SPDXRef-" + identifier, "name": name, "versionInfo": version,
+                  "downloadLocation": url, "filesAnalyzed": False,
+                  "licenseConcluded": "NOASSERTION", "licenseDeclared": license_id,
+                  "copyrightText": "NOASSERTION",
+              }
+
+          def relation(subject, kind, target):
+              return {"spdxElementId": subject, "relationshipType": kind,
+                      "relatedSpdxElement": target}
+
+          project = package("Trailglass", module, tag,
+                            f"{source}/archive/{os.environ['COMMIT']}.tar.gz", "Apache-2.0")
+          project["comment"] = "Go module with no external module requirements."
+          go_url = f"https://go.dev/dl/{go}.src.tar.gz"
+          sbom = {
+              "spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0",
+              "SPDXID": "SPDXRef-DOCUMENT", "name": f"trailglass-{version}",
+              "creationInfo": {"created": os.environ["BUILD_TIME"],
+                               "creators": ["Tool: trailglass-release"]},
+              "packages": [project,
+                           package("Stdlib", "Go standard library", go, go_url, "BSD-3-Clause"),
+                           package("Go", "Go toolchain", go, go_url, "BSD-3-Clause")],
+              "files": files,
+              "relationships": [
+                  relation("SPDXRef-DOCUMENT", "DESCRIBES", "SPDXRef-Trailglass"),
+                  relation("SPDXRef-Trailglass", "DEPENDS_ON", "SPDXRef-Stdlib"),
+                  relation("SPDXRef-Go", "BUILD_TOOL_OF", "SPDXRef-Trailglass"),
+                  *[relation(f["SPDXID"], "GENERATED_FROM", "SPDXRef-Trailglass") for f in files],
+              ],
+          }
+          fingerprint = hashlib.sha256(json.dumps(sbom, sort_keys=True).encode()).hexdigest()
+          sbom["documentNamespace"] = f"{source}/spdx/{version}/{fingerprint}"
+          (dist / f"trailglass_{version}.spdx.json").write_text(
+              json.dumps(sbom, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          PYTHON
           cd dist
-          sha256sum *.tar.gz > SHA256SUMS
+          sha256sum *.tar.gz *.spdx.json > SHA256SUMS
           sha256sum -c SHA256SUMS
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
       - name: Publish release assets
         shell: bash
         env:
@@ -81,7 +167,7 @@ jobs:
             if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
             gh release create "$TAG" --verify-tag --generate-notes "${flags[@]}"
           fi
-          gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS --clobber
+          gh release upload "$TAG" dist/*.tar.gz dist/*.spdx.json dist/SHA256SUMS --clobber
 
   container:
     needs: binaries
@@ -118,6 +204,10 @@ jobs:
         id: push
         with:
           context: .
+          build-args: |
+            VERSION=${{ needs.binaries.outputs.tag }}
+            COMMIT=${{ needs.binaries.outputs.sha }}
+            BUILD_TIME=${{ needs.binaries.outputs.build_time }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
@@ -127,3 +217,32 @@ jobs:
           subject-name: ghcr.io/${{ github.repository }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+
+  helm:
+    needs: binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.binaries.outputs.sha }}
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - name: Package and publish OCI chart
+        shell: bash
+        env:
+          TAG: ${{ needs.binaries.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=${TAG#v}
+          owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          helm lint charts/trailglass
+          helm package charts/trailglass --version "$VERSION" --app-version "$VERSION"
+          printf '%s' "$GH_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'helm registry logout ghcr.io' EXIT
+          helm push "trailglass-${VERSION}.tgz" "oci://ghcr.io/$owner/charts"

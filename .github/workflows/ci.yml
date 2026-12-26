@@ -52,3 +52,47 @@ jobs:
         run: |
           python3 benchmarks/real-world-lab/run_lab.py --binary ./trailglass
           python3 benchmarks/real-world-lab/run_lab.py --binary ./trailglass --enterprise
+      - name: Check Markdown links
+        run: python3 scripts/check_links.py
+
+  redis-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: valkey/valkey:8-alpine
+            cli: valkey-cli
+          - image: redis:7-alpine
+            cli: redis-cli
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Exercise live store with a named ACL user
+        shell: bash
+        env:
+          IMAGE: ${{ matrix.image }}
+          CLI: ${{ matrix.cli }}
+        run: |
+          admin=$(openssl rand -hex 24)
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$admin"
+          echo "::add-mask::$password"
+          id=$(docker run -d --rm -p 127.0.0.1:6379:6379 "$IMAGE" --requirepass "$admin" --save "" --appendonly no)
+          trap 'docker stop --timeout 5 "$id" >/dev/null' EXIT
+          admin_cli() {
+            docker exec "$id" "$CLI" --no-auth-warning -a "$admin" "$@"
+          }
+          for attempt in {1..20}; do
+            if [[ $(admin_cli PING) == PONG ]]; then break; fi
+            sleep 1
+          done
+          [[ $(admin_cli ACL SETUSER integration on ">$password" '~*' '+@all') == OK ]]
+          export TRAILGLASS_REDIS_TEST_URL="redis://integration:$password@127.0.0.1:6379/0"
+          go test -race -v -count=1 -run TestRealRedis ./internal/store
