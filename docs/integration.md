@@ -1,4 +1,4 @@
-# Deploy Trailglass v6.0
+# Deploy Trailglass v6.1
 
 Choose `shield` for inline response inspection or `authorize` to keep your existing gateway in the request path. Start with one tenant and an isolated origin. Commands assume the repository root and the [quickstart](../README.md#quickstart) build on PATH.
 
@@ -86,7 +86,7 @@ Open the numeric loopback URL. The local operator token is printed once to stder
 | `POST /api/operator/blocks` | `revision`, `scope`, `target_ref`, `ttl_seconds` (1–86400) and an opaque `reason` code |
 | `DELETE /api/operator/blocks` | `revision`, `scope` and `target_ref`. Removes the local block and requests cancellation and reversible cleanup |
 | `POST /api/operator/allowlist` | Same fields as block creation, reason optional. Temporarily exempts a target from sweep, toolchain and budget checks. Remove existing blocks separately |
-| `GET /metrics`, `GET /healthz` | Low-cardinality Prometheus metrics (`trailglass_live_detector_hits_total`, `trailglass_live_d10_records_inspected_total`, `trailglass_live_d10_responses_skipped_total`, `trailglass_live_decide_duration_seconds_bucket`, `trailglass_live_audit_log_drops_total`) and liveness. Import [deploy/grafana/trailglass-dashboard.json](../deploy/grafana/trailglass-dashboard.json) and [deploy/prometheus/alerts.yml](../deploy/prometheus/alerts.yml) |
+| `GET /metrics`, `GET /healthz`, `GET /readyz` | Low-cardinality Prometheus metrics (`trailglass_live_detector_hits_total`, `trailglass_live_d10_records_inspected_total`, `trailglass_live_d10_responses_skipped_total`, `trailglass_live_upstream_errors_total`, `trailglass_live_decide_duration_seconds_bucket`, `trailglass_live_audit_log_drops_total`), liveness (`/healthz`), and drain-aware readiness (`/readyz` returns `503 draining` immediately on `SIGTERM` during `--drain-delay`). Import [deploy/grafana/trailglass-dashboard.json](../deploy/grafana/trailglass-dashboard.json) and [deploy/prometheus/alerts.yml](../deploy/prometheus/alerts.yml) |
 
 Every mutation requires `X-Trailglass-Operator`, a matching `Origin` and, when sent, `Sec-Fetch-Site: same-origin`. A stale revision receives 409. Reload the snapshot and review the latest change. The revision serializes operator writes during this process lifetime. Scopes are `session`, `fingerprint_net`, `honey_key` and `network`. Use opaque references throughout. Keep a separate durable incident log if the in-memory operator history is insufficient.
 

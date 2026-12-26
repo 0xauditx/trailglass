@@ -1,4 +1,4 @@
-# Trailglass v6.0 architecture
+# Trailglass v6.1 architecture
 
 The [CLI](../cmd/trailglass/realtime.go) runs either an inline reverse proxy (`shield`) or a private gateway decision service (`authorize`). Both use the same policy engine. Only the proxy sees the origin response stream directly.
 
