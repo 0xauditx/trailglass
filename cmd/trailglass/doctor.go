@@ -109,7 +109,112 @@ func preflight(path string, probe bool) []doctorCheck {
 	if len(warnings) > 0 {
 		posture.Status, posture.Message = warn, strings.Join(warnings, ", ")
 	}
-	return append(checks, posture)
+	return append(checks, checkAuditLog(r.AuditLog), checkMetricsListener(r), checkStoreTLS(r), checkExemptions(pack), posture)
+}
+
+func checkAuditLog(path string) doctorCheck {
+	const name = "audit_log"
+	switch path {
+	case "":
+		return doctorCheck{name, pass, "decision audit log not configured"}
+	case "-":
+		return doctorCheck{name, pass, "streaming decision audit log to stdout"}
+	}
+	info, err := os.Lstat(path)
+	if err == nil {
+		if info.Mode() != 0600 {
+			return doctorCheck{name, fail, "decision audit log must be a regular non-symlink file with mode 0600"}
+		}
+		return doctorCheck{name, pass, "private decision audit log with mode 0600"}
+	}
+	if !errors.Is(err, os.ErrNotExist) || os.IsPathSeparator(path[len(path)-1]) {
+		return doctorCheck{name, fail, "cannot inspect decision audit log file path"}
+	}
+	// Probe the directory without creating or truncating the configured log.
+	parent := filepath.Dir(path)
+	dir, err := os.Lstat(parent)
+	if err != nil || !dir.IsDir() || dir.Mode().Perm()&0222 == 0 {
+		return doctorCheck{name, fail, "audit log parent must be an existing writable directory"}
+	}
+	tmp, err := os.CreateTemp(parent, ".doctor-*")
+	if err != nil || errors.Join(tmp.Close(), os.Remove(tmp.Name())) != nil {
+		return doctorCheck{name, fail, "cannot create and remove a file in audit log directory"}
+	}
+	return doctorCheck{name, pass, "decision audit log directory is writable"}
+}
+
+func checkMetricsListener(r config.RuntimeConfig) doctorCheck {
+	const name = "metrics_listener"
+	switch {
+	case r.MetricsListen == "":
+		return doctorCheck{name, pass, "dedicated metrics listener not configured"}
+	case !validListener(r.MetricsListen):
+		return doctorCheck{name, fail, "metrics_listen must be host:port with port 1-65535"}
+	case r.MetricsListen == r.Listen:
+		return doctorCheck{name, fail, "metrics_listen conflicts with listen"}
+	case r.MetricsListen == r.ConsoleListen:
+		return doctorCheck{name, fail, "metrics_listen conflicts with console_listen"}
+	}
+	return doctorCheck{name, pass, "dedicated metrics listener address is valid"}
+}
+
+func checkStoreTLS(r config.RuntimeConfig) doctorCheck {
+	const name = "store_tls_pair"
+	if r.StoreCAFile != "" {
+		data, err := readSmall(r.StoreCAFile, 1<<20)
+		if err != nil {
+			return doctorCheck{name, fail, "cannot read store CA file (maximum 1 MiB)"}
+		}
+		if !x509.NewCertPool().AppendCertsFromPEM(data) {
+			return doctorCheck{name, fail, "store CA file must contain at least one PEM-encoded X.509 certificate"}
+		}
+	}
+	if r.StoreTLSCert == "" && r.StoreTLSKey == "" {
+		if r.StoreCAFile != "" {
+			return doctorCheck{name, pass, "valid store CA file, no client certificate configured"}
+		}
+		return doctorCheck{name, pass, "store TLS files not configured"}
+	}
+	check := checkTLS(r.StoreTLSCert, r.StoreTLSKey)
+	return doctorCheck{name, check.Status, "store mTLS client — " + check.Message}
+}
+
+func checkExemptions(pack *rules.Snapshot) doctorCheck {
+	const name = "exemptions_posture"
+	if pack == nil {
+		return doctorCheck{name, fail, "cannot check declarative exemptions until rule packs are valid"}
+	}
+	entries := pack.Behaviors().Exemptions
+	if len(entries) == 0 {
+		return doctorCheck{name, pass, "no declarative exemptions configured"}
+	}
+	now := time.Now()
+	expired, soon := 0, 0
+	for _, entry := range entries {
+		if entry.ExpiresAt == "" {
+			continue
+		}
+		expiry, err := time.Parse(time.RFC3339, entry.ExpiresAt)
+		if err != nil {
+			return doctorCheck{name, fail, "invalid declarative exemption expiry"}
+		}
+		if !expiry.After(now) {
+			expired++
+		} else if expiry.Sub(now) <= 7*24*time.Hour {
+			soon++
+		}
+	}
+	var warnings []string
+	if expired > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d expired", expired))
+	}
+	if soon > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d expiring soon (within 7 days)", soon))
+	}
+	if len(warnings) > 0 {
+		return doctorCheck{name, warn, "review declarative exemptions — " + strings.Join(warnings, ", ")}
+	}
+	return doctorCheck{name, pass, fmt.Sprintf("declarative exemptions (%d active)", len(entries))}
 }
 
 func checkRuntime(r config.RuntimeConfig, edge shield.Config) doctorCheck {
