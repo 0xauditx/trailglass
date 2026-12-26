@@ -1,7 +1,7 @@
 replicaCount: 2
 image:
   repository: ghcr.io/0xauditx/trailglass
-  tag: "5.0.0"
+  tag: "5.1.0"
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 mode: shadow
@@ -11,6 +11,12 @@ failOpen: true
 # Trust only the actual reverse proxy CIDRs.
 trustedProxies: []
 sessionCookie: sid
+# Ordered header names only, e.g. ["Authorization", "X-API-Key"].
+credentialHeaders: []
+graphqlPaths: []
+mcpPaths: []
+# Set to "-" for structured JSONL audit events on stdout.
+auditLog: ""
 routeTemplates: []
 decoyPaths:
   - /.env
@@ -24,6 +30,14 @@ store:
   # Mount only this key from an existing Secret containing the Redis URL.
   existingSecret: ""
   secretKey: store_url
+  # Redis connection limit, 0 selects the default of 8 (maximum 128).
+  poolSize: 0
+  # Optional private CA and client identity for rediss:// connections.
+  caExistingSecret: ""
+  caSecretKey: ca.crt
+  tlsExistingSecret: ""
+  tlsCertKey: tls.crt
+  tlsKeyKey: tls.key
 redis:
   # Legacy settings. Use only one of redis.url (credential-free),
   # redis.existingSecret or store.existingSecret.

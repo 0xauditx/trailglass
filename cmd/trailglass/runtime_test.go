@@ -141,13 +141,27 @@ func TestHelmDeploymentSecretsAndProbes(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(data)
-	if strings.Contains(src, "STORE_URL") || strings.Contains(strings.ReplaceAll(src, "--store-url-file=", ""), "--store-url") {
+	if strings.Contains(src, "STORE_URL") || strings.Contains(strings.ReplaceAll(src, "--store-url-file=", ""), "--store-url") ||
+		strings.Contains(src, "env:") || strings.Contains(src, "envFrom:") {
 		t.Fatal("Redis URL must never appear in the environment or arguments")
 	}
-	for _, want := range []string{"--store-url-file=/var/run/trailglass/store/", "mountPath: /var/run/trailglass/store\n              readOnly: true", "defaultMode: 0400", "--metrics-listen=:"} {
+	for _, want := range []string{
+		"--store-url-file=/var/run/trailglass/store/", "--metrics-listen=:",
+		"--store-ca-file=/var/run/trailglass/store-ca/",
+		"--store-tls-cert=/var/run/trailglass/store-tls/",
+		"--store-tls-key=/var/run/trailglass/store-tls/",
+	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("deployment missing %q", want)
 		}
+	}
+	for _, name := range []string{"store", "store-ca", "store-tls"} {
+		if !strings.Contains(src, "mountPath: /var/run/trailglass/"+name+"\n              readOnly: true") {
+			t.Errorf("missing read-only mount for %s", name)
+		}
+	}
+	if strings.Count(src, "defaultMode: 0400") != 3 {
+		t.Fatal("all Redis Secret volumes must use mode 0400")
 	}
 	if strings.Count(src, "path: /healthz\n              port: metrics") != 2 || strings.Count(src, "tcpSocket:") != 2 {
 		t.Fatal("both probes must use metrics HTTP health checks or TCP when disabled")
