@@ -1,9 +1,12 @@
 BIN := build/trailglass
+VERSION ?= $(shell git describe --tags --match 'v[0-9]*' 2>/dev/null || echo dev)
+COMMIT ?= $(shell git rev-parse --verify HEAD 2>/dev/null || echo unknown)
+BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 .PHONY: build test race cover fuzz bench demo demo-live eval lint verify clean
 
 build:
-	CGO_ENABLED=0 go build -trimpath -o $(BIN) ./cmd/trailglass
+	CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildTime=$(BUILD_TIME)" -o $(BIN) ./cmd/trailglass
 
 test:
 	go test ./...

@@ -32,6 +32,15 @@ import (
 	"github.com/0xauditx/trailglass/internal/store"
 )
 
+func shieldOnlyFlag(name string) bool {
+	switch name {
+	case "budget-history-dir", "budget-history-max-bytes", "console-listen", "operator-token-file", "upstream",
+		"upstream-ca-file", "upstream-tls-cert", "upstream-tls-key", "normalize-accept-encoding", "preserve-host":
+		return true
+	}
+	return false
+}
+
 func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, error) {
 	f := flags(command)
 	r := config.DefaultRuntime()

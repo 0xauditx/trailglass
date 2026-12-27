@@ -2,6 +2,19 @@
 
 This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). It highlights user-visible changes and upgrade decisions. Release dates follow the repository’s Git tags.
 
+## v6.12.0 — 2026-12-27
+
+### Added
+
+- **Offline API & MCP response verification in `trailglass rules test`**: Added `--response-body <file>` (regular local files up to 16 MiB, streaming through the exact production `inspect.WrapBody` pipeline), `--response-content-type`, `--response-content-encoding` and `--response-copies` (`1..10000`). Reports observed record count, wire bytes, sensitive key hits/density, truncation/skip status, effective route limits and empty-window D10 threshold projections (`challenge_at_copy`, `block_at_copy`, `threshold`, `trigger`, `subsequent_status`, `pages_modeled: false`) in both 80-column text and `--json` without echoing response contents or local file paths.
+- **Core accounting consistency & parity test suite**: Added 20 offline-vs-Shield parity cases across JSON, Elasticsearch, OData, GraphQL, CSV (`header=present` / `header=absent`), NDJSON, gzip, `br`/`zstd`, MCP 2025-06 (`structuredContent`, `content[].text`, dual dedup, `contents[]`, SSE), chunk-boundary invariance (1/7/64/4096-byte reads), clipped MCP mid-string recovery and Gateway canonical observation digest invariance (`202` duplicate vs `409` conflict).
+
+### Changed
+
+- **Actionable, privacy-safe CLI flag diagnostics (`cmd/trailglass/main.go`)**: Replaced opaque `invalid arguments or input` errors on flag parse failures with safe command-scoped hints (including explicit messages when Shield-only flags such as `--budget-history-dir` or `--console-listen` are passed to `authorize`) without ever printing raw user flag values, preserving exit code `2`.
+- **Makefile version injection & unified CI fuzz target**: `make build` now injects `main.version`, `main.commit` and `main.buildTime` with clean fallbacks when `.git` is absent, and `.github/workflows/ci.yml` invokes `make fuzz` directly so fuzz targets stay in sync.
+- **Sharper README Day-1 onboarding**: Clarified the difference between default quickstart rules (`identity` / `pow` when enforcing) and `init --preset api` (`route` `429` / `observe` warnings) and added a one-command offline response verification snippet above the console preview.
+
 ## v6.11.0 — 2026-12-27
 
 ### Added

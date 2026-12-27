@@ -39,7 +39,7 @@ jobs:
         shell: bash
         working-directory: ${{ runner.temp }}
         run: |
-          version=6.11.0
+          version=6.12.0
           archive="trailglass_${version}_linux_amd64.tar.gz"
           url="https://github.com/0xauditx/trailglass/releases/download/v$version"
           for file in SHA256SUMS "$archive"; do

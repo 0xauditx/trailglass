@@ -25,8 +25,23 @@ trailglass shield \
   --console-listen 127.0.0.1:8787
 ```
 
-Send requests through `http://127.0.0.1:8080/`. In `shadow`, Shield observes without blocking and correlates `Authorization` or `X-API-Key` credentials per route without changing origin code.
+This quickstart and the API preset both start in **shadow**, which observes exports without blocking. When you switch to **enforce**, the rules differ.
+
+- **Defaults** challenge API clients with proof of work (`pow`) and block the whole identity (`identity`, `403`) at exhaustion.
+- **[`init --preset api`](#production-rollout)** records warnings only (`observe`) and limits just the exhausted route (`route`, `429`).
+
+Send requests with `Authorization` or `X-API-Key` through `http://127.0.0.1:8080/`.
 Open [http://127.0.0.1:8787/](http://127.0.0.1:8787/) to see per-credential export volume and `would_block` decisions live.
+
+## Verify a response offline
+
+Save an API or MCP response body locally, then check its record count, wire bytes and projected limits without starting a server.
+
+```sh
+trailglass rules test --path /api/customers --response-body ./response.json --response-copies 10
+```
+
+JSON is the default. For CSV or SSE, set `--response-content-type` to `text/csv` or `text/event-stream`. The projection starts with an empty window and excludes page counts.
 
 ## Live console preview
 

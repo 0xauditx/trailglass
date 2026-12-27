@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path"
@@ -30,6 +32,7 @@ type ruleInput struct {
 	body, bodyFile        *string
 	runtimeConfig         string
 	edge                  shield.Config
+	response              ruleResponse
 }
 
 func (in *ruleInput) addHeader(raw string) error {
@@ -67,6 +70,10 @@ func rulesCommand(args []string, out io.Writer) error {
 		f.StringVar(&in.ja4, "ja4", "unknown", "JA4 fingerprint")
 		f.Func("body", "inline POST body (max 64 KiB)", func(v string) error { in.body = &v; return nil })
 		f.Func("body-file", "POST body file (max 64 KiB, no stdin)", func(v string) error { in.bodyFile = &v; return nil })
+		f.StringVar(&in.response.file, "response-body", "", "local response file (max 16 MiB, no symlinks)")
+		f.StringVar(&in.response.media, "response-content-type", "application/json", "response MIME type including parameters")
+		f.StringVar(&in.response.encoding, "response-content-encoding", "identity", "response encoding (identity or gzip, others metered only)")
+		f.IntVar(&in.response.copies, "response-copies", 1, "copies to project in an empty window (1..10000)")
 		f.Func("header", "request header (Key: Value), repeatable", in.addHeader)
 		f.BoolVar(&in.edge.EnableSimulatedWrites, "enable-simulated-writes", false, "include simulated write decoys")
 	}
@@ -74,6 +81,9 @@ func rulesCommand(args []string, out io.Writer) error {
 		return err
 	}
 	set := explicitFlags(f)
+	if err := in.response.validate(set); err != nil {
+		return err
+	}
 	if set["runtime-config"] {
 		if in.runtimeConfig == "" {
 			return invalid
@@ -139,6 +149,201 @@ func readRuleBody(name string) (string, error) {
 		return "", fmt.Errorf("%w: cannot read body file within 64 KiB", invalid)
 	}
 	return string(data), nil
+}
+
+const maxRuleResponse = 16 << 20
+
+type ruleResponse struct {
+	file, media, encoding string
+	copies                int
+}
+
+func (r ruleResponse) validate(set map[string]bool) error {
+	if !set["response-body"] {
+		for _, name := range []string{"response-content-type", "response-content-encoding", "response-copies"} {
+			if set[name] {
+				return usageError("--" + name + " requires --response-body")
+			}
+		}
+		return nil
+	}
+	if r.file == "" || r.file == "-" || strings.Contains(r.file, "://") {
+		return usageError("--response-body requires a regular local file")
+	}
+	if r.copies < 1 || r.copies > 10000 {
+		return usageError("--response-copies must be between 1 and 10000")
+	}
+	if media, _, err := mime.ParseMediaType(r.media); err != nil || !strings.Contains(media, "/") || strings.ContainsAny(r.media, "\r\n") {
+		return usageError("--response-content-type requires a valid media type")
+	}
+	if strings.TrimSpace(r.encoding) == "" || strings.ContainsAny(r.encoding, "\r\n") {
+		return usageError("--response-content-encoding requires an encoding")
+	}
+	return nil
+}
+
+func (r ruleResponse) inspect(req *http.Request, budget rules.ExfilBudget) (inspect.Summary, error) {
+	var sum inspect.Summary
+	const bounds = usageError("--response-body must be a regular file up to 16 MiB (no symlinks)")
+	info, err := os.Lstat(r.file)
+	if err != nil {
+		return sum, errors.New("cannot stat response file")
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxRuleResponse {
+		return sum, bounds
+	}
+	file, err := os.Open(r.file)
+	if err != nil {
+		return sum, errors.New("cannot open response file")
+	}
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) || !opened.Mode().IsRegular() || opened.Size() > maxRuleResponse {
+		if closeErr := file.Close(); err != nil || closeErr != nil {
+			return sum, errors.New("cannot verify response file")
+		}
+		return sum, bounds
+	}
+
+	resp := &http.Response{StatusCode: http.StatusOK, Request: req, Header: make(http.Header), Body: file}
+	resp.Header.Set("Content-Type", r.media)
+	resp.Header.Set("Content-Encoding", r.encoding)
+	inspect.WrapBody(resp, inspect.Options{
+		CollectionKeys: budget.CollectionKeys, DefaultCollectionMode: budget.DefaultCollectionMode,
+		SensitiveKeys: budget.SensitiveKeys,
+	}, func(s inspect.Summary) { sum = s })
+	// Bound the drain even if the file grows after Stat, including for HEAD.
+	n, readErr := io.Copy(io.Discard, io.LimitReader(resp.Body, maxRuleResponse+1))
+	if errors.Join(readErr, resp.Body.Close()) != nil {
+		return sum, errors.New("cannot read or close response file")
+	}
+	if n > maxRuleResponse {
+		return sum, bounds
+	}
+	return sum, nil
+}
+
+type d10Projection struct {
+	Window           string `json:"window"`
+	Copies           int    `json:"copies"`
+	Records          int64  `json:"records"`
+	Bytes            int64  `json:"bytes"`
+	ChallengeAtCopy  *int   `json:"challenge_at_copy"`
+	BlockAtCopy      *int   `json:"block_at_copy"`
+	Threshold        string `json:"threshold"`
+	Trigger          string `json:"trigger"`
+	SubsequentStatus *int   `json:"subsequent_status"`
+	PagesModeled     bool   `json:"pages_modeled"`
+}
+
+func projectD10(sum inspect.Summary, copies int, limits rules.Limits, budget rules.ExfilBudget, blockStatus int) d10Projection {
+	// At most 10,000 copies of 16 MiB wire / 256 KiB expanded inspection.
+	// Both products fit in int64, even with one record per expanded byte.
+	p := d10Projection{
+		Window: time.Duration(budget.Window).String(), Copies: copies, Threshold: "none",
+		Records: int64(sum.RecordCount) * int64(copies), Bytes: sum.BytesObserved * int64(copies),
+	}
+	reached := func(records int, wire int64) (*int, string) {
+		// Divide only reached, positive limits. Subtract before rounding up
+		// so even a MaxInt64 byte ceiling cannot overflow.
+		var at int
+		var trigger string
+		if records > 0 && p.Records >= int64(records) {
+			at, trigger = 1+(records-1)/sum.RecordCount, "records"
+		}
+		if wire > 0 && p.Bytes >= wire {
+			k := int(1 + (wire-1)/sum.BytesObserved)
+			if at == 0 {
+				at, trigger = k, "bytes"
+			} else {
+				at, trigger = min(at, k), "records+bytes"
+			}
+		}
+		if at == 0 {
+			return nil, ""
+		}
+		return &at, trigger
+	}
+	p.ChallengeAtCopy, p.Trigger = reached(limits.ChallengeRecords, limits.ChallengeBytes)
+	var blockTrigger string
+	p.BlockAtCopy, blockTrigger = reached(limits.BlockRecords, limits.BlockBytes)
+	switch {
+	case p.BlockAtCopy != nil:
+		p.Threshold, p.Trigger, p.SubsequentStatus = "block", blockTrigger, &blockStatus
+	case p.ChallengeAtCopy != nil:
+		p.Threshold = "challenge"
+		if budget.APIWarning == "pow" {
+			status := http.StatusTooManyRequests
+			p.SubsequentStatus = &status
+		}
+	}
+	return p
+}
+
+func (p d10Projection) writeText(buf *strings.Builder, sum inspect.Summary, prefix string, l rules.Limits, budget rules.ExfilBudget) {
+	field := func(label string, v any) { fmt.Fprintf(buf, "  %-27s %v\n", label, v) }
+	fmt.Fprintln(buf, "\nResponse inspection")
+	records := "Records"
+	if sum.Truncated {
+		records = "Records (observed)"
+	}
+	field(records, sum.RecordCount)
+	field("Wire bytes", sum.BytesObserved)
+	field("Sensitive key hits", sum.SensitiveKeyHits)
+	field("Sensitive field density", fmt.Sprintf("%.2f%%", 100*sum.SensitiveFieldDensity))
+	field("Truncated", sum.Truncated)
+	field("Skipped", cmp.Or(sum.SkippedReason, "none"))
+	if sum.Truncated {
+		fmt.Fprintln(buf, "  Only complete records in the inspected prefix are counted.")
+	}
+	if sum.SkippedReason != "" {
+		fmt.Fprintln(buf, "  Record inspection skipped. Only observed wire bytes count.")
+	}
+
+	fmt.Fprintln(buf, "\nD10 Export budget")
+	field("Matched prefix", cmp.Or(prefix, "(default)"))
+	field("Window", p.Window)
+	field("Block scope", budget.BlockScope)
+	field("API warning", budget.APIWarning)
+	limits := func(records, pages int, wire int64) string {
+		b := "no byte limit"
+		if wire > 0 {
+			b = fmt.Sprintf("%d bytes", wire)
+		}
+		return fmt.Sprintf("%d records · %d pages · %s", records, pages, b)
+	}
+	field("Challenge limits", limits(l.ChallengeRecords, l.ChallengePages, l.ChallengeBytes))
+	field("Block limits", limits(l.BlockRecords, l.BlockPages, l.BlockBytes))
+
+	unit := "copies"
+	if p.Copies == 1 {
+		unit = "copy"
+	}
+	fmt.Fprintf(buf, "\nProjection · %d %s · empty window\n", p.Copies, unit)
+	field("Records", p.Records)
+	field("Wire bytes", p.Bytes)
+	at := func(k *int) string {
+		if k == nil {
+			return "not reached"
+		}
+		return fmt.Sprintf("copy %d", *k)
+	}
+	field("Warning/Challenge reached", at(p.ChallengeAtCopy))
+	field("Block threshold reached", at(p.BlockAtCopy))
+	next := "200 Allowed"
+	switch {
+	case p.Threshold == "block":
+		next = "403 Identity blocked"
+		if *p.SubsequentStatus == http.StatusTooManyRequests {
+			next = "429 Route limited"
+		}
+	case p.Threshold == "challenge":
+		next = "200 Allowed (observe only)"
+		if p.SubsequentStatus != nil {
+			next = "429 PoW challenge"
+		}
+	}
+	field("Subsequent request", next)
+	fmt.Fprintln(buf, "  Pages are not modeled. Delivered responses are not interrupted.")
 }
 
 func listRules(out io.Writer, pack *rules.Snapshot, asJSON bool) error {
@@ -306,6 +511,16 @@ func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) e
 		graphqlAction, _ = enforce.Resolve(enforce.ModeEnforce, graphqlReason, true, false)
 		mcpAction, _ = enforce.Resolve(enforce.ModeEnforce, mcpReason, true, false)
 	}
+	var sum inspect.Summary
+	var projection d10Projection
+	hasResponse := in.response.file != ""
+	if hasResponse {
+		sum, err = in.response.inspect(req, b.ExfilBudget)
+		if err != nil {
+			return err
+		}
+		projection = projectD10(sum, in.response.copies, limits, b.ExfilBudget, status)
+	}
 	if asJSON {
 		report := map[string]any{
 			"version": pack.Version(), "sha256": pack.Hash(),
@@ -315,12 +530,22 @@ func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) e
 			"reasons": append(append([]string{}, signals.Reasons...), reasons...),
 			"decoy":   matched, "decoy_template": route.TemplateKind, "simulated_write": write, "d10_limits": limits,
 		}
-		if in.runtimeConfig != "" {
+		if hasResponse {
+			report["response"] = map[string]any{
+				"bytes_observed": sum.BytesObserved, "record_count": sum.RecordCount,
+				"sensitive_key_hits": sum.SensitiveKeyHits, "sensitive_field_density": sum.SensitiveFieldDensity,
+				"truncated": sum.Truncated, "skipped_reason": sum.SkippedReason,
+			}
+			report["d10_projection"] = projection
+		}
+		if in.runtimeConfig != "" || hasResponse {
 			report["matched_prefix"] = prefix
 			report["block_scope"] = b.ExfilBudget.BlockScope
 			report["api_warning"] = b.ExfilBudget.APIWarning
-			report["identity_scope"] = ruleIdentityScope(req, in.edge)
 			report["predicted_exhaustion_status"] = status
+		}
+		if in.runtimeConfig != "" {
+			report["identity_scope"] = ruleIdentityScope(req, in.edge)
 		}
 		if inspectRequest {
 			report["d10_graphql"] = map[string]any{
@@ -336,20 +561,24 @@ func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) e
 		}
 		return json.NewEncoder(out).Encode(report)
 	}
-	_, err = fmt.Fprintf(out, "Matched profiles %v\nTool family %s  scanner=%t\nJA4_c=%s  contradiction=%t  proxy_mitm_suspected=%t\nHeader mismatch=%t  reasons=%v\nDecoy=%t  simulated_write=%t  template=%s\nD10  %s\n",
+	var buf strings.Builder
+	fmt.Fprintf(&buf, "Matched profiles %v\nTool family %s  scanner=%t\nJA4_c=%s  contradiction=%t  proxy_mitm_suspected=%t\nHeader mismatch=%t  reasons=%v\nDecoy=%t  simulated_write=%t  template=%s\nD10  %s\n",
 		signals.MatchedProfileIDs, signals.ToolFamily, signals.ScannerDetected, signals.JA4C, signals.StackMismatch, signals.ProxyMITMSuspected, mismatch, append(signals.Reasons, reasons...), matched, write, route.TemplateKind, formatLimits(limits))
-	if err == nil && in.runtimeConfig != "" {
-		_, err = fmt.Fprintf(out, "     matched_prefix=%q  block_scope=%s  api_warning=%s\n     identity_scope=%s  predicted_exhaustion_status=%d\n",
+	if in.runtimeConfig != "" {
+		fmt.Fprintf(&buf, "     matched_prefix=%q  block_scope=%s  api_warning=%s\n     identity_scope=%s  predicted_exhaustion_status=%d\n",
 			prefix, b.ExfilBudget.BlockScope, b.ExfilBudget.APIWarning, ruleIdentityScope(req, in.edge), status)
 	}
-	if err != nil || !inspectRequest {
-		return err
+	if inspectRequest {
+		fmt.Fprintf(&buf, "Single request (enforce, empty windows)\nD10 GraphQL  aliases=%d  introspection=%t  action=%s  reason=%s\n", facts.GraphQLAliases, facts.GraphQLIntrospection, graphqlAction, graphqlReason)
 	}
-	_, err = fmt.Fprintf(out, "Single request (enforce, empty windows)\nD10 GraphQL  aliases=%d  introspection=%t  action=%s  reason=%s\n", facts.GraphQLAliases, facts.GraphQLIntrospection, graphqlAction, graphqlReason)
-	if err != nil || in.body == nil {
-		return err
+	if in.body != nil {
+		fmt.Fprintf(&buf, "D11 MCP  detected=%t  batch_size=%d  tool_calls=%d  resource_reads=%d  enum_calls=%d  sensitive_tool_calls=%d  blocked_tool=%t  truncated=%t  action=%s  reason=%s\n",
+			facts.MCPDetected, usage.BatchSize, usage.ToolCalls, usage.ResourceReads, usage.EnumCalls, usage.SensitiveCalls, usage.BlockedTool, facts.MCPTruncated, mcpAction, mcpReason)
 	}
-	_, err = fmt.Fprintf(out, "D11 MCP  detected=%t  batch_size=%d  tool_calls=%d  resource_reads=%d  enum_calls=%d  sensitive_tool_calls=%d  blocked_tool=%t  truncated=%t  action=%s  reason=%s\n",
-		facts.MCPDetected, usage.BatchSize, usage.ToolCalls, usage.ResourceReads, usage.EnumCalls, usage.SensitiveCalls, usage.BlockedTool, facts.MCPTruncated, mcpAction, mcpReason)
+	if hasResponse {
+		projection.writeText(&buf, sum, prefix, limits, b.ExfilBudget)
+		return writeColumns(out, buf.String())
+	}
+	_, err = io.WriteString(out, buf.String())
 	return err
 }

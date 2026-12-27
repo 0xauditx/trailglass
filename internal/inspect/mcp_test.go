@@ -153,3 +153,98 @@ func TestMCPTokenBudget(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// Exercise the same transport bytes across read boundaries, including a
+// prefix that fills exactly at the end of a read before EOF is known.
+func checkChunkedSummary(t *testing.T, media, wire string, limit int) Summary {
+	t.Helper()
+	var want Summary
+	for _, size := range []int{len(wire), 1, 7, 64, 4096} {
+		resp := response([]byte(wire))
+		resp.Header.Set("Content-Type", media)
+		limiter := NewLimiter(int64(limit))
+		var got Summary
+		calls := 0
+		WrapBody(resp, Options{MaxBytes: limit, Limiter: limiter}, func(s Summary) {
+			got = s
+			calls++
+		})
+		var forwarded bytes.Buffer
+		buf := make([]byte, size)
+		for {
+			n, err := resp.Body.Read(buf)
+			forwarded.Write(buf[:n])
+			if err != nil {
+				if err != io.EOF {
+					t.Error(err)
+				}
+				break
+			}
+		}
+		if err := resp.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if forwarded.String() != wire || calls != 1 || got.BytesObserved != int64(len(wire)) || limiter.remaining.Load() != int64(limit) {
+			t.Fatalf("chunk %d limit %d: forwarding, callback or limiter mismatch: %+v", size, limit, got)
+		}
+		if size == len(wire) {
+			want = got
+		} else if got != want {
+			t.Fatalf("chunk %d limit %d: %+v, want %+v", size, limit, got, want)
+		}
+	}
+	return want
+}
+
+func TestStreamChunkBoundaries(t *testing.T) {
+	padding := strings.Repeat("x", 5000)
+	doc := `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"[{\"email\":1},{\"id\":\"` + padding + `\"}]"}]}}`
+	preamble := "\xef\xbb\xbf: keepalive\r\ndata: [{\"phone\":1}]\r\n\r\nevent: message\r\n"
+	for _, tc := range []struct {
+		name, media, wire string
+		complete, clipped int
+	}{
+		{"SSE", "text/event-stream", preamble + "data: [{\"email\":\"" + padding + "\"}]", 2, 1},
+		{"MCP JSON", "application/json", doc, 2, 1},
+		{"MCP SSE", "text/event-stream", preamble + "data: " + strings.Replace(doc, `"result":`, "\"result\":\r\ndata: ", 1) + "\r\n\r\n", 3, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, limit := range []int{len(tc.wire) + 1, len(tc.wire), 4096, 4097} {
+				want := tc.complete
+				if limit < len(tc.wire) {
+					want = tc.clipped
+				}
+				got := checkChunkedSummary(t, tc.media, tc.wire, limit)
+				if got.Truncated != (limit < len(tc.wire)) || got.RecordCount != want || got.SkippedReason != "" {
+					t.Fatalf("limit %d: %+v", limit, got)
+				}
+			}
+		})
+	}
+}
+
+func TestMCPEscapedMembersAndClippedText(t *testing.T) {
+	const prefix = `{"json\u0072pc":"2.0","re\u0073ult":{"meta":{"structuredContent":{}},"a\"b":"}\\","con\u0074ent":[{"type":"text","te\u0078t":"[{\"email\":1},{\"id\":\"`
+	const tail = `\u0061\\\\b\"}]"}]}}`
+	doc := prefix + tail
+	if got := checkChunkedSummary(t, "application/json", doc, len(doc)); got.Truncated || got.RecordCount != 2 || got.SensitiveKeyHits != 1 {
+		t.Fatal(got)
+	}
+	// Include cuts immediately after a backslash and inside a Unicode escape.
+	for cut := len(prefix); cut < len(prefix)+11; cut++ {
+		got := checkChunkedSummary(t, "application/json", doc, cut)
+		if !got.Truncated || got.RecordCount != 1 || got.SensitiveKeyHits != 1 {
+			t.Fatal(cut, got)
+		}
+	}
+	const dual = `{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"[1,2]"}],"structured\u0043ontent":{"items":[1]},"extra\u0061":true}}`
+	for _, cut := range []int{strings.Index(dual, `\u0043`) + 1, strings.Index(dual, `\u0061`) + 4} {
+		want := 2
+		if cut > strings.Index(dual, "items") {
+			want = 1
+		}
+		if got := checkChunkedSummary(t, "application/json", dual, cut); !got.Truncated || got.RecordCount != want {
+			t.Fatal(cut, got)
+		}
+	}
+}

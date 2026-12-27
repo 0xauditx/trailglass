@@ -307,3 +307,41 @@ func TestUnmeteredAndShadowAdmission(t *testing.T) {
 		t.Fatal("lost admission mode")
 	}
 }
+
+func TestObservationCanonicalMeasurements(t *testing.T) {
+	s, db := settlementGate(t, false, true)
+	id := authorizeID(t, s, "/api/items")
+	first := fmt.Sprintf(`{"request_id":%q,"session_ref":"example","status":200,"record_count":2,"bytes_observed":25,"sensitive_key_hits":1,"sensitive_field_density":0.0,"truncated":false,"skipped_reason":"","policy_violation_ref":"policy","trusted_violation":false}`, id)
+	reordered := fmt.Sprintf(`{
+		"trusted_violation": false, "policy_violation_ref": "policy",
+		"skipped_reason": "", "truncated": false,
+		"sensitive_field_density": -0.0, "sensitive_key_hits": 1,
+		"bytes_observed": 25, "record_count": 2, "status": 200,
+		"session_ref": "example", "request_id": %q
+	}`, id)
+	for _, body := range []string{first, reordered} {
+		if w := callback(s, body); w.Code != 202 {
+			t.Fatal(w.Code)
+		}
+	}
+	changes := [][2]string{
+		{`"status": 200`, `"status": 201`},
+		{`"record_count": 2`, `"record_count": 3`},
+		{`"bytes_observed": 25`, `"bytes_observed": 26`},
+		{`"sensitive_key_hits": 1`, `"sensitive_key_hits": 2`},
+		{`-0.0`, `0.5`},
+		{`"truncated": false`, `"truncated": true`},
+		{`"skipped_reason": ""`, `"skipped_reason": "other"`},
+		{`"policy_violation_ref": "policy"`, `"policy_violation_ref": "other"`},
+		{`"trusted_violation": false`, `"trusted_violation": true`},
+	}
+	for _, change := range changes {
+		if w := callback(s, strings.Replace(reordered, change[0], change[1], 1)); w.Code != 409 {
+			t.Errorf("change %s: got %d", change[0], w.Code)
+		}
+	}
+	m := s.MetricsSnapshot()
+	if m.Observations[accepted] != 1 || m.Observations[duplicate] != 1 || m.Observations[conflict] != uint64(len(changes)) || db.settles.Load() != 1 {
+		t.Fatal(m)
+	}
+}

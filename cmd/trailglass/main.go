@@ -59,7 +59,7 @@ Inline Protection & Operations
   authorize           Serve gateway authorization and response observations
   init                Create a runtime configuration, keys and rule packs
   doctor              Check the configuration and probe the upstream
-  rules list|test     List active rules or test them against a request
+  rules list|test     List rules or test a request and response offline
   learn               Calibrate route budgets from a live or saved profile
   remediate           Process decisions through remediation adapters
 
@@ -171,24 +171,50 @@ func run(args []string) error {
 func flags(name string) *flag.FlagSet {
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	f.Usage = func() {
-		f.SetOutput(os.Stderr)
-		fmt.Fprintln(os.Stderr, "trailglass", name)
-		f.PrintDefaults()
-		f.SetOutput(io.Discard)
-	}
+	// Parse calls Usage on errors too. Only show defaults for explicit help.
+	f.Usage = func() {}
 	return f
 }
 
+type usageError string
+
+func (e usageError) Error() string { return string(e) }
+func (e usageError) Unwrap() error { return invalid }
+
 func parse(f *flag.FlagSet, args []string) error {
+	cmd := f.Name()
+	hint := "run 'trailglass " + cmd + " --help'"
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			f.SetOutput(os.Stderr)
+			fmt.Fprintln(os.Stderr, "trailglass", cmd)
+			f.PrintDefaults()
+			f.SetOutput(io.Discard)
 			return err
 		}
-		return invalid
+		// Never forward flag's diagnostic: it can contain both the supplied
+		// value and a custom parser's error. Only display registered names.
+		msg := err.Error()
+		if name, ok := strings.CutPrefix(msg, "flag provided but not defined: -"); ok && cmd == "authorize" && shieldOnlyFlag(name) {
+			return usageError("--" + name + " is only available with shield; " + hint)
+		}
+		name, missing := strings.CutPrefix(msg, "flag needs an argument: -")
+		if !missing && strings.HasPrefix(msg, "invalid ") {
+			// Separate the quoted value from the flag name for both bool
+			// ("for -x") and other ("for flag -x") diagnostics.
+			const separator = `" for `
+			if i := strings.LastIndex(msg, separator); i >= 0 {
+				suffix := strings.TrimPrefix(msg[i+len(separator):], "flag ")
+				name, _, _ = strings.Cut(strings.TrimPrefix(suffix, "-"), ":")
+			}
+		}
+		if known := f.Lookup(name); known != nil {
+			return usageError("invalid value for --" + known.Name + "; " + hint)
+		}
+		return usageError(fmt.Sprintf("unknown flag for %q; %s for available flags", cmd, hint))
 	}
 	if f.NArg() != 0 {
-		return invalid
+		return usageError(fmt.Sprintf("unexpected positional argument for %q; %s", cmd, hint))
 	}
 	return nil
 }
