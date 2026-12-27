@@ -30,6 +30,11 @@ mcpPaths: []
 # Set to "-" for structured JSONL audit events on stdout.
 auditLog: ""
 routeTemplates: []
+# Local to each pod's emptyDir. History is lost when the pod is replaced.
+budgetHistory:
+  enabled: false
+  # Retention per pod, from 64 MiB to 1 TiB.
+  maxBytes: 1073741824
 decoyPaths:
   - /.env
   - /.git/config

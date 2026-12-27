@@ -208,6 +208,9 @@ func TestInteractiveTrigger(t *testing.T) {
 		if exfil.RecordsAttempted != 1000 || exfil.RecordsDelivered != tc.origin*50 || exfil.OriginHits != tc.origin || exfil.Blocked != tc.blocked || exfil.Challenged != tc.challenged || exfil.PoWSolved != (tc.challenged == 1) || exfil.RequestsSent != 20+2*tc.challenged || exfil.Summary != tc.summary {
 			t.Fatalf("unexpected pagination: %+v", exfil)
 		}
+		var budgets live.BudgetSnapshot
+		do("GET", "api/live/budgets", "", &budgets)
+		checkAPIBudgets(t, tc.mode, budgets)
 		blocked := 0
 		if tc.mode == "enforce" {
 			blocked = 1
@@ -230,5 +233,64 @@ func TestInteractiveTrigger(t *testing.T) {
 		if o := trigger("office"); o.RequestsSent != 12 || o.OriginHits != 12 || o.Summary != "12/12 HTTP 200 · 0 disrupted" {
 			t.Fatalf("unexpected office traffic: %+v", o)
 		}
+	}
+}
+
+func checkAPIBudgets(t *testing.T, mode string, budgets live.BudgetSnapshot) {
+	t.Helper()
+	var limited, reached, warning string
+	for _, row := range budgets.Rows {
+		d := row.LastDecision
+		if row.Scope != enforce.ScopeCredential || d == nil || string(d.Mode) != mode {
+			continue
+		}
+		if d.BudgetScope != "route" || row.BlockRecords != 500 || row.Incomplete || row.RecordsObserved != int64(50*row.PagesObserved) {
+			t.Fatalf("invalid credential budget: %+v, decision: %+v", row, d)
+		}
+		switch {
+		case row.RouteTemplate == "/api/orders" && row.PagesObserved == 6 && d.Outcome == "warning_only":
+			warning = row.ClientRef
+		case row.RouteTemplate == "/api/customers" && row.PagesObserved == 10 && d.Outcome == "budget_reached":
+			reached = row.ClientRef
+		case row.RouteTemplate == "/api/customers" && mode == "enforce" && row.PagesObserved == 10 && d.Outcome == "route_limited" && d.RetryAfterSeconds > 0:
+			limited = row.ClientRef
+		case row.RouteTemplate == "/api/customers" && mode != "enforce" && row.PagesObserved == 11 && d.Outcome == "budget_reached":
+			// Shadow and challenge still deliver page 11 and settle it.
+			limited = row.ClientRef
+		default:
+			t.Fatalf("unexpected credential budget: %+v, decision: %+v", row, d)
+		}
+	}
+	if limited == "" || limited != warning || reached == "" || limited == reached || budgets.DroppedUpdates != 0 {
+		t.Fatalf("missing route or peer isolation in %s", mode)
+	}
+}
+
+func TestDemo429(t *testing.T) {
+	h := http.Header{}
+	r := result{code: 429, header: h, body: `{"error":"export_budget_exhausted","retry_after":60}`}
+	h.Set("X-Trailglass-Challenge", "proof")
+	if !r.challenge() || r.routeLimited() {
+		t.Fatal("misclassified proof challenge")
+	}
+	h.Set("X-Trailglass-Budget-Scope", "route")
+	h.Set("Retry-After", "60")
+	if r.challenge() || r.routeLimited() {
+		t.Fatal("accepted ambiguous 429")
+	}
+	h.Del("X-Trailglass-Challenge")
+	if r.challenge() || !r.routeLimited() {
+		t.Fatal("misclassified route limit")
+	}
+	for _, retry := range []string{"", "0", "bad", "61"} {
+		h.Set("Retry-After", retry)
+		if r.routeLimited() {
+			t.Fatalf("accepted invalid Retry-After %q", retry)
+		}
+	}
+	h.Set("Retry-After", "60")
+	r.body = `{"error":"other","retry_after":60}`
+	if r.routeLimited() {
+		t.Fatal("accepted unrelated refusal")
 	}
 }

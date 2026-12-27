@@ -24,7 +24,8 @@ type call struct {
 	ua, jsonBody  string
 	session, path string
 	workload      string
-	key           string
+	key, apiKey   string
+	browser       bool
 	proof         url.Values
 	pass          *http.Cookie
 }
@@ -64,7 +65,16 @@ func (d *demo) request(ctx context.Context, c call) (result, error) {
 	if c.key != "" {
 		r.Header.Set("Authorization", "Bearer "+c.key)
 	}
-	r.Header.Set(sessionHeader, c.session)
+	if c.session != "" {
+		r.Header.Set(sessionHeader, c.session)
+	}
+	if c.apiKey != "" {
+		r.Header.Set("X-API-Key", c.apiKey)
+		r.Header.Set("Accept", "application/json")
+	}
+	if c.browser {
+		r.Header.Set("Accept", "text/html")
+	}
 	if c.workload != "" {
 		r.Header.Set("X-Demo-Workload", c.workload)
 	}

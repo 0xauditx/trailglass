@@ -1,28 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 280" width="1200" height="280" role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif">
-  <title id="title">Records returned to the test client</title>
-  <desc id="desc">Shadow and challenge-only each deliver 1,000 records. The client solves proof-of-work on page 6. Enforce delivers 500 records and prevents the remaining 500.</desc>
+  <title id="title">Customer records returned per API key</title>
+  <desc id="desc">Shadow and challenge-only return 1,000 records each. Enforce returns 500. With route scope, pages 11 through 20 return HTTP 429 without reaching the origin.</desc>
   <rect width="1200" height="280" fill="#0E1116"/>
-  <text x="48" y="40" font-size="29" font-weight="700" letter-spacing="-0.7" fill="#F2F4F6">Records returned to the test client</text>
-  <text x="1152" y="39" text-anchor="end" font-size="19" fill="#A5ADB8">20 pages × 50 records = 1,000</text>
+  <text x="48" y="42" font-size="30" font-weight="700" letter-spacing="-0.7" fill="#F2F4F6">Customer records returned</text>
+  <text x="1152" y="41" text-anchor="end" font-size="19" fill="#A5ADB8">20 pages × 50 records = 1,000</text>
 
-  <g font-size="19" fill="#F2F4F6">
-    <text x="48" y="93">Shadow <tspan fill="#A5ADB8">(observe only)</tspan></text>
-    <text x="48" y="152">Challenge-only <tspan fill="#A5ADB8">(PoW solved at page 6)</tspan></text>
-    <text x="48" y="211" font-weight="700">Trailglass Enforce <tspan font-weight="400" fill="#A5ADB8">(500-record budget)</tspan></text>
+  <g font-size="20" fill="#F2F4F6">
+    <text x="48" y="99">Shadow <tspan fill="#A5ADB8">· observe only</tspan></text>
+    <text x="48" y="155">Challenge-only <tspan fill="#A5ADB8">· browser proof solved</tspan></text>
+    <text x="48" y="211" font-weight="700">Enforce <tspan font-weight="400" fill="#A5ADB8">· route budget</tspan></text>
   </g>
-  <rect x="430" y="76" width="640" height="20" fill="#768390"/>
-  <rect x="430" y="135" width="640" height="20" fill="#768390"/>
-  <rect x="430" y="194" width="320" height="20" fill="#2DD4BF"/>
-  <path d="M750 69V221" stroke="#2DD4BF" stroke-width="2"/>
-  <text x="750" y="61" font-size="17" font-weight="700" fill="#2DD4BF" text-anchor="middle">500-record budget</text>
-  <path d="M622 128V161" stroke="#FBBF24" stroke-width="3"/>
-  <text x="622" y="121" text-anchor="middle" font-size="17" font-weight="700" fill="#FBBF24">PoW solved</text>
-  <g font-size="22" font-weight="700" text-anchor="end" fill="#F2F4F6">
-    <text x="1152" y="94">1,000</text>
-    <text x="1152" y="153">1,000</text>
+  <rect x="430" y="81" width="640" height="22" fill="#A5ADB8"/>
+  <rect x="430" y="137" width="640" height="22" fill="#A5ADB8"/>
+  <rect x="430" y="193" width="320" height="22" fill="#2DD4BF"/>
+  <path d="M750 74V221" stroke="#2DD4BF" stroke-width="2"/>
+  <text x="750" y="65" font-size="17" font-weight="700" fill="#2DD4BF" text-anchor="middle">500-record budget</text>
+  <g font-size="23" font-weight="700" text-anchor="end" fill="#F2F4F6">
+    <text x="1152" y="100">1,000</text>
+    <text x="1152" y="156">1,000</text>
     <text x="1152" y="212" fill="#2DD4BF">500</text>
   </g>
-  <text x="910" y="210" text-anchor="middle" font-size="18" fill="#A5ADB8">500 prevented</text>
-  <path d="M48 233H1152" stroke="#2B313B" stroke-width="2"/>
-  <text x="600" y="262" text-anchor="middle" font-size="16" fill="#A5ADB8">Synthetic local TLS experiment (trailglass eval --compare, S3). Test client completes proof-of-work; validate in shadow mode on production traffic.</text>
+  <text x="910" y="211" text-anchor="middle" font-size="19" font-weight="700" fill="#FCA5A5">429 · 500 prevented</text>
+  <path d="M48 234H1152" stroke="#2B313B" stroke-width="2"/>
+  <text x="600" y="264" text-anchor="middle" font-size="19" fill="#A5ADB8">0 origin hits after cap · other routes &amp; peers unaffected</text>
 </svg>

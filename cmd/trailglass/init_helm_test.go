@@ -16,11 +16,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/config"
+	"github.com/0xauditx/trailglass/internal/rules"
 )
 
 // Use a single self-signed test identity for both ends of the loopback probe.
@@ -191,7 +193,9 @@ func TestHelmEnterpriseRuntime(t *testing.T) {
 		if !ok {
 			t.Fatal("missing runtime.json in rendered ConfigMap")
 		}
+		// A custom pack is a sibling of the indented runtime block.
 		block, _, _ = strings.Cut(block, "\n---")
+		block, _, _ = strings.Cut(block, "\n  \"")
 		r, err := config.LoadRuntime(strings.NewReader(block))
 		if err != nil || !validRuntime(r) {
 			t.Fatal("invalid rendered runtime.json", err)
@@ -213,6 +217,9 @@ func TestHelmEnterpriseRuntime(t *testing.T) {
 	}
 	invoke("", "lint", chart)
 	defaults, r := render()
+	if r.BudgetHistoryDir != "" || strings.Contains(defaults, "budget_history_") || strings.Contains(defaults, "initContainers:") {
+		t.Fatal("history must be opt-in")
+	}
 	if r.StorePoolSize != 0 || r.AuditLog != "" || len(r.CredentialHeaders)+len(r.GraphQLPaths)+len(r.MCPPaths) != 0 ||
 		strings.Contains(defaults, "/var/run/trailglass/store") || !strings.Contains(defaults, "ghcr.io/0xauditx/trailglass:"+appVersion) {
 		t.Fatal("unsafe chart defaults or unexpected image version")
@@ -226,7 +233,7 @@ func TestHelmEnterpriseRuntime(t *testing.T) {
 	// Remove new defaults to simulate upgrading a v5.0 release with --reuse-values.
 	legacy, r := render("--set", "redis.existingSecret=legacy,redis.secretKey=url,metrics.enabled=false",
 		"--set", "store.poolSize=null,store.caSecretKey=null,store.tlsCertKey=null,store.tlsKeyKey=null",
-		"--set", "credentialHeaders=null,graphqlPaths=null,mcpPaths=null,auditLog=null",
+		"--set", "credentialHeaders=null,graphqlPaths=null,mcpPaths=null,auditLog=null,budgetHistory=null",
 		"--set", "upstreamTLS=null,preserveHost=null,terminationGracePeriodSeconds=null,drainDelaySeconds=null,shutdownTimeoutSeconds=null")
 	if r.PreserveHost || r.DrainDelaySeconds != 5 || r.ShutdownTimeoutSeconds != 25 ||
 		!strings.Contains(legacy, "terminationGracePeriodSeconds: 35") || strings.Contains(legacy, "--upstream-") ||
@@ -245,6 +252,49 @@ func TestHelmEnterpriseRuntime(t *testing.T) {
 		strings.Contains(legacy, "--metrics-listen") || strings.Contains(legacy, "--store-tls-") || strings.Contains(legacy, "--store-ca-") {
 		t.Fatal("legacy Redis Secret or disabled metrics changed")
 	}
+	const historyDir = "/var/lib/trailglass/history"
+	history, r := render("--set", "budgetHistory.enabled=true,budgetHistory.maxBytes=67108864")
+	if r.BudgetHistoryDir != historyDir || r.BudgetHistoryMaxBytes != config.HistorySegmentBytes ||
+		!strings.Contains(history, "mkdir -p "+historyDir+"\n              chmod 0700 "+historyDir) ||
+		!strings.Contains(history, "initContainers:") || strings.Count(history, "mountPath: /var/lib/trailglass") != 2 {
+		t.Fatal("history alone must stage a private directory on the shared state volume")
+	}
+	invoke("budgetHistory.enabled", "template", "test", chart, "--set-string", "budgetHistory.enabled=false")
+	for _, size := range []string{"67108863", "1099511627777", "1.5", "invalid"} {
+		invoke("budgetHistory.maxBytes", "template", "test", chart, "--set", "budgetHistory.enabled=true,budgetHistory.maxBytes="+size)
+	}
+
+	const example = "../../examples/helm/values-api.yaml"
+	invoke("", "lint", chart, "-f", example)
+	api, r := render("-f", example)
+	if r.Mode != "shadow" || r.SessionCookie != "" || r.StoreURL != "" ||
+		!slices.Equal(r.CredentialHeaders, []string{"Authorization", "X-API-Key"}) ||
+		!slices.Equal(r.RouteTemplates, []string{"/api/customers", "/api/orders"}) ||
+		r.BudgetHistoryDir != historyDir || r.BudgetHistoryMaxBytes != config.DefaultHistoryBytes ||
+		r.RulesDir != "/var/lib/trailglass/rules" || !strings.Contains(api, "chmod 0700 "+historyDir) ||
+		!strings.Contains(api, "--store-url-file=/var/run/trailglass/store/store_url") ||
+		!strings.Contains(api, `secretName: "trailglass-store"`) || !strings.Contains(api, `secretName: "trailglass-keys"`) {
+		t.Fatal("unexpected API rollout configuration")
+	}
+	_, quoted, ok := strings.Cut(api, `  "behaviors.json": `)
+	line, _, _ := strings.Cut(quoted, "\n")
+	data, err := strconv.Unquote(line)
+	if !ok || err != nil {
+		t.Fatal("missing or invalid API rule pack", err)
+	}
+	packs, err := effectivePacks("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	packs["behaviors.json"].Data = []byte(data)
+	pack, err := rules.Compile(packs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := pack.DetectorRules().ExfilBudget; b.BlockScope != "route" || b.APIWarning != "observe" || b.BlockRecords != 500 {
+		t.Fatal("unexpected API export policy")
+	}
+
 	caOnly, r := render("--set", "redis.url=rediss://localhost:6379,store.caExistingSecret=ca")
 	if r.StoreURL != "rediss://localhost:6379" || !strings.Contains(caOnly, "--store-ca-file=/var/run/trailglass/store-ca/ca.crt") ||
 		strings.Contains(caOnly, "--store-tls-") || strings.Contains(caOnly, "--store-url-file") {

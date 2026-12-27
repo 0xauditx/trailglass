@@ -1,43 +1,48 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 380" width="1200" height="380" role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif">
-  <title id="title">How Trailglass enforces a 500-record budget</title>
-  <desc id="desc">Shield reserves page 10, forwards it and streams the response while counting records in the prefix and bytes in the stream. After settlement, Shield denies page 11 without calling the origin.</desc>
-  <rect width="1200" height="380" fill="#FAFAF9"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 464" width="1200" height="464" role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif">
+  <title id="title">How Trailglass enforces a route budget</title>
+  <desc id="desc">Page 10 returns 50 more customers, settling at 500 / 500. Shield refuses page 11 with 429 Too Many Requests · Retry-After · 0 origin hits. The same API key can still read orders.</desc>
+  <rect width="1200" height="464" fill="#FAFAF9"/>
   <g font-size="24" font-weight="700" fill="#18181B">
-    <text x="48" y="42">Client <tspan font-size="19" font-weight="400" fill="#52525B">(API key / session)</tspan></text>
+    <text x="48" y="42">Client <tspan font-size="19" font-weight="400" fill="#52525B">· API key A</tspan></text>
     <text x="600" y="42" text-anchor="middle" fill="#087F68">Trailglass Shield</text>
     <text x="1152" y="42" text-anchor="end">Origin API</text>
   </g>
-  <path d="M48 59H1152M48 334H1152" stroke="#E4E4E7" stroke-width="2"/>
-  <path d="M60 59V315M600 59V315M1140 59V165" stroke="#E4E4E7" stroke-width="2"/>
-  <path d="M1140 165V315" stroke="#E4E4E7" stroke-width="2" stroke-dasharray="6 7"/>
+  <path d="M48 60H1152M48 411H1152M60 60V393M600 60V393M1140 60V165M1140 326V393" stroke="#E4E4E7" stroke-width="2"/>
+  <path d="M1140 165V326" stroke="#E4E4E7" stroke-width="2" stroke-dasharray="6 7"/>
 
   <g font-size="20" text-anchor="middle" fill="#18181B">
-    <text x="330" y="91" font-family="Menlo, Consolas, monospace">GET /api/customers?page=10</text>
-    <text x="870" y="91">Reserve estimated page cost and forward</text>
-    <path d="M60 105H590l-10-6v12l10-6M600 105H1130l-10-6v12l10-6" stroke="#18181B" stroke-width="2"/>
-    <circle cx="60" cy="105" r="5"/>
-    <circle cx="600" cy="105" r="5"/>
-
-    <text x="870" y="148">200 OK · 50 records (gzip / JSON / CSV / SSE)</text>
-    <text x="330" y="148">Stream and count prefix records &amp; total bytes</text>
+    <text x="330" y="92" font-family="Menlo, Consolas, monospace">GET /api/customers?page=10</text>
+    <text x="870" y="92">Reserve 50 records and forward the request</text>
+    <path d="M60 106H590l-10-6v12l10-6M600 106H1130l-10-6v12l10-6" stroke="#18181B" stroke-width="2"/>
+    <circle cx="60" cy="106" r="5"/>
+    <circle cx="600" cy="106" r="5"/>
     <g fill="#087F68">
-      <path d="M1140 162H610l10-6v12l-10-6M600 162H70l10-6v12l-10-6" stroke="#087F68" stroke-width="2"/>
-      <circle cx="1140" cy="162" r="5"/>
-      <circle cx="600" cy="162" r="5"/>
-      <rect x="364" y="182" width="472" height="40" rx="4" fill="#FFFFFF" stroke="#E4E4E7"/>
-      <text x="600" y="209" font-weight="700">Ledger settled · 500 / 500 records observed</text>
+      <text x="870" y="143">200 OK · 50 records</text>
+      <text x="330" y="143">Stream the response and count records</text>
+      <path d="M1140 157H610l10-6v12l-10-6M600 157H70l10-6v12l-10-6" stroke="#087F68" stroke-width="2"/>
+      <circle cx="1140" cy="157" r="5"/>
+      <circle cx="600" cy="157" r="5"/>
     </g>
+    <rect x="348" y="176" width="504" height="44" rx="5" fill="#FFFFFF" stroke="#E4E4E7"/>
+    <text x="600" y="205" font-weight="700">500 / 500 records settled <tspan fill="#92400E">· Budget reached</tspan></text>
 
-    <text x="330" y="252" font-family="Menlo, Consolas, monospace">GET /api/customers?page=11</text>
-    <path d="M60 266H590l-10-6v12l10-6" stroke="#18181B" stroke-width="2"/>
-    <circle cx="60" cy="266" r="5"/>
+    <text x="330" y="251" font-family="Menlo, Consolas, monospace">GET /api/customers?page=11</text>
+    <path d="M60 265H590l-10-6v12l10-6" stroke="#18181B" stroke-width="2"/>
+    <circle cx="60" cy="265" r="5"/>
     <g fill="#B42318">
-      <text x="330" y="301" font-weight="700">403 Forbidden</text>
+      <text x="330" y="301" font-weight="700">429 Too Many Requests · Retry-After</text>
       <path d="M600 315H70l10-6v12l-10-6" stroke="#B42318" stroke-width="2"/>
       <circle cx="600" cy="315" r="5"/>
-      <text x="870" y="280" font-weight="700">0 origin hits</text>
+      <text x="870" y="274" font-weight="700">0 origin hits</text>
     </g>
-    <text x="870" y="306" fill="#52525B">Audit event emitted</text>
+    <text x="870" y="303" font-family="Menlo, Consolas, monospace" font-size="18" fill="#52525B">block_scope: route</text>
+
+    <text x="330" y="355" font-family="Menlo, Consolas, monospace">GET /api/orders</text>
+    <text x="870" y="355" font-weight="700" fill="#087F68">200 OK · same API key</text>
+    <path d="M60 369H590l-10-6v12l10-6M600 369H1130l-10-6v12l10-6" stroke="#18181B" stroke-width="2"/>
+    <circle cx="60" cy="369" r="5"/>
+    <circle cx="600" cy="369" r="5"/>
+    <path d="M1140 393H610l10-6v12l-10-6M600 393H70l10-6v12l-10-6" stroke="#087F68" fill="#087F68" stroke-width="2"/>
   </g>
-  <text x="600" y="364" text-anchor="middle" font-size="18" fill="#52525B">Bounded 64 KiB raw / 256 KiB gzip prefix inspection · Byte metering continues to EOF · Budgets limit subsequent requests.</text>
+  <text x="600" y="445" text-anchor="middle" font-size="19" fill="#52525B">Route mode limits one credential on one route. Identity mode returns 403 across routes for that credential.</text>
 </svg>
