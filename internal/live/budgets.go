@@ -335,6 +335,9 @@ func (r BudgetRow) ratio() float64 {
 func (r BudgetRow) urgency() int {
 	var would enforce.Action
 	if r.LastDecision != nil {
+		if r.LastDecision.Action == enforce.ActionBlock || r.LastDecision.Action == enforce.ActionDecoyIsolate {
+			return 3
+		}
 		if r.LastDecision.Outcome == "budget_reached" {
 			return 2
 		}

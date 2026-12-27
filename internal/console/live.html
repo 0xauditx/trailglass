@@ -67,7 +67,7 @@ main{padding:32px 0;display:grid;gap:22px;grid-template-columns:minmax(0,1fr)}
 .badge.muted{padding-inline:0;font-weight:500}
 .warning{border-radius:6px;padding:9px 12px;font-size:13px}
 .table,#stream{overflow:auto;scrollbar-width:thin;max-height:346px}
-.budget .table{max-height:336px}
+.budget .table{max-height:344px}
 table{width:100%;border-spacing:0;text-align:left;font-size:12px}
 th,td{padding:12px var(--pad);border-top:1px solid var(--border)}
 th{position:sticky;top:0;z-index:1;background:var(--surface-2);font:550 12px/1.4 system-ui,sans-serif;white-space:nowrap;padding-block:10px}
@@ -75,11 +75,12 @@ th{position:sticky;top:0;z-index:1;background:var(--surface-2);font:550 12px/1.4
 td{overflow-wrap:anywhere}
 td:last-child,th:last-child{text-align:right}
 td.route{width:32%;min-width:calc(43ch + 2 * var(--pad));font-weight:550}
-.budget td{padding-block:13px;font-size:13px}
+.budget td{padding-block:10px;font-size:13px}
 .budget td.route{width:27%;min-width:20ch}
 .budget td:nth-child(2){width:21%}
 .budget td:nth-child(3){min-width:19ch}
 .budget td:nth-child(4){min-width:14ch}
+.budget td:nth-child(5){white-space:nowrap}
 .budget td:last-child{width:20%;min-width:22ch}
 .budget .badge,.entry .badge{max-width:100%;white-space:normal}
 .budget td small{display:block;font:12px/1.55 system-ui,sans-serif}
