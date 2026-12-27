@@ -14,10 +14,16 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/0xauditx/trailglass/internal/budget"
 	"github.com/0xauditx/trailglass/internal/config"
 	"github.com/0xauditx/trailglass/internal/console"
+	"github.com/0xauditx/trailglass/internal/enforce"
+	"github.com/0xauditx/trailglass/internal/history"
 	"github.com/0xauditx/trailglass/internal/live"
+	"github.com/0xauditx/trailglass/internal/review"
+	"github.com/0xauditx/trailglass/internal/rules"
 )
 
 const schemaDir = "../../schemas"
@@ -268,4 +274,189 @@ func TestBudgetConsoleContract(t *testing.T) {
 			t.Fatal("missing decision")
 		}
 	}
+}
+
+// Check the complete vocabulary used by policy_review.schema.json against
+// actual CLI output, including nested objects, local refs and optional fields.
+func validateReview(t *testing.T, raw []byte) review.Report {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(schemaDir, "policy_review.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	var value any
+	var report review.Report
+	if json.Unmarshal(b, &doc) != nil || json.Unmarshal(raw, &value) != nil || json.Unmarshal(raw, &report) != nil {
+		t.Fatal("malformed review")
+	}
+	var check func(map[string]any, any)
+	check = func(s map[string]any, v any) {
+		t.Helper()
+		if ref, ok := s["$ref"].(string); ok {
+			s = doc["$defs"].(map[string]any)[strings.TrimPrefix(ref, "#/$defs/")].(map[string]any)
+		}
+		if c, ok := s["const"]; ok {
+			if v != c {
+				t.Fatal("version mismatch")
+			}
+			return
+		}
+		switch s["type"] {
+		case "object":
+			m, ok := v.(map[string]any)
+			if !ok || s["additionalProperties"] != false {
+				t.Fatal("expected closed object")
+			}
+			fields := s["properties"].(map[string]any)
+			for _, name := range s["required"].([]any) {
+				if _, ok := m[name.(string)]; !ok {
+					t.Fatal("missing field", name)
+				}
+			}
+			for k, child := range m {
+				schema, ok := fields[k].(map[string]any)
+				if !ok {
+					t.Fatal("unexpected field", k)
+				}
+				check(schema, child)
+			}
+		case "array":
+			a, ok := v.([]any)
+			if !ok {
+				t.Fatal("expected array")
+			}
+			for i, child := range a {
+				check(s["items"].(map[string]any), child)
+				if s["uniqueItems"] == true && slices.Contains(a[:i], child) {
+					t.Fatal("duplicate reason")
+				}
+			}
+		case "string":
+			text, ok := v.(string)
+			if !ok || text == "" {
+				t.Fatal("expected nonempty string")
+			}
+		case "boolean":
+			if _, ok := v.(bool); !ok {
+				t.Fatal("expected boolean")
+			}
+		case "integer":
+			n, ok := v.(float64)
+			if !ok || n < s["minimum"].(float64) || n != float64(int64(n)) {
+				t.Fatal("expected nonnegative integer")
+			}
+		default:
+			t.Fatal("unsupported review schema")
+		}
+	}
+	check(doc, value)
+	return report
+}
+
+func TestPolicyReviewSchemaAndGates(t *testing.T) {
+	cfg, err := config.LoadRuntime(strings.NewReader(`{"budget_history_dir":"capture","budget_history_max_bytes":67108864}`))
+	if err != nil || cfg.BudgetHistoryMaxBytes != history.SegmentBytes {
+		t.Fatal("history config")
+	}
+	for _, raw := range []string{`{"budget_history_max_bytes":0}`, `{"budget_history_dir":"-"}`, `{"budget_history_max_bytes":1099511627777}`} {
+		if _, err := config.LoadRuntime(strings.NewReader(raw)); err == nil {
+			t.Fatal("invalid history config")
+		}
+	}
+	flags, _, err := runtimeFlags("shield", []string{"--budget-history-dir", "capture", "--budget-history-max-bytes", "67108864"})
+	if err != nil || flags.BudgetHistoryDir != cfg.BudgetHistoryDir || flags.BudgetHistoryMaxBytes != cfg.BudgetHistoryMaxBytes {
+		t.Fatal("history flags")
+	}
+	pack, err := rules.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := t.TempDir()
+	b, err := os.ReadFile("../../rules/behaviors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := strings.Replace(string(b), `"route_overrides": []`, `"route_overrides": [{"path_prefix":"/api/new","challenge_records":1,"block_records":2,"challenge_pages":3,"block_pages":4}]`, 1)
+	if err = os.WriteFile(filepath.Join(candidate, "behaviors.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "history")
+	w, err := history.Open(history.Options{Dir: dir, Rules: pack, Mode: enforce.ModeShadow, PlanTTL: time.Minute, Templates: []string{"/api/new"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	client := enforce.Target{Tenant: "tenant", Scope: enforce.Session, Ref: "test"}
+	d := enforce.DecisionRecord{Mode: enforce.ModeShadow, Action: enforce.ActionAllow}
+	facts := budget.Facts{Method: "GET", Eligible: true, API: true}
+	for i, records := range []int{1, 10, 10} {
+		id := strconv.Itoa(i)
+		w.Admit(id, client, "/api/new", facts, false, false, pack, d)
+		w.Observe(id, history.Response{Status: 200, Records: records, Bytes: 100})
+	}
+	facts.PageSize = 3
+	w.Admit("large", client, "/api/new", facts, false, true, pack, d)
+	w.Reserve("large", true, d)
+	w.Settle("large", 2, true)
+	w.Observe("large", history.Response{Status: 200, Records: 2, Bytes: 10})
+	// Force an identity block for a different client under the candidate.
+	client.Ref = "two"
+	w.Admit("block", client, "/api/new", facts, false, true, pack, d)
+	w.Reserve("block", true, d)
+	w.Settle("block", 1, true)
+	w.Observe("block", history.Response{Status: 200, Records: 1, Bytes: 9})
+	client.Ref = "three"
+	w.Admit("missing", client, "/not-mapped", facts, false, false, pack, d)
+	w.Drop()
+	c, err := live.New(live.Options{History: w})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	server, err := console.MetricsServer("127.0.0.1:0", c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addHistoryMetrics(server, w)
+	rec := httptest.NewRecorder()
+	server.Handler.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	if !strings.Contains(rec.Body.String(), "trailglass_live_budget_history_drops_total 1\n") || c.Snapshot().Counters["budget_history_drops"] != 1 {
+		t.Fatal("drop counter missing")
+	}
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"policy", "review", "--history", dir}
+	out, _ := runCLI(t, 0, append(args, "--json")...)
+	if r := validateReview(t, []byte(out)); r.Candidate != nil || r.Baseline.Allowed != 6 {
+		t.Fatal(r)
+	}
+	args = append(args, "--candidate-dir", candidate, "--base-dir", t.TempDir(), "--routes", filepath.Join(dir, "routes.json"))
+	for _, gate := range []string{"--fail-on-block", "--fail-on-challenge", "--fail-on-new-denial", "--require-complete"} {
+		out, _ := runCLI(t, 3, append(args, "--json", gate)...)
+		r := validateReview(t, []byte(out))
+		if r.Candidate == nil || r.Candidate.Challenged != 3 || r.Candidate.IdentityBlocked != 1 || r.NewlyDeniedIdentities != 1 || r.Coverage.Complete ||
+			r.Coverage.Dropped != 1 || r.Coverage.Missing != 1 || r.Coverage.Unmapped != 1 || !slices.Contains(r.Coverage.Reasons, "unresolved_route_override") {
+			t.Fatal(gate, r)
+		}
+	}
+	file := filepath.Join(t.TempDir(), "report")
+	runCLI(t, 3, append(args, "--require-complete", "--output", file)...)
+	text, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(text), "Dry run only") {
+		t.Fatal("missing text report")
+	}
+	for line := range strings.Lines(string(text)) {
+		if len([]rune(strings.TrimSuffix(line, "\n"))) > 80 {
+			t.Fatal("long review line")
+		}
+	}
+	runCLI(t, 1, append(args, "--output", file)...)
+	runCLI(t, 2, "policy", "review")
+	runCLI(t, 2, append(args, "--unknown")...)
+	if err = os.WriteFile(filepath.Join(dir, "routes.json"), []byte(`{"schema_version":"9.0","routes":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runCLI(t, 2, args...)
 }

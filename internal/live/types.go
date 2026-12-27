@@ -8,6 +8,7 @@ import (
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/engine"
 	"github.com/0xauditx/trailglass/internal/evidence"
+	"github.com/0xauditx/trailglass/internal/history"
 	"github.com/0xauditx/trailglass/internal/inspect"
 	"github.com/0xauditx/trailglass/internal/rules"
 	"github.com/0xauditx/trailglass/internal/store"
@@ -145,6 +146,8 @@ type LiveSnapshot struct {
 }
 
 type Options struct {
+	// History is caller-owned. Close after the coordinator drains its workers.
+	History *history.Writer
 	// Log may run on a shard. It must copy retained data and never block.
 	AuditLog interface {
 		Log(Decision)

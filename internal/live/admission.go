@@ -4,44 +4,22 @@ import (
 	"context"
 	"time"
 
+	"github.com/0xauditx/trailglass/internal/budget"
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/rules"
 	"github.com/0xauditx/trailglass/internal/store"
 )
 
-type BudgetKind string
+type BudgetKind = budget.BudgetKind
+type BudgetDenial = budget.BudgetDenial
 
 const (
-	BudgetRecords         BudgetKind = "records"
-	BudgetBytes           BudgetKind = "bytes"
-	BudgetPages           BudgetKind = "pages"
-	BudgetInflight        BudgetKind = "inflight"
-	BudgetRequestTooLarge BudgetKind = "request_too_large"
+	BudgetRecords         = budget.BudgetRecords
+	BudgetBytes           = budget.BudgetBytes
+	BudgetPages           = budget.BudgetPages
+	BudgetInflight        = budget.BudgetInflight
+	BudgetRequestTooLarge = budget.BudgetRequestTooLarge
 )
-
-// BudgetDenial is populated only for route-scoped export limits.
-type BudgetDenial struct {
-	Kind       BudgetKind
-	RetryAfter time.Duration
-	Scope      string
-}
-
-func (b *BudgetDenial) include(kind BudgetKind, wait time.Duration) {
-	if b.Kind == BudgetRequestTooLarge {
-		return
-	}
-	switch kind {
-	case BudgetRequestTooLarge:
-		wait = 0
-	case BudgetInflight:
-		wait = time.Second
-	default:
-		wait = (1 + (max(time.Second, wait)-1)/time.Second) * time.Second
-	}
-	if kind == BudgetRequestTooLarge || wait > b.RetryAfter {
-		*b = BudgetDenial{Kind: kind, Scope: "route", RetryAfter: wait}
-	}
-}
 
 // Admission pins the mode, rule pack and any outstanding lease until observation.
 // Neither the audit stream nor remediation callbacks receive the lease.

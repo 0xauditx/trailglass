@@ -220,9 +220,11 @@ func (m *Memory) reserve(q BudgetReservation) (BudgetGrant, error) {
 	if !q.valid() {
 		return BudgetGrant{}, ErrInvalid
 	}
-	now := time.Now()
+	return m.reserveAt(q, time.Now(), q.lease())
+}
+
+func (m *Memory) reserveAt(q BudgetReservation, now time.Time, lease BudgetLease) (BudgetGrant, error) {
 	full := m.full(now)
-	lease := q.lease()
 	b, exists := m.budgets[lease.Key]
 	if !now.Before(b.ExpiresAt) {
 		next := budget{WindowID: lease.WindowID, Window: q.Window, ExpiresAt: now.Add(q.Window), Pending: make(map[string]int64)}
@@ -247,6 +249,9 @@ func (m *Memory) reserve(q BudgetReservation) (BudgetGrant, error) {
 		// Existing version-1 snapshots have aggregate counts only.
 		b.Pending = make(map[string]int64)
 		b.WindowID, b.Window = lease.WindowID, q.Window
+	}
+	if _, duplicate := b.Pending[lease.ID]; duplicate {
+		return BudgetGrant{}, ErrInvalid
 	}
 	lease.WindowID = b.WindowID
 	b.Pending[lease.ID] = lease.Reserved
@@ -284,12 +289,17 @@ func (m *Memory) settle(key, windowID, id string, window time.Duration, reserved
 	if !lease.valid() || actual < 0 {
 		return 0, ErrInvalid
 	}
+	return m.settleAt(lease, actual, time.Now())
+}
+
+func (m *Memory) settleAt(lease BudgetLease, actual int64, now time.Time) (int64, error) {
+	reserved := lease.Reserved
 	current := m.budgets[lease.Key]
 	b := &current
 	if b.WindowID != lease.WindowID {
 		b = b.Previous
 	}
-	if b == nil || b.WindowID != lease.WindowID || !time.Now().Before(b.deadline()) {
+	if b == nil || b.WindowID != lease.WindowID || !now.Before(b.deadline()) {
 		return 0, nil
 	}
 	// Consume the outstanding token instead of accumulating settled IDs.

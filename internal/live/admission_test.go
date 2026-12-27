@@ -180,7 +180,7 @@ func TestCombinedBudgetWait(t *testing.T) {
 		c := create(t, Options{Mode: enforce.ModeEnforce, Rules: routeRules(t), Budgets: db, Timeout: time.Second})
 		r := RequestFacts{Tenant: "t", SessionRef: "reader", Method: "GET", RouteTemplate: "/api/export", pack: c.Rules()}
 		a := Admission{Decision: Decision{Action: enforce.ActionBlock, WouldAction: enforce.ActionBlock}}
-		a.Budget.include(BudgetBytes, tc.local)
+		a.Budget.Include(BudgetBytes, tc.local)
 		c.reserve(t.Context(), r, &a)
 		if a.Decision.Degraded || a.Budget.RetryAfter != tc.want || a.Budget.Kind != tc.kind {
 			t.Fatal(a.Budget)
@@ -218,5 +218,18 @@ func TestResponseBlockRequiresBothModes(t *testing.T) {
 				t.Fatal("delayed settlement gained enforcement authority or lost observation", s.Counters, blocks, p)
 			}
 		})
+	}
+}
+
+func TestEffectiveLimitsForNormalizedRoute(t *testing.T) {
+	e := rules.ExfilBudget{Limits: rules.Limits{BlockRecords: 100}, RouteOverrides: []rules.RouteOverride{
+		{PathPrefix: "/api/teams/{team}/", Limits: rules.Limits{BlockRecords: 2}},
+		{PathPrefix: "/api/", Limits: rules.Limits{BlockRecords: 10}},
+	}}
+	if prefix, l := EffectiveLimitsForRoute("/api/teams/{team}/files", e); prefix != "/api/teams/{team}/" || l.BlockRecords != 2 {
+		t.Fatal("lost the longest explicit prefix")
+	}
+	if prefix, l := EffectiveLimitsForRoute("/other", e); prefix != "" || l != e.Limits {
+		t.Fatal("lost default limits")
 	}
 }

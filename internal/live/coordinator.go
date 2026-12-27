@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/0xauditx/trailglass/internal/budget"
 	"github.com/0xauditx/trailglass/internal/config"
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/engine"
@@ -99,6 +100,11 @@ type Coordinator struct {
 	invalid, wouldBlock, wouldChallenge, overflow atomic.Uint64
 	// Each shard owns its cache. The index is immutable once New returns.
 	mcp map[*worker]*state.Cache[*mcpWindow]
+}
+
+// RouteCapacity is the per-tenant quota on a single worker.
+func RouteCapacity(cfg config.Config) int {
+	return max(1, int(float64(max(1, cfg.MaxActiveSessions/len(Coordinator{}.shards)))*cfg.MaxTenantShare))
 }
 
 func New(o Options) (*Coordinator, error) {
@@ -284,6 +290,9 @@ func (c *Coordinator) settleLease(lease store.BudgetLease, actual int64) int64 {
 	if err != nil {
 		c.storeErrors.Add(1)
 		c.settlementErrors.Add(1)
+		if h := c.opt.History; h != nil {
+			h.Drop()
+		}
 		return 0
 	}
 	return used
@@ -295,6 +304,9 @@ func (c *Coordinator) ObserveAdmission(a Admission, r ResponseFacts) {
 	var settled int64
 	if a.HasLease() {
 		settled = c.settleLease(a.lease, int64(max(0, r.RecordCount)))
+	}
+	if h := c.opt.History; h != nil && c.ledger.BudgetStore != nil {
+		h.Settle(r.RequestID, r.RecordCount, a.HasLease())
 	}
 	r.ExemptDetectors = slices.Clone(r.ExemptDetectors)
 	// Inspection has completed even if the observation queue is saturated.
@@ -316,11 +328,14 @@ func (c *Coordinator) ObserveAdmission(a Admission, r ResponseFacts) {
 		r.RequestID = rand.Text()
 	}
 	select {
-	case <-c.stop:
-		c.dropped.Add(1)
 	case c.shard(r.Tenant) <- job{resp: &r, pack: a.pack, mode: a.Mode, settled: settled}:
+		return
+	case <-c.stop:
 	default:
-		c.dropped.Add(1)
+	}
+	c.dropped.Add(1)
+	if h := c.opt.History; h != nil {
+		h.Drop()
 	}
 }
 
@@ -428,20 +443,21 @@ func (c *Coordinator) apply(d *Decision, r RequestFacts, reason string) {
 	// In particular, D11 must only reject the current RPC.
 	d.ExpiresAt = time.Time{}
 	d.BudgetScope, d.BudgetUnit, d.Outcome = "", "", ""
-	if reason == enforce.ExfilBlock || reason == enforce.ExfilChallenge {
-		e := r.pack.DetectorRules().ExfilBudget
-		d.BudgetScope = e.BlockScope
-		d.BudgetUnit = string(BudgetRecords)
-		if reason == enforce.ExfilBlock && e.BlockScope == "route" {
-			return
+	ttl := c.opt.Engine.PlanTTL.Std()
+	if detector.ID == "D10" {
+		var e rules.ExfilBudget
+		if reason == enforce.ExfilBlock || reason == enforce.ExfilChallenge {
+			e = r.pack.DetectorRules().ExfilBudget
+			d.BudgetScope = e.BlockScope
+			d.BudgetUnit = string(BudgetRecords)
 		}
-		if reason == enforce.ExfilChallenge && r.advisory(e) {
-			d.Action, d.WouldAction = enforce.ActionAllow, enforce.ActionAllow
+		result := r.budgetFacts().Resolve(e, d.Mode, reason, ttl)
+		d.Action, d.WouldAction, ttl = result.Action, result.Would, result.TTL
+		if result.Warning {
 			d.Outcome = "warning_only"
 		}
 	}
-	if d.WouldAction == enforce.ActionBlock && detector.PersistentTTL {
-		ttl := c.opt.Engine.PlanTTL.Std()
+	if d.WouldAction == enforce.ActionBlock && detector.PersistentTTL && ttl > 0 {
 		d.ExpiresAt = time.Now().UTC().Add(ttl)
 		if d.Action == enforce.ActionBlock && !c.block(enforce.Target{Tenant: d.TenantRef, Scope: d.Scope, Ref: d.TargetRef}, ttl, reason) {
 			d.Degraded = true
@@ -450,6 +466,9 @@ func (c *Coordinator) apply(d *Decision, r RequestFacts, reason string) {
 }
 
 func (c *Coordinator) fallback(r RequestFacts) Decision {
+	if h := c.opt.History; h != nil {
+		h.Drop()
+	}
 	// No exemptible detector ran for this decision.
 	r.ExemptionID = ""
 	d := c.base(r)
@@ -501,17 +520,23 @@ func (c *Coordinator) Admit(ctx context.Context, r RequestFacts) Admission {
 	if r.ExemptionID != "" && len(r.ExemptDetectors) > 0 {
 		c.exemptionHits.Add(1)
 	}
+	if c.opt.History != nil && r.RequestID == "" {
+		r.RequestID = rand.Text()
+	}
 	a := c.dispatch(ctx, r)
 	a.pack, a.Mode = r.pack, a.Decision.Mode
 	d := &a.Decision
 	// A local denial may coincide with a longer shared window. The same
 	// single ledger operation then checks availability without taking a slot.
-	checkShared := d.Action == enforce.ActionAllow || a.Budget.Kind != "" && a.Budget.Kind != BudgetRequestTooLarge
+	checkShared := (budget.Decision{Action: d.Action}).CheckLedger(a.Budget)
 	if checkShared && c.ledger.BudgetStore != nil && !r.exempts("D10") && !d.Degraded && r.WorkloadClass != "authorized_batch" && !c.exempt(r) {
 		c.reserve(ctx, r, &a)
 	}
 
 	setBudgetOutcome(d, a.Budget)
+	if h := c.opt.History; h != nil && c.ledger.BudgetStore != nil {
+		h.Reserve(r.RequestID, a.HasLease(), *d)
+	}
 	switch d.Action {
 	case enforce.ActionBlock:
 		c.blocked.Add(1)

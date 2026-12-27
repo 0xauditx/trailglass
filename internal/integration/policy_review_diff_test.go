@@ -1,0 +1,258 @@
+package integration_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/0xauditx/trailglass/internal/config"
+	"github.com/0xauditx/trailglass/internal/enforce"
+	"github.com/0xauditx/trailglass/internal/history"
+	"github.com/0xauditx/trailglass/internal/live"
+	"github.com/0xauditx/trailglass/internal/review"
+	"github.com/0xauditx/trailglass/internal/rules"
+	"github.com/0xauditx/trailglass/internal/shield"
+	"github.com/0xauditx/trailglass/internal/store"
+	embedded "github.com/0xauditx/trailglass/rules"
+)
+
+func reviewPack(t *testing.T, scope, warning string, challenge, block int) *rules.Snapshot {
+	t.Helper()
+	raw, err := embedded.Builtin.ReadFile("behaviors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := strings.NewReplacer(
+		`"d10_exfil_budget": {`, fmt.Sprintf(`"d10_exfil_budget":{"block_scope":%q,"api_warning":%q,`, scope, warning),
+		`"challenge_records": 250`, fmt.Sprintf(`"challenge_records": %d`, challenge),
+		`"block_records": 500`, fmt.Sprintf(`"block_records": %d`, block),
+		`"challenge_pages": 15`, `"challenge_pages": 2`,
+		`"block_pages": 30`, `"block_pages": 3`,
+		`"max_inflight_per_scope": 8`, `"max_inflight_per_scope": 1`,
+		`"route_overrides": []`, `"route_overrides":[{"path_prefix":"/api/special/","challenge_pages":5,"block_pages":10,"challenge_records":50,"block_records":100,"challenge_bytes":4,"block_bytes":6}]`,
+		`"exemptions": []`, `"exemptions":[{"id":"scheduled","paths":["/api/exempt"],"detectors":["D10"],"reason":"scheduled export"}]`,
+	).Replace(string(raw))
+	dir := t.TempDir()
+	if err = os.WriteFile(filepath.Join(dir, "behaviors.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pack, err := rules.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pack
+}
+
+type trafficStep struct {
+	client, path string
+	records      int
+}
+
+var workload = []trafficStep{
+	{"parallel", "/api/items?hold=1", 1},
+	{"parallel", "/api/items", 1}, // same credential, first response still held
+	{"parallel", "/api/items", 1},
+	{"reader", "/api/items", 2},
+	{"reader", "/api/items", 2}, // advisory warning, reaches base limit
+	{"reader", "/api/items", 1},
+	{"reader", "/api/other", 1},
+	{"pages", "/api/pages?page=1", 1},
+	{"pages", "/api/pages?page=1", 1},
+	{"pages", "/api/pages?page=2", 2},
+	{"pages", "/api/pages?page=3", 1},
+	{"bytes", "/api/special/private-slug", 3},
+	{"bytes", "/api/special/private-slug", 1},
+	{"large", "/api/items?limit=5", 2}, // extra exposure for the candidate
+	{"large", "/api/items?limit=5", 2},
+	{"browser", "/api/items", 2},
+	{"browser", "/api/items", 1},
+	{"job", "/api/exempt?limit=500", 10},
+	{"job", "/api/exempt?limit=500", 10},
+	{"ttl", "/api/items", 6}, // identity block installed on response
+	{"ttl", "/api/other", 1},
+	{"ttl", "/api/exempt", 1}, // active restrictions precede exemptions
+	{"ttl", "/api/other", 1},  // after PlanTTL
+}
+
+type delivery struct {
+	result         review.Outcome
+	records, bytes int64
+}
+
+func driveReview(t *testing.T, pack *rules.Snapshot, mode enforce.Mode, dir string) ([]delivery, uint64) {
+	t.Helper()
+	const ttl = 250 * time.Millisecond
+	started, release := make(chan struct{}), make(chan struct{})
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("hold") == "1" {
+			close(started)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			case <-time.After(3 * time.Second):
+				http.Error(w, "timeout", 504)
+				return
+			}
+		}
+		n, _ := strconv.Atoi(r.Header.Get("X-Count"))
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, "["+strings.Repeat("0,", n-1)+"0]")
+	}))
+	defer origin.Close()
+	templates := []string{"/api/items", "/api/pages", "/api/other", "/api/exempt"}
+	db := store.NewMemory(128)
+	defer db.Close()
+	cfg := config.Default()
+	cfg.PlanTTL = config.Duration(ttl)
+	opts := live.Options{Engine: cfg, Rules: pack, Mode: mode, Budgets: db, Timeout: time.Second}
+	if dir != "" {
+		h, err := history.Open(history.Options{Dir: dir, Rules: pack, Templates: templates, PlanTTL: ttl, Mode: mode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := h.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
+		opts.History = h
+	}
+	c, err := live.New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	proxy, err := shield.New(origin.URL, shield.Config{Rules: pack, Tenant: "test", Templates: templates, CredentialHeaders: []string{"Authorization"}}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.Close()
+	do := func(step trafficStep) *httptest.ResponseRecorder {
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+		defer cancel()
+		r := httptest.NewRequestWithContext(ctx, "GET", step.path, nil)
+		r.Header.Set("Authorization", "Bearer synthetic-"+step.client)
+		r.Header.Set("X-Count", strconv.Itoa(step.records))
+		if step.client == "browser" {
+			r.Header.Set("Accept", "text/html")
+		}
+		w := httptest.NewRecorder()
+		proxy.ServeHTTP(w, r)
+		return w
+	}
+	out := make([]delivery, len(workload))
+	capture := func(i int, w *httptest.ResponseRecorder, prior uint64) {
+		step := workload[i]
+		d := &out[i]
+		switch w.Code {
+		case 200:
+			d.result.Action = enforce.ActionAllow
+			d.result.Warning = c.MetricsSnapshot().D10APIWarnings > prior
+			var rows []int
+			if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil || len(rows) != step.records {
+				t.Fatal(i, "unexpected delivery")
+			}
+			d.records, d.bytes = int64(len(rows)), int64(w.Body.Len())
+		case 429:
+			if w.Header().Get("X-Trailglass-Challenge") != "" {
+				d.result.Action = enforce.ActionChallenge
+			} else {
+				d.result.Action = enforce.ActionBlock
+				d.result.RouteLimited = true
+			}
+		case 403:
+			d.result.Action = enforce.ActionBlock
+			d.result.CrossRoute = step.client == "ttl" && step.path != "/api/items"
+		default:
+			t.Fatal(i, w.Code)
+		}
+		if mode == enforce.ModeShadow && w.Code != 200 {
+			t.Fatal("shadow refused", i)
+		}
+	}
+	first := make(chan *httptest.ResponseRecorder, 1)
+	go func() { first <- do(workload[0]) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first admission did not reach origin")
+	}
+	second := do(workload[1])
+	close(release)
+	capture(0, <-first, 0)
+	capture(1, second, 0)
+	for i := 2; i < len(workload); i++ {
+		if i == len(workload)-1 {
+			time.Sleep(ttl + 100*time.Millisecond)
+		}
+		prior := c.MetricsSnapshot().D10APIWarnings
+		capture(i, do(workload[i]), prior)
+	}
+	snapshot := c.Snapshot()
+	if snapshot.Degraded != 0 || snapshot.Counters["observation_drops"] != 0 {
+		t.Fatal("incomplete run")
+	}
+	return out, snapshot.Counters["d10_budget_reached"]
+}
+
+func TestPolicyReviewDifferential(t *testing.T) {
+	base := reviewPack(t, "route", "observe", 2, 4)
+	candidate := reviewPack(t, "identity", "pow", 3, 6)
+	a, baseReached := driveReview(t, base, enforce.ModeEnforce, "")
+	b, candidateReached := driveReview(t, candidate, enforce.ModeEnforce, "")
+	dir := filepath.Join(t.TempDir(), "history")
+	driveReview(t, base, enforce.ModeShadow, dir)
+	var gotA, gotB []review.Outcome
+	indices := map[uint64]int{}
+	deliveries := 0
+	report, err := review.Run(review.Options{History: dir, Candidate: candidate, OnDelivery: func(seq uint64, x, y review.Delivery) {
+		i, ok := indices[seq]
+		if !ok || i >= len(a) || x.Records != a[i].records || x.Bytes != a[i].bytes || y.Records != b[i].records || y.Bytes != b[i].bytes {
+			t.Fatalf("response %d: delivery differs from Shield", i)
+		}
+		deliveries++
+	}, OnDecision: func(seq uint64, x, y review.Outcome) {
+		indices[seq] = len(gotA)
+		gotA = append(gotA, x)
+		gotB = append(gotB, y)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.Coverage.Complete || deliveries != len(a) || len(gotA) != len(a) || report.Candidate == nil {
+		t.Fatal(report)
+	}
+	var extraRecords, extraBytes int64
+	var deliveredA, deliveredB, bytesA, bytesB int64
+	for i := range workload {
+		if a[i].result != gotA[i] || b[i].result != gotB[i] {
+			t.Errorf("request %d: enforce %+v / %+v, replay %+v / %+v", i, a[i].result, b[i].result, gotA[i], gotB[i])
+		}
+		deliveredA += a[i].records
+		deliveredB += b[i].records
+		bytesA += a[i].bytes
+		bytesB += b[i].bytes
+		if a[i].result.Action != enforce.ActionAllow {
+			extraRecords += b[i].records
+			extraBytes += b[i].bytes
+		}
+	}
+	x, y := report.Baseline, *report.Candidate
+	if x.Records != deliveredA || y.Records != deliveredB || x.Bytes != bytesA || y.Bytes != bytesB ||
+		report.AdditionalRecords != extraRecords || report.AdditionalBytes != extraBytes || extraRecords == 0 || report.NewlyDeniedIdentities == 0 ||
+		x.BudgetReached != int(baseReached) || y.BudgetReached != int(candidateReached) || x.BudgetReached == 0 ||
+		x.Warnings == 0 || x.RouteLimited == 0 || y.CrossRouteDenials != 2 || y.Challenged == 0 || y.IdentityBlocked == 0 ||
+		!slices.ContainsFunc(report.Changes, func(c review.Change) bool { return c.Field == "api_warning" }) {
+		t.Fatalf("incorrect impact %+v / %+v, exposure %d / %d, newly denied %d", x, y, report.AdditionalRecords, report.AdditionalBytes, report.NewlyDeniedIdentities)
+	}
+}

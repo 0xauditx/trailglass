@@ -7,10 +7,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/0xauditx/trailglass/internal/budget"
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/engine"
 	"github.com/0xauditx/trailglass/internal/event"
 	"github.com/0xauditx/trailglass/internal/evidence"
+	"github.com/0xauditx/trailglass/internal/history"
 	"github.com/0xauditx/trailglass/internal/rules"
 	"github.com/0xauditx/trailglass/internal/state"
 )
@@ -190,6 +192,9 @@ func (w *worker) track(tenant, scopeKey, template, id, denial string, now time.T
 }
 
 func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, admittedMode enforce.Mode, settled int64, now time.Time) {
+	if h := w.c.opt.History; h != nil {
+		h.Observe(r.RequestID, history.Response{Records: max(0, r.RecordCount), Bytes: max(0, r.BytesObserved), Status: r.Status, Truncated: r.Truncated, Skipped: r.SkippedReason != "" || r.RecordCount < 0 || r.BytesObserved < 0})
+	}
 	client := RequestFacts{
 		pack: pack, admittedMode: admittedMode,
 		ExemptionID: r.ExemptionID, ExemptDetectors: r.ExemptDetectors,
@@ -234,22 +239,20 @@ func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, admittedMode enf
 		client.RouteTemplate = r.RouteTemplate
 		if r.RecordCount > 0 || settled > 0 || r.BytesObserved > 0 {
 			reason, signal := w.exfil(client, r.RecordCount, settled, r.BytesObserved, now, cfg.ExfilBudget)
-			if reason == enforce.ExfilBlock {
-				if cfg.ExfilBudget.BlockScope != "route" {
-					w.responseBlock(client, reason, signal.unit)
-				} else if r.Status >= 200 && r.Status < 300 {
-					// This response was delivered. Only a later refusal is a block.
-					w.c.budgetReached.Add(1)
-					unit := signal.Kind
-					if unit == "" {
-						unit = signal.unit
-					}
-					w.c.budgetDecision(&client, &Decision{
-						DecidedAt: now, Mode: admittedMode, DetectorID: "D10",
-						Action: enforce.ActionAllow, WouldAction: enforce.ActionAllow,
-						BudgetScope: "route", BudgetUnit: string(unit), Outcome: "budget_reached",
-					})
+			if ttl, reached := budget.Response(cfg.ExfilBudget, reason, r.Status, w.c.opt.Engine.PlanTTL.Std()); ttl > 0 {
+				w.responseBlock(client, reason, signal.Unit)
+			} else if reached {
+				// This response was delivered. Only a later refusal is a block.
+				w.c.budgetReached.Add(1)
+				unit := signal.Kind
+				if unit == "" {
+					unit = signal.Unit
 				}
+				w.c.budgetDecision(&client, &Decision{
+					DecidedAt: now, Mode: admittedMode, DetectorID: "D10",
+					Action: enforce.ActionAllow, WouldAction: enforce.ActionAllow,
+					BudgetScope: "route", BudgetUnit: string(unit), Outcome: "budget_reached",
+				})
 			}
 		}
 	}
@@ -267,7 +270,7 @@ func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, admittedMode enf
 }
 
 func (w *worker) decide(r RequestFacts, now time.Time) Admission {
-	var denial budgetSignal
+	var denial budget.Signal
 	c := w.c
 	r.HeaderMismatch = r.HeaderMismatch || r.ProxyMITMSuspected
 	if r.HoneyKeyValid {
@@ -320,8 +323,8 @@ func (w *worker) decide(r RequestFacts, now time.Time) Admission {
 			d.EvidenceRefs = []string{r.MarkerRef}
 		}
 		c.apply(&d, r, reason)
-		if denial.unit != "" {
-			d.BudgetUnit = string(denial.unit)
+		if denial.Unit != "" {
+			d.BudgetUnit = string(denial.Unit)
 		}
 	}
 	if d.Action == enforce.ActionDecoyIsolate && r.IssuedMarkerRef != "" {
@@ -330,6 +333,14 @@ func (w *worker) decide(r RequestFacts, now time.Time) Admission {
 	}
 	if r.HeaderMismatch && !r.exempts("D07") && d.DetectorID != "D07" {
 		d.ReasonCodes = append(d.ReasonCodes, enforce.Mismatch)
+	}
+	if h := c.opt.History; h != nil {
+		f := r.budgetFacts()
+		f.API = r.apiRoute()
+		exempt := r.exempts("D10") || r.WorkloadClass == "authorized_batch" || c.exempt(r)
+		local := d
+		setBudgetOutcome(&local, denial.BudgetDenial)
+		h.Admit(r.RequestID, r.target(), r.RouteTemplate, f, exempt, c.ledger.BudgetStore != nil, r.pack, local)
 	}
 	return Admission{Decision: d, Budget: denial.BudgetDenial}
 }

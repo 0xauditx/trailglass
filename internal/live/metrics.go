@@ -16,7 +16,7 @@ type MetricsSnapshot struct {
 	PoWSolved, Degraded, WouldBlock, WouldChallenge                      uint64
 	ObservationDrops, InvalidEvents, BlockCapacityErrors                 uint64
 	ExemptionHits, MarkerCorrelationRevocations                          uint64
-	ActionDrops, AuditLogDrops, StoreErrors                              uint64
+	ActionDrops, AuditLogDrops, StoreErrors, BudgetHistoryDrops          uint64
 	D10Responses, D10SensitiveKeyHits, D10RecordsInspected               uint64
 	D10ExfilBlocks, D10SettlementErrors                                  uint64
 	D10APIWarnings, D10BudgetReached, D10RouteDenials, D10IdentityBlocks uint64
@@ -60,6 +60,9 @@ func (c *Coordinator) MetricsSnapshot() MetricsSnapshot {
 	for i := range c.duration {
 		count += c.duration[i].Load()
 		m.DecideDuration[i] = count
+	}
+	if h := c.opt.History; h != nil {
+		m.BudgetHistoryDrops = h.Dropped()
 	}
 	if c.opt.AuditLog != nil {
 		m.AuditLogDrops = c.opt.AuditLog.Dropped()
@@ -144,6 +147,7 @@ func (m *MetricsSnapshot) populate(s *LiveSnapshot) {
 	s.Counters["d10_identity_blocks"] = m.D10IdentityBlocks
 	s.Counters["action_drops"] = m.ActionDrops
 	s.Counters["audit_log_drops"] = m.AuditLogDrops
+	s.Counters["budget_history_drops"] = m.BudgetHistoryDrops
 	s.Counters["store_errors"] = m.StoreErrors
 	if m.StoreSyncError {
 		s.Counters["store_sync_error"] = 1
