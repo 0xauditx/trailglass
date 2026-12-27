@@ -161,6 +161,7 @@ func learnCommand(args []string) error {
 	table := tabwriter.NewWriter(&summary, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(table, "ROUTE\tSAMPLES\tCOMPLETE\tTRUNCATED\tSKIPPED\tP95/MAX BYTES\tP99/MAX\tRECORDS CHALLENGE/BLOCK\tPAGES CHALLENGE/BLOCK\tSTATUS")
 	seen := make(map[string]bool)
+	calibratedCount, highTruncationCount := 0, 0
 	for _, r := range profile.Routes {
 		if seen[r.RouteTemplate] || r.Samples < 0 || r.P95Bytes < 0 || r.P95Bytes > r.MaxBytes || r.MaxRecords < 0 || r.P95Records < 0 || r.P99Records < 0 || r.P95Pages < 0 ||
 			r.P95Pages > r.MaxPages || max(r.P95Records, r.P99Records) > r.MaxRecords || r.MaxRecords > 1_000_000_000 || r.MaxPages > 1_000_000 {
@@ -170,6 +171,9 @@ func learnCommand(args []string) error {
 		fmt.Fprintf(table, "%q\t%d\t%d\t%d\t%d\t%d/%d\t%d/%d\t", r.RouteTemplate, r.Samples, r.CompleteResponses, r.TruncatedResponses, r.SkippedResponses, r.P95Bytes, r.MaxBytes, r.P99Records, r.MaxRecords)
 		// Equivalent to truncated / (complete + truncated) > 20%, without overflow.
 		highTruncation := r.TruncatedResponses > r.CompleteResponses/4
+		if highTruncation {
+			highTruncationCount++
+		}
 		if highTruncation && !*allowTruncated {
 			fmt.Fprintln(table, "-\t-\tWARNING >20% truncated, skipped (use --allow-truncated to override)")
 			continue
@@ -179,6 +183,7 @@ func learnCommand(args []string) error {
 			continue
 		}
 		l := calibrated(r, *headroom)
+		calibratedCount++
 		// Learning only calibrates records and pages. Preserve byte policy even
 		// when a new route would shadow a broader override.
 		prev := live.EffectiveLimits(r.RouteTemplate, budgetRules)
@@ -198,19 +203,49 @@ func learnCommand(args []string) error {
 	if err := table.Flush(); err != nil {
 		return err
 	}
+	source := "embedded defaults"
+	if *dir != "" {
+		source = fmt.Sprintf("--rules-dir %q", *dir)
+	}
+	footer := fmt.Sprintf(`
+Routes       %d calibrated, %d skipped, %d high-truncation
+Bytes        preserved (wire-volume policy unchanged)
+Block scope  %s (unchanged)
+API warning  %s (unchanged)
+Base rules   %s
+`, calibratedCount, len(profile.Routes)-calibratedCount, highTruncationCount, budgetRules.BlockScope, budgetRules.APIWarning, source)
+	if err := writeColumns(&summary, footer); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(overrides)
+	if err != nil {
+		return err
+	}
+	if err = updateBudget(packs, map[string]json.RawMessage{"route_overrides": raw}); err != nil {
+		return err
+	}
+	if err = publishBehaviors(*dest, packs["behaviors.json"].Data, *dir == ""); err != nil {
+		return err
+	}
+	_, err = summary.WriteTo(os.Stderr)
+	return err
+}
+
+// Change only the requested D10 fields and validate the exact bytes to publish.
+func updateBudget(packs fstest.MapFS, fields map[string]json.RawMessage) error {
 	var doc, budget map[string]json.RawMessage
 	if json.Unmarshal(packs["behaviors.json"].Data, &doc) != nil || json.Unmarshal(doc["d10_exfil_budget"], &budget) != nil || budget == nil {
 		return invalid
 	}
-	budget["route_overrides"], err = json.Marshal(overrides)
-	if err != nil {
-		return err
+	for key, value := range fields {
+		budget[key] = value
 	}
+	var err error
 	doc["d10_exfil_budget"], err = json.Marshal(budget)
 	if err != nil {
 		return err
 	}
-	data, err = json.MarshalIndent(doc, "", "  ")
+	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -219,11 +254,7 @@ func learnCommand(args []string) error {
 	if _, err = rules.Compile(packs); err != nil {
 		return fmt.Errorf("%w: generated rules failed validation", invalid)
 	}
-	if err = publishBehaviors(*dest, data, *dir == ""); err != nil {
-		return err
-	}
-	_, err = summary.WriteTo(os.Stderr)
-	return err
+	return nil
 }
 
 // Publish only complete, precompiled bytes. A simultaneous SIGHUP sees the
