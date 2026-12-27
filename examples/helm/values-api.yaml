@@ -1,0 +1,76 @@
+# Replace the upstream and Secret names before deploying.
+# helm upgrade --install trailglass ./charts/trailglass -f examples/helm/values-api.yaml
+# Verify normal export volumes in shadow before switching to enforce.
+mode: shadow
+upstream: https://api.example.com
+replicaCount: 2
+credentialHeaders: ["Authorization", "X-API-Key"]
+sessionCookie: ""
+routeTemplates: ["/api/customers", "/api/orders"]
+auditLog: "-"
+
+# Use the same Trailglass-generated keys.json on every replica.
+keys:
+  existingSecret: trailglass-keys
+store:
+  # Put the full rediss:// URL in the store_url key of this existing Secret.
+  # Shared Redis coordinates record reservations across replicas.
+  existingSecret: trailglass-store
+  secretKey: store_url
+
+# Each pod retains up to 1 GiB in emptyDir. Copy history before replacing pods.
+budgetHistory:
+  enabled: true
+  maxBytes: 1073741824
+
+# This replaces the complete behaviors pack. Adjust thresholds to your baseline.
+rules:
+  customPacks:
+    behaviors.json: |
+      {
+        "version": "2.0",
+        "description": "Observe API warnings and limit subsequent exports by credential and route.",
+        "d08_path_sweep": {
+          "window": "60s",
+          "challenge_paths": 25,
+          "challenge_errors": 10,
+          "block_paths": 40,
+          "block_errors": 20,
+          "discount_429": true,
+          "max_tracked_paths_per_scope": 64
+        },
+        "d09_multi_toolchain": {
+          "window": "5m",
+          "min_distinct_families": 4,
+          "require_non_browser_family": true,
+          "scanner_plus_browser_challenge": true,
+          "action": "challenge"
+        },
+        "d10_exfil_budget": {
+          "window": "60s",
+          "challenge_records": 250,
+          "block_records": 500,
+          "challenge_pages": 15,
+          "block_pages": 30,
+          "max_inflight_per_scope": 8,
+          "graphql_block_introspection": false,
+          "graphql_max_aliases": 15,
+          "sensitive_keys": ["email", "phone", "ssn", "token", "secret", "password", "api_key", "credit_card", "balance", "address"],
+          "route_overrides": [],
+          "block_scope": "route",
+          "api_warning": "observe"
+        },
+        "d11_mcp_guard": {
+          "window": "60s",
+          "max_batch_size": 10,
+          "challenge_tool_calls": 30,
+          "block_tool_calls": 60,
+          "challenge_enum_calls": 6,
+          "challenge_resource_reads": 20,
+          "block_resource_reads": 40,
+          "sensitive_tools": ["export", "dump", "shell", "exec", "sql", "delete", "admin", "secret", "token"],
+          "sensitive_tool_block_calls": 5,
+          "blocked_tools": []
+        },
+        "exemptions": []
+      }

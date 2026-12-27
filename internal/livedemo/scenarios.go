@@ -467,6 +467,62 @@ func batchQuery() string {
 	return batch.String()
 }
 
+func (r result) challenge() bool {
+	return r.code == http.StatusTooManyRequests && r.header.Get("X-Trailglass-Challenge") != "" && r.header.Get("X-Trailglass-Budget-Scope") == ""
+}
+
+func (r result) routeLimited() bool {
+	if r.code != http.StatusTooManyRequests || r.header.Get("X-Trailglass-Budget-Scope") != "route" ||
+		r.header.Get("X-Trailglass-Challenge") != "" || r.header.Get("X-Demo-Origin") != "" {
+		return false
+	}
+	retry, err := strconv.Atoi(r.header.Get("Retry-After"))
+	var payload struct {
+		Error      string `json:"error"`
+		RetryAfter int    `json:"retry_after"`
+	}
+	return err == nil && retry > 0 && json.Unmarshal([]byte(r.body), &payload) == nil &&
+		payload.Error == "export_budget_exhausted" && payload.RetryAfter == retry
+}
+
+// Keep these credential controls separate from the 20-page browser comparison.
+// Each budget row retains only its latest decision. Stop the peer at the cap
+// and orders at the advisory threshold so both remain visible after page 11.
+func (d *demo) apiExport(ctx context.Context, suffix, mode string) error {
+	a, b := "demo-a"+suffix, "demo-b"+suffix
+	for _, run := range []struct {
+		key, route string
+		pages      int
+	}{
+		{a, "/api/customers", 11},
+		{a, "/api/orders", 6},
+		{b, "/api/customers", 10},
+	} {
+		for page := 1; page <= run.pages; page++ {
+			path := fmt.Sprintf("%s?page=%d&limit=50", run.route, page)
+			r, err := d.request(ctx, call{apiKey: run.key, path: path})
+			if err != nil {
+				return err
+			}
+			if page == 11 && mode == string(enforce.ModeEnforce) {
+				if !r.routeLimited() {
+					return fmt.Errorf("expected route budget refusal on %s, got HTTP %d", path, r.code)
+				}
+				continue
+			}
+			if r.code != http.StatusOK || r.header.Get("X-Demo-Origin") != "1" {
+				return fmt.Errorf("expected origin response on %s, got HTTP %d", path, r.code)
+			}
+			if run.route == "/api/customers" {
+				if err := checkPage(r, page); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // Measure only this run's loopback responses. Background traffic and response-
 // side decisions can both change the coordinator's counters between requests.
 func (d *demo) trigger(ctx context.Context, scenario string) (console.DemoRunResult, error) {
@@ -486,9 +542,9 @@ func (d *demo) trigger(ctx context.Context, scenario string) (console.DemoRunRes
 		case hit && (r.code == 200 || r.code == 404):
 		case !hit && r.code == 201:
 			out.DecoyIsolated++
-		case !hit && r.code == 429 && r.header.Get("X-Trailglass-Challenge") != "":
+		case !hit && r.challenge():
 			out.Challenged++
-		case !hit && r.code == 403:
+		case !hit && r.code == 403 || r.routeLimited():
 			out.Blocked++
 		default:
 			return result{}, fmt.Errorf("unexpected demo HTTP %d, origin=%t", r.code, hit)
@@ -498,7 +554,7 @@ func (d *demo) trigger(ctx context.Context, scenario string) (console.DemoRunRes
 	switch scenario {
 	case "exfil":
 		out.Label = "API Data Drain (D10)"
-		c := call{session: "SimExfil" + suffix}
+		c := call{session: "SimExfil" + suffix, browser: true}
 		for page := 1; page <= 20; page++ {
 			c.path = fmt.Sprintf("/api/v1/customers?page=%d&limit=50", page)
 			out.RecordsAttempted += 50
@@ -506,7 +562,7 @@ func (d *demo) trigger(ctx context.Context, scenario string) (console.DemoRunRes
 			if err != nil {
 				return out, err
 			}
-			if r.code == 429 && !out.PoWSolved {
+			if r.challenge() && !out.PoWSolved {
 				c.pass, err = d.solve(ctx, c.session, r)
 				if err != nil {
 					return out, err
@@ -525,6 +581,9 @@ func (d *demo) trigger(ctx context.Context, scenario string) (console.DemoRunRes
 				return out, err
 			}
 			out.RecordsDelivered += 50
+		}
+		if err := d.apiExport(ctx, suffix, out.Mode); err != nil {
+			return out, err
 		}
 		out.Outcome = "leaked"
 		switch {

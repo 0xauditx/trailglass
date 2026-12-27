@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"testing/fstest"
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/console"
@@ -26,6 +27,7 @@ import (
 	"github.com/0xauditx/trailglass/internal/rules"
 	"github.com/0xauditx/trailglass/internal/shield"
 	"github.com/0xauditx/trailglass/internal/store"
+	embedded "github.com/0xauditx/trailglass/rules"
 )
 
 const (
@@ -111,8 +113,9 @@ func run(ctx context.Context, addr string, out io.Writer) (err error) {
 	defer origin.close(&err)
 	p, err := shield.New(origin.url, shield.Config{
 		Tenant: tenant, Difficulty: 14, Rules: pack, EnableSimulatedWrites: true,
-		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
-		SessionHeader:  sessionHeader, WorkloadHeader: "X-Demo-Workload",
+		TrustedProxies:    []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+		CredentialHeaders: []string{"X-API-Key"},
+		SessionHeader:     sessionHeader, WorkloadHeader: "X-Demo-Workload",
 	}, d.coord)
 	if err != nil {
 		return err
@@ -137,6 +140,15 @@ func run(ctx context.Context, addr string, out io.Writer) (err error) {
 		return nil
 	}
 
+	// Keep the checked identity-block burst intact. Publish the API policy
+	// before accepting interactive traffic or starting the background loop.
+	api, err := apiRules()
+	if err != nil {
+		return err
+	}
+	if !p.SetRules(api) || !d.coord.SetRules(api) {
+		return errors.New("could not activate demo API rules")
+	}
 	room, err := start(ui.HTTP)
 	if err != nil {
 		return err
@@ -150,6 +162,33 @@ func run(ctx context.Context, addr string, out io.Writer) (err error) {
 		return nil
 	}
 	return err
+}
+
+func apiRules() (*rules.Snapshot, error) {
+	packs := fstest.MapFS{}
+	for _, name := range []string{"behaviors.json", "decoys.json", "fingerprints.json"} {
+		data, err := embedded.Builtin.ReadFile(name)
+		if err != nil {
+			return nil, err
+		}
+		packs[name] = &fstest.MapFile{Data: data}
+	}
+	// Preserve duration strings and the rest of the embedded rule pack.
+	var doc map[string]any
+	if err := json.Unmarshal(packs["behaviors.json"].Data, &doc); err != nil {
+		return nil, err
+	}
+	budget, ok := doc["d10_exfil_budget"].(map[string]any)
+	if !ok {
+		return nil, errors.New("missing demo export budget")
+	}
+	budget["block_scope"], budget["api_warning"] = "route", "observe"
+	data, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	packs["behaviors.json"].Data = data
+	return rules.Compile(packs)
 }
 
 func server(handler http.HandlerFunc) *http.Server {
@@ -193,12 +232,24 @@ func (d *demo) backend(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Demo-Origin", "1")
 	w.Header().Set("Content-Type", "application/json")
 	switch path := r.URL.Path; {
-	case path == "/api/v1/customers":
+	case path == "/api/v1/customers" || path == "/api/customers" || path == "/api/orders":
 		q := r.URL.Query()
 		page, ep := strconv.Atoi(q.Get("page"))
 		limit, el := strconv.Atoi(q.Get("limit"))
 		if ep != nil || el != nil || page < 1 || page > 20 || (limit != 10 && limit != 50) {
 			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if path == "/api/orders" {
+			orders := make([]struct {
+				ID int `json:"id"`
+			}, limit)
+			for i := range orders {
+				orders[i].ID = (page-1)*limit + i + 1
+			}
+			if err := json.NewEncoder(w).Encode(map[string]any{"page": page, "orders": orders}); err != nil {
+				panic(http.ErrAbortHandler)
+			}
 			return
 		}
 		rows := make([]customer, limit)

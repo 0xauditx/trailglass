@@ -19,6 +19,15 @@
 {{- fail "Multiple active replicas require keys.existingSecret and shared Redis" }}
 {{- end }}
 {{- $values := merge (dict) .Values }}
+{{- $history := dig "budgetHistory" (dict) $values }}
+{{- $enabled := dig "enabled" false $history }}
+{{- if not (kindIs "bool" $enabled) }}
+{{- fail "budgetHistory.enabled must be a boolean" }}
+{{- end }}
+{{- $maxBytes := dig "maxBytes" 1073741824 $history | mustToJson }}
+{{- if and $enabled (or (not (regexMatch "^[1-9][0-9]{7,12}$" $maxBytes)) (lt (int64 $maxBytes) 67108864) (gt (int64 $maxBytes) 1099511627776)) }}
+{{- fail "budgetHistory.maxBytes must be an integer between 67108864 and 1099511627776" }}
+{{- end }}
 {{- $drain := dig "drainDelaySeconds" 5 $values | toString }}
 {{- $shutdown := dig "shutdownTimeoutSeconds" 25 $values | toString }}
 {{- if or (not (regexMatch "^(0|[1-9][0-9]{0,2})$" $drain)) (gt (int $drain) 300) }}
@@ -49,6 +58,10 @@ data:
       "shutdown_timeout_seconds": {{ $shutdown | int }},
       "console_listen": "127.0.0.1:8787",
       "state_dir": "/var/lib/trailglass",
+      {{- if $enabled }}
+      "budget_history_dir": "/var/lib/trailglass/history",
+      "budget_history_max_bytes": {{ $maxBytes }},
+      {{- end }}
       "audit_log": {{ .Values.auditLog | default "" | mustToJson }},
       "store_url": {{ .Values.redis.url | mustToJson }},
       "store_pool_size": {{ $poolSize | int }},

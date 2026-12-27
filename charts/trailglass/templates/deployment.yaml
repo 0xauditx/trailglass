@@ -12,6 +12,7 @@
 {{- end }}
 {{- end }}
 {{- $values := merge (dict) .Values }}
+{{- $historyEnabled := dig "budgetHistory" "enabled" false $values }}
 {{- $grace := dig "terminationGracePeriodSeconds" 35 $values | toString }}
 {{- if not (regexMatch "^(0|[1-9][0-9]{0,8})$" $grace) }}
 {{- fail "terminationGracePeriodSeconds must be a non-negative integer" }}
@@ -67,7 +68,7 @@ spec:
           labelSelector:
             matchLabels:
               {{- include "trailglass.selectorLabels" . | nindent 14 }}
-      {{- if or .Values.keys.existingSecret (not (empty .Values.rules.customPacks)) }}
+      {{- if or $historyEnabled .Values.keys.existingSecret (not (empty .Values.rules.customPacks)) }}
       # Projected Secrets and ConfigMaps use symlinks. Stage regular private files.
       initContainers:
         - name: stage-state
@@ -77,6 +78,10 @@ spec:
             - -ec
             - |
               umask 077
+              {{- if $historyEnabled }}
+              mkdir -p /var/lib/trailglass/history
+              chmod 0700 /var/lib/trailglass/history
+              {{- end }}
               {{- if .Values.keys.existingSecret }}
               cat /keys/keys.json > /var/lib/trailglass/keys.json
               {{- end }}
