@@ -375,3 +375,61 @@ func TestShieldGatewayParity(t *testing.T) {
 		})
 	}
 }
+
+func TestBudgetHeadersForAdapters(t *testing.T) {
+	dir := t.TempDir()
+	raw, err := embedded.Builtin.ReadFile("behaviors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.Replace(raw, []byte(`"d10_exfil_budget": {`), []byte(`"d10_exfil_budget": {"block_scope":"route","api_warning":"observe",`), 1)
+	if err := os.WriteFile(filepath.Join(dir, "behaviors.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pack, err := rules.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := store.NewMemory(32)
+	defer db.Close()
+	c, err := live.New(live.Options{Mode: enforce.ModeEnforce, Budgets: db, Rules: pack, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	s, err := New("", "envoy", []byte("test-only"), shield.Config{Tenant: "local", Rules: pack, TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}, SessionHeader: "X-Session-Ref"}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range pack.DetectorRules().ExfilBudget.MaxInflightPerScope {
+		a := c.Admit(t.Context(), live.RequestFacts{Tenant: "local", SessionRef: "example", Method: "GET", RouteTemplate: "/api/pending"})
+		if !a.HasLease() {
+			t.Fatal("missing inflight lease")
+		}
+	}
+	s.coord.Observe(live.ResponseFacts{Tenant: "local", SessionRef: "example", RouteTemplate: "/api/export", RecordCount: 500, Status: 200})
+	for adapter, want := range map[string]int{"nginx": 403, "traefik": 429, "envoy": 429} {
+		for _, tc := range []struct{ path, unit, code, wait string }{
+			{"/api/export", "records", "export_budget_exhausted", "60"},
+			{"/api/items?limit=501", "request_too_large", "export_request_too_large", ""},
+			{"/api/pending", "inflight", "export_concurrency_limit", "1"},
+		} {
+			r := request("/v1/authorize/"+adapter, tc.path)
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			h := w.Header()
+			if w.Code != want || h.Get("X-Trailglass-Budget-Scope") != "route" || h.Get("X-Trailglass-Budget-Unit") != tc.unit || h.Get("Retry-After") != tc.wait || h.Get("X-Trailglass-Action") != "block" {
+				t.Fatal(adapter, tc.unit, w.Code)
+			}
+			for _, name := range []string{"Session", "Credential", "Fingerprint", "Challenge"} {
+				if h.Get("X-Trailglass-"+name) != "" {
+					t.Fatalf("%s disclosed %s", adapter, name)
+				}
+			}
+			var res map[string]any
+			if json.Unmarshal(w.Body.Bytes(), &res) != nil || res["error"] != tc.code || res["decision_id"] != h.Get("X-Trailglass-Decision") || (tc.wait == "" && len(res) != 2) || strings.Contains(w.Body.String(), "example") {
+				t.Fatal("unsafe or invalid JSON")
+			}
+		}
+	}
+}

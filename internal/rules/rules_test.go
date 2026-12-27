@@ -323,3 +323,34 @@ func TestCollectionKeysAndByteLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestExfilBudgetPolicy(t *testing.T) {
+	for _, tc := range []struct{ fields, scope, warning string }{
+		{``, "identity", "pow"},
+		{`"block_scope":"","api_warning":"",`, "identity", "pow"},
+		{`"block_scope":"identity","api_warning":"pow",`, "identity", "pow"},
+		{`"block_scope":"route","api_warning":"observe",`, "route", "observe"},
+		{`"block_scope":"Route",`, "", ""},
+		{`"api_warning":"ignore",`, "", ""},
+		{`"api_warning":null,`, "", ""},
+		{`"block_scope":false,`, "", ""},
+	} {
+		files := defaults(t)
+		b := files["behaviors.json"]
+		const start = `"d10_exfil_budget": {`
+		b.Data = bytes.Replace(b.Data, []byte(start), []byte(start+tc.fields), 1)
+		p, err := compile(files, nil)
+		if tc.scope == "" {
+			if err == nil {
+				t.Errorf("accepted %s", tc.fields)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e := p.DetectorRules().ExfilBudget; e.BlockScope != tc.scope || e.APIWarning != tc.warning {
+			t.Fatal(tc.fields, e)
+		}
+	}
+}

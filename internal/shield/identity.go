@@ -284,10 +284,11 @@ func (e *Edge) facts(r *http.Request, pack *edgeRules) (live.RequestFacts, enfor
 	f := live.RequestFacts{
 		Tenant: cfg.Tenant, RequestID: rand.Text(), ObservedAt: time.Now().UTC(),
 		Method: r.Method, RawPath: r.URL.Path, JA4: JA4(r),
-		CredentialRef: e.credentialRef(r.Header),
-		MCPSessionRef: e.mcpSessionRef(r.Header),
-		UAClass:       fingerprint.ClassifyUA(r.UserAgent()),
-		NetworkRef:    g.NetworkRef(clientIP), IsChallengeEligible: true,
+		BrowserNavigation: prefersHTML(r),
+		CredentialRef:     e.credentialRef(r.Header),
+		MCPSessionRef:     e.mcpSessionRef(r.Header),
+		UAClass:           fingerprint.ClassifyUA(r.UserAgent()),
+		NetworkRef:        g.NetworkRef(clientIP), IsChallengeEligible: true,
 	}
 	if cfg.IPResolver != nil && clientIP.IsValid() {
 		cfg.IPResolver.Observe(cfg.Tenant, f.NetworkRef, clientIP, 30*time.Minute)

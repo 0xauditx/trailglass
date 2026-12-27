@@ -43,6 +43,8 @@
       "required": ["window", "challenge_records", "block_records", "challenge_pages", "block_pages", "max_inflight_per_scope", "graphql_max_aliases", "sensitive_keys"],
       "properties": {
         "window": { "$ref": "#/$defs/window" },
+        "block_scope": { "type": "string", "enum": ["", "identity", "route"], "default": "identity" },
+        "api_warning": { "type": "string", "enum": ["", "pow", "observe"], "default": "pow" },
         "challenge_records": { "$ref": "#/$defs/challengeRecords" },
         "block_records": { "$ref": "#/$defs/blockRecords" },
         "challenge_pages": { "$ref": "#/$defs/challengeCount" },

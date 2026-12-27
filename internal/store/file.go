@@ -1,18 +1,27 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
 type snapshotFile struct {
-	path string
-	lock *os.File
+	path    string
+	lock    *os.File
+	publish func(string, any) error
+	dirty   bool // protected by Memory.mu
+	gate    sync.RWMutex
+	closing bool
+	queue   chan *mutation
+	done    chan struct{}
 }
 type snapshot struct {
 	Version      int
@@ -65,7 +74,13 @@ func OpenFile(stateDir string, maxEntries int) (store *Memory, err error) {
 		return nil, err
 	}
 	m := NewMemory(maxEntries)
-	m.file = &snapshotFile{filepath.Join(stateDir, "state.json"), lock}
+	m.file = &snapshotFile{path: filepath.Join(stateDir, "state.json"), lock: lock, publish: publish,
+		queue: make(chan *mutation, 256), done: make(chan struct{})}
+	defer func() {
+		if err == nil {
+			go m.writeBatches()
+		}
+	}()
 	var s snapshot
 	if err = readPrivate(m.file.path, &s); errors.Is(err, os.ErrNotExist) {
 		if err = m.flush(); err != nil {
@@ -105,11 +120,90 @@ func OpenFile(stateDir string, maxEntries int) (store *Memory, err error) {
 	return m, nil
 }
 
-// Flush under the mutation lock before acknowledging success. A failed sync
-// has an ambiguous commit point, so reject further use until reopened.
-func (m *Memory) flush() error {
-	if m.file != nil && m.failed == nil {
-		m.failed = publish(m.file.path, snapshot{1, m.nonces, slices.AppendSeq([]Restriction{}, maps.Values(m.restrictions)), m.budgets})
+// A queued caller can withdraw until the writer claims it. After that
+// point only the durable commit result can resolve the operation.
+type mutation struct {
+	ctx     context.Context
+	apply   func() error
+	claimed atomic.Bool
+	done    chan error
+	err     error
+}
+
+func (f *snapshotFile) commit(ctx context.Context, apply func() error) error {
+	op := &mutation{ctx: ctx, apply: apply, done: make(chan error, 1)}
+	f.gate.RLock()
+	if f.closing {
+		f.gate.RUnlock()
+		return ErrClosed
 	}
+	select {
+	case f.queue <- op:
+		f.gate.RUnlock()
+	case <-ctx.Done():
+		f.gate.RUnlock()
+		return ctx.Err()
+	}
+	select {
+	case err := <-op.done:
+		return err
+	case <-ctx.Done():
+		if op.claimed.CompareAndSwap(false, true) {
+			return ctx.Err()
+		}
+		return <-op.done
+	}
+}
+
+func (f *snapshotFile) drain() {
+	f.gate.Lock()
+	if !f.closing {
+		f.closing = true
+		close(f.queue)
+	}
+	f.gate.Unlock()
+	<-f.done
+}
+
+func (m *Memory) writeBatches() {
+	f := m.file
+	defer close(f.done)
+	const batchLimit = 64
+	batch := make([]*mutation, 0, batchLimit)
+	for first := range f.queue {
+		batch = append(batch[:0], first)
+		// Only this goroutine receives. Never delay a lone mutation.
+		for range min(len(f.queue), batchLimit-1) {
+			batch = append(batch, <-f.queue)
+		}
+		m.mu.Lock()
+		for _, op := range batch {
+			if !op.claimed.CompareAndSwap(false, true) {
+				continue
+			}
+			if op.err = m.check(op.ctx); op.err == nil {
+				op.err = op.apply()
+			}
+		}
+		if f.dirty {
+			m.flush()
+			f.dirty = false
+		}
+		err := m.failed
+		m.mu.Unlock()
+		for _, op := range batch {
+			if op.err == nil {
+				op.err = err
+			}
+			op.done <- op.err
+		}
+		clear(batch)
+	}
+}
+
+// Publication includes file sync, atomic rename and directory sync. A
+// failed sync has an ambiguous commit point, so reject use until reopened.
+func (m *Memory) flush() error {
+	m.failed = m.file.publish(m.file.path, snapshot{1, m.nonces, slices.AppendSeq([]Restriction{}, maps.Values(m.restrictions)), m.budgets})
 	return m.failed
 }

@@ -11,7 +11,7 @@ import (
 type DecisionRecord struct {
 	// Transport-only settlement data is never serialized into the audit stream.
 	ReservedCost    int64         `json:"-"`
-	BudgetRouteKey  string        `json:"-"`
+	BudgetRouteKey  any           `json:"-"`
 	BudgetWindow    time.Duration `json:"-"`
 	JA4             string        `json:"ja4,omitempty"`
 	DecidedAt       time.Time     `json:"decided_at"`

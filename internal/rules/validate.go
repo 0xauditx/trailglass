@@ -149,7 +149,9 @@ type RouteOverride struct {
 }
 
 type ExfilBudget struct {
-	Window Window `json:"window"`
+	BlockScope string `json:"block_scope,omitempty"`
+	APIWarning string `json:"api_warning,omitempty"`
+	Window     Window `json:"window"`
 	Limits
 	MaxInflightPerScope       int             `json:"max_inflight_per_scope"`
 	GraphQLBlockIntrospection bool            `json:"graphql_block_introspection"`
@@ -178,7 +180,22 @@ func (b *Behaviors) validate() error {
 			SensitiveToolBlockCalls: 5, BlockedTools: ToolPatterns{[]string{}},
 		}
 	}
-	p, m, e := b.PathSweep, b.MultiToolchain, b.ExfilBudget
+	e := &b.ExfilBudget
+	switch e.BlockScope {
+	case "":
+		e.BlockScope = "identity"
+	case "identity", "route":
+	default:
+		return errors.New("invalid d10 block_scope")
+	}
+	switch e.APIWarning {
+	case "":
+		e.APIWarning = "pow"
+	case "pow", "observe":
+	default:
+		return errors.New("invalid d10 api_warning")
+	}
+	p, m := b.PathSweep, b.MultiToolchain
 	if p.Window == 0 || !p.Discount429 || p.MaxTrackedPathsPerScope > 4096 ||
 		!ordered(p.ChallengePaths, p.BlockPaths, p.MaxTrackedPathsPerScope) ||
 		!ordered(p.ChallengeErrors, p.BlockErrors, 1_000_000) {

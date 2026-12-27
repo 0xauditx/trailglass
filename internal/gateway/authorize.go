@@ -17,9 +17,21 @@ import (
 	"github.com/0xauditx/trailglass/internal/state"
 )
 
+// NGINX auth_request accepts only 401 or 403 for a denied subrequest.
+// Preserve the budget headers and body for the surrounding proxy.
+type authRequestWriter struct{ http.ResponseWriter }
+
+func (w authRequestWriter) WriteHeader(status int) {
+	if status == http.StatusTooManyRequests {
+		status = http.StatusForbidden
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
 type pendingRequest struct {
-	facts live.ResponseFacts
-	pack  *rules.Snapshot
+	admission live.Admission
+	facts     live.ResponseFacts
+	pack      *rules.Snapshot
 }
 
 type Server struct {
@@ -98,17 +110,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
-		if f, allowed, pack := s.edge.AuthorizeWithRules(w, req, status, true); allowed {
-			if f.ReservedCost > 0 || f.ExemptionID != "" {
+		if status == http.StatusForbidden {
+			w = authRequestWriter{w}
+		}
+		if f, allowed, a := s.edge.AuthorizeAdmission(w, req, status, true); allowed {
+			if a.HasLease() || f.ExemptionID != "" {
+				f.ReservedCost = a.ReservedCost()
 				// The budget ledger accepts late settlements across one rollover.
-				ttl := 2 * f.BudgetWindow
+				ttl := 2 * a.BudgetWindow()
 				if ttl == 0 {
 					ttl = 2 * time.Minute
 				}
 				s.pendingMu.Lock()
 				now := time.Now()
 				s.pending.Advance(now)
-				s.pending.Put(state.Key{Tenant: s.tenant, ID: f.RequestID}, pendingRequest{facts: f.Response(), pack: pack}, now.Add(ttl))
+				s.pending.Put(state.Key{Tenant: s.tenant, ID: f.RequestID}, pendingRequest{facts: f.Response(), pack: a.Rules(), admission: a}, now.Add(ttl))
 				s.pendingMu.Unlock()
 			}
 			w.WriteHeader(200)

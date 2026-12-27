@@ -5,11 +5,40 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
 // The coordinator issues opaque d_ references. Never render arbitrary text.
 var decisionReference = regexp.MustCompile(`^d_[A-Za-z0-9_-]{1,64}$`)
+
+// WriteBudgetExceeded exposes only the decision reference and retry guidance.
+func WriteBudgetExceeded(w http.ResponseWriter, decisionID, scope, unit string, retryAfter int) {
+	code := "export_budget_exhausted"
+	switch unit {
+	case "inflight":
+		code = "export_concurrency_limit"
+	case "request_too_large":
+		code = "export_request_too_large"
+		retryAfter = 0
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Cache-Control", "private, no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Trailglass-Budget-Scope", scope)
+	h.Set("X-Trailglass-Budget-Unit", unit)
+	h.Del("Retry-After")
+	if retryAfter > 0 {
+		h.Set("Retry-After", strconv.Itoa(retryAfter))
+	}
+	w.WriteHeader(http.StatusTooManyRequests)
+	json.NewEncoder(w).Encode(struct {
+		Error      string `json:"error"`
+		RetryAfter int    `json:"retry_after,omitempty"`
+		DecisionID string `json:"decision_id"`
+	}{code, max(0, retryAfter), decisionID})
+}
 
 // WriteBlock serves a support reference for browser navigations and preserves
 // the API error contract for all other requests.
