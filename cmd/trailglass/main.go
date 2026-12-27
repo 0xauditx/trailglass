@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/0xauditx/trailglass/internal/bench"
@@ -75,12 +76,44 @@ Offline Log Replay
   marker mint|verify  Issue or verify a signed marker
 
 Quick start
+  trailglass shield --upstream http://127.0.0.1:9000 \
+    --mode shadow --credential-headers default \
+    --console-listen 127.0.0.1:8787
+
   trailglass demo --live
-  trailglass init --out ./trial --upstream http://127.0.0.1:9000
+  trailglass init --out ./trial --upstream http://127.0.0.1:9000 \
+    --credential-headers default
   trailglass doctor --runtime-config ./trial/runtime.json
 
 Run "trailglass <command> --help" for command flags.
 `
+
+// Wrap long configured values without discarding rule details.
+func writeColumns(w io.Writer, text string) error {
+	var out strings.Builder
+	for line := range strings.Lines(text) {
+		r := []rune(strings.TrimSuffix(line, "\n"))
+		for width := 80; len(r) > width; width = 74 {
+			end := width
+			for end > 6 && r[end] != ' ' {
+				end--
+			}
+			if end <= 6 {
+				end = width
+			}
+			out.WriteString(string(r[:end]))
+			out.WriteString("\n      ")
+			r = r[end:]
+			for len(r) > 0 && r[0] == ' ' {
+				r = r[1:]
+			}
+		}
+		out.WriteString(string(r))
+		out.WriteByte('\n')
+	}
+	_, err := io.WriteString(w, out.String())
+	return err
+}
 
 func run(args []string) error {
 	if len(args) > 0 {
@@ -210,16 +243,20 @@ func writeJSON(path string, v any) error {
 func demo(args []string) error {
 	f := flags("demo")
 	realtime := f.Bool("live", false, "run the loopback HTTP defense scenarios")
+	once := f.Bool("once", false, "run --live once and exit")
 	seed := f.Uint64("seed", bench.DefaultSeed, "synthetic seed")
 	addr := f.String("listen", console.DefaultAddr, "loopback console address")
 	skip := f.Bool("no-serve", false, "print the report and exit")
 	if err := parse(f, args); err != nil {
 		return err
 	}
+	if *once && !*realtime {
+		return invalid
+	}
 	if *realtime {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		if *skip {
+		if *skip || *once {
 			return livedemo.Run(ctx)
 		}
 		return livedemo.Serve(ctx, *addr)

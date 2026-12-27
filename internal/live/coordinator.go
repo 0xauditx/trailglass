@@ -68,6 +68,8 @@ type Coordinator struct {
 	duration                                   [len(durationBounds) + 1]atomic.Uint64
 	durationNS                                 atomic.Uint64
 
+	viewOnce                 sync.Once
+	view                     atomic.Pointer[budgetView]
 	rules                    atomic.Pointer[rules.Snapshot]
 	actions                  chan responseAction
 	actionsDone              chan struct{}
@@ -86,9 +88,9 @@ type Coordinator struct {
 		tick  int64
 		count uint64
 	}
-	allowed, challenged, blocked, isolated atomic.Uint64
-	solved, degraded, dropped              atomic.Uint64
-	invalid, wouldBlock, overflow          atomic.Uint64
+	allowed, challenged, blocked, isolated        atomic.Uint64
+	solved, degraded, dropped                     atomic.Uint64
+	invalid, wouldBlock, wouldChallenge, overflow atomic.Uint64
 	// Each shard owns its cache. The index is immutable once New returns.
 	mcp map[*worker]*state.Cache[*mcpWindow]
 }
@@ -175,13 +177,20 @@ func (c *Coordinator) SetRules(s *rules.Snapshot) bool {
 	if s == nil || s.Hash() == "" {
 		return false
 	}
-	c.rules.Store(s)
+	if old := c.rules.Swap(s); old != nil && old.Hash() != s.Hash() {
+		// A reload and rollback can occur between two reads of the view.
+		if v := c.view.Load(); v != nil {
+			v.revision.Add(1)
+		}
+	}
 	return true
 }
 func (c *Coordinator) Rules() *rules.Snapshot { return c.rules.Load() }
 
 func (c *Coordinator) Close() {
 	c.once.Do(func() {
+		// Prevent a late budget worker from joining after Wait.
+		c.viewOnce.Do(func() {})
 		close(c.stop)
 		c.wg.Wait()
 		if c.actions != nil {
@@ -525,7 +534,11 @@ func (c *Coordinator) Decide(ctx context.Context, r RequestFacts) Decision {
 	if d.WouldAction == enforce.ActionBlock && d.Action != enforce.ActionBlock {
 		c.wouldBlock.Add(1)
 	}
+	if d.Action == enforce.ActionAllow && d.WouldAction == enforce.ActionChallenge {
+		c.wouldChallenge.Add(1)
+	}
 	c.audit.Add(d)
+	c.budgetDecision(&r, &d)
 	c.notify(d, r.NetworkRef)
 	if d.ReservedCost > 0 {
 		// Both ingress adapters copy this private transport field. Keep the
@@ -615,6 +628,7 @@ func (c *Coordinator) Snapshot() LiveSnapshot {
 	for i, reason := range skipReasons {
 		s.D10ResponsesSkipped[reason] = c.skipped[i].Load()
 	}
+	s.Counters["would_challenge"] = c.wouldChallenge.Load()
 	s.Counters["exemption_hits"] = c.exemptionHits.Load()
 	s.Counters["d10_settlement_errors"] = c.settlementErrors.Load()
 	s.Counters["d10_responses"] = c.responses.Load()

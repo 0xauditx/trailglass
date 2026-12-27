@@ -6,6 +6,7 @@ import (
 	goparser "go/parser"
 	"go/token"
 	"maps"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +16,8 @@ import (
 	"testing"
 
 	"github.com/0xauditx/trailglass/internal/config"
+	"github.com/0xauditx/trailglass/internal/console"
+	"github.com/0xauditx/trailglass/internal/live"
 )
 
 const schemaDir = "../../schemas"
@@ -145,6 +148,7 @@ func TestLiveOpenAPI(t *testing.T) {
 		"/readyz":                  {"get"},
 		"/api/live/snapshot":       {"get"},
 		"/api/live/profile":        {"get"},
+		"/api/live/budgets":        {"get"},
 		"/api/live/events":         {"get"},
 		"/api/operator/mode":       {"post"},
 		"/api/operator/blocks":     {"post", "delete"},
@@ -165,6 +169,103 @@ func TestLiveOpenAPI(t *testing.T) {
 	} {
 		if !strings.Contains(spec, key) {
 			t.Errorf("missing %s", key)
+		}
+	}
+}
+
+func TestBudgetOpenAPIFields(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(schemaDir, "openapi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, schemas, ok := strings.Cut(string(data), "\n  schemas:\n")
+	if !ok {
+		t.Fatal("missing component schemas")
+	}
+	for _, typ := range []reflect.Type{reflect.TypeFor[live.BudgetSnapshot](), reflect.TypeFor[live.BudgetRow](), reflect.TypeFor[live.BudgetDecision]()} {
+		t.Run(typ.Name(), func(t *testing.T) {
+			// The spec uses flow lists for required and eight spaces for property names.
+			_, body, found := strings.Cut("\n"+schemas, "\n    "+typ.Name()+":\n")
+			var component strings.Builder
+			for line := range strings.Lines(body) {
+				if !strings.HasPrefix(line, "      ") {
+					break
+				}
+				component.WriteString(line)
+			}
+			header, properties, ok := strings.Cut(component.String(), "      properties:\n")
+			if !found || !ok || !strings.Contains(header, "      additionalProperties: false\n") {
+				t.Fatal("expected closed component")
+			}
+			_, list, ok := strings.Cut(header, "required: [")
+			list, _, end := strings.Cut(list, "]")
+			if !ok || !end {
+				t.Fatal("missing required list")
+			}
+			var fields, required, wantFields, wantRequired []string
+			for name := range strings.SplitSeq(list, ",") {
+				required = append(required, strings.TrimSpace(name))
+			}
+			for line := range strings.Lines(properties) {
+				name, _, ok := strings.Cut(strings.TrimPrefix(line, "        "), ":")
+				if ok && !strings.HasPrefix(name, " ") {
+					fields = append(fields, name)
+				}
+			}
+			for i := range typ.NumField() {
+				name, options, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+				if name == "-" {
+					continue
+				}
+				wantFields = append(wantFields, name)
+				if !strings.Contains(options, "omitempty") {
+					wantRequired = append(wantRequired, name)
+				}
+			}
+			for _, set := range [][]string{fields, required, wantFields, wantRequired} {
+				slices.Sort(set)
+			}
+			if !slices.Equal(fields, wantFields) || !slices.Equal(required, wantRequired) {
+				t.Fatalf("schema fields %v required %v, Go fields %v required %v", fields, required, wantFields, wantRequired)
+			}
+		})
+	}
+}
+
+func TestBudgetConsoleContract(t *testing.T) {
+	c, err := live.New(live.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	s, err := console.NewLive("127.0.0.1:0", c, console.LiveOptions{Tenant: "local", Demo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	get := func(peer string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "http://127.0.0.1:8787/api/live/budgets", nil)
+		r.RemoteAddr = peer
+		w := httptest.NewRecorder()
+		s.HTTP.Handler.ServeHTTP(w, r)
+		return w
+	}
+	if w := get("192.0.2.1:1234"); w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+	for n := range 2 {
+		if n == 1 {
+			c.Decide(t.Context(), live.RequestFacts{Tenant: "local", SessionRef: "reader", RouteTemplate: "/api/items"})
+		}
+		w := get("127.0.0.1:1234")
+		var got live.BudgetSnapshot
+		d := json.NewDecoder(w.Body)
+		d.DisallowUnknownFields()
+		if err := d.Decode(&got); err != nil || w.Code != 200 || w.Header().Get("Content-Type") != "application/json" || got.Rows == nil || len(got.Rows) != n || got.RulesHash != c.Rules().Hash() || got.ObservedAt.IsZero() || got.WindowMS <= 0 {
+			t.Fatal(w.Code, got, err)
+		}
+		if n == 1 && got.Rows[0].LastDecision == nil {
+			t.Fatal("missing decision")
 		}
 	}
 }

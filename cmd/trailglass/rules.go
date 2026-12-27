@@ -139,7 +139,7 @@ func listRules(out io.Writer, pack *rules.Snapshot, asJSON bool) error {
 		})
 	}
 	var buf strings.Builder
-	fmt.Fprintf(&buf, "Rule pack %s  SHA-256 %s\n%d profiles · %d behaviors · %d decoys\n\nProfiles\n", pack.Version(), pack.Hash(), len(profiles), totalBehaviors, len(decoys))
+	fmt.Fprintf(&buf, "Rule pack %s\nSHA-256 %s\n%d profiles · %d behaviors · %d decoys\n\nProfiles\n", pack.Version(), pack.Hash(), len(profiles), totalBehaviors, len(decoys))
 	for _, profile := range profiles {
 		if profile.JA4C != "" {
 			fmt.Fprintf(&buf, "  %-24s JA4_c=%s  stack=%s\n", profile.ID, profile.JA4C, profile.Stack)
@@ -149,26 +149,36 @@ func listRules(out io.Writer, pack *rules.Snapshot, asJSON bool) error {
 		if h == "" {
 			h = "User-Agent"
 		}
-		fmt.Fprintf(&buf, "  %-24s %s %s %q  family=%s\n", profile.ID, h, profile.Match, profile.Value, profile.Family)
+		fmt.Fprintf(&buf, "  %-24s family=%s\n      %s %s %q\n", profile.ID, profile.Family, h, profile.Match, profile.Value)
 	}
-	fmt.Fprintf(&buf, "\nBehaviors\n  D08 path sweep  %s  challenge=%d paths/%d errors  block=%d paths/%d errors  discount_429=%t  max_paths=%d\n", time.Duration(p.Window), p.ChallengePaths, p.ChallengeErrors, p.BlockPaths, p.BlockErrors, p.Discount429, p.MaxTrackedPathsPerScope)
-	fmt.Fprintf(&buf, "  D09 multi-toolchain  %s  families=%d  require_non_browser=%t  scanner_plus_browser=%t  action=%s\n", time.Duration(m.Window), m.MinDistinctFamilies, m.RequireNonBrowserFamily, m.ScannerPlusBrowserChallenge, m.Action)
-	fmt.Fprintf(&buf, "  D10 exfiltration  %s  %s  max_inflight=%d  graphql_aliases=%d  block_introspection=%t\n", time.Duration(e.Window), formatLimits(e.Limits), e.MaxInflightPerScope, e.GraphQLMaxAliases, e.GraphQLBlockIntrospection)
+	fmt.Fprintf(&buf, "\nBehaviors\n  D08 Path sweep  %s\n", time.Duration(p.Window))
+	fmt.Fprintf(&buf, "      challenge=%d paths/%d errors  block=%d paths/%d errors\n", p.ChallengePaths, p.ChallengeErrors, p.BlockPaths, p.BlockErrors)
+	fmt.Fprintf(&buf, "      discount_429=%t  max_paths=%d\n", p.Discount429, p.MaxTrackedPathsPerScope)
+	fmt.Fprintf(&buf, "  D09 Multi-toolchain  %s\n", time.Duration(m.Window))
+	fmt.Fprintf(&buf, "      families=%d  action=%s\n      require_non_browser=%t  scanner_plus_browser=%t\n", m.MinDistinctFamilies, m.Action, m.RequireNonBrowserFamily, m.ScannerPlusBrowserChallenge)
+	fmt.Fprintf(&buf, "  D10 Export budget  %s\n      %s\n", time.Duration(e.Window), formatLimits(e.Limits))
+	fmt.Fprintf(&buf, "      max_inflight=%d  graphql_aliases=%d  block_introspection=%t\n", e.MaxInflightPerScope, e.GraphQLMaxAliases, e.GraphQLBlockIntrospection)
 	for _, override := range e.RouteOverrides {
-		fmt.Fprintf(&buf, "      %s  %s\n", override.PathPrefix, formatLimits(override.Limits))
+		fmt.Fprintf(&buf, "      Route prefix  %s\n      %s\n", override.PathPrefix, formatLimits(override.Limits))
 	}
-	fmt.Fprintf(&buf, "  D11 MCP guard  %s  max_batch_size=%d  batch_block_above=%d  challenge_tool_calls=%d  block_tool_calls=%d  challenge_enum_calls=%d  challenge_resource_reads=%d  block_resource_reads=%d  sensitive_tool_block_calls=%d\n",
-		time.Duration(g.Window), g.MaxBatchSize, 2*g.MaxBatchSize, g.ChallengeToolCalls, g.BlockToolCalls, g.ChallengeEnumCalls, g.ChallengeResourceReads, g.BlockResourceReads, g.SensitiveToolBlockCalls)
+	fmt.Fprintf(&buf, "  D11 MCP guard  %s\n", time.Duration(g.Window))
+	fmt.Fprintf(&buf, "      max_batch_size=%d  batch_block_above=%d\n", g.MaxBatchSize, 2*g.MaxBatchSize)
+	fmt.Fprintf(&buf, "      challenge_tool_calls=%d  block_tool_calls=%d\n", g.ChallengeToolCalls, g.BlockToolCalls)
+	fmt.Fprintf(&buf, "      challenge_resource_reads=%d  block_resource_reads=%d\n", g.ChallengeResourceReads, g.BlockResourceReads)
+	fmt.Fprintf(&buf, "      challenge_enum_calls=%d  sensitive_tool_block_calls=%d\n", g.ChallengeEnumCalls, g.SensitiveToolBlockCalls)
 	fmt.Fprintln(&buf, "\nDecoy routes")
 	for _, d := range decoys {
-		fmt.Fprintf(&buf, "  %-9s %-30s %d  %s  simulated_write=%t\n", strings.Join(d.Methods, ","), d.Path, d.StatusCode, d.TemplateKind, d.SimulatedWrite)
+		fmt.Fprintf(&buf, "  %-9s %s\n      %d  %s  simulated_write=%t\n", strings.Join(d.Methods, ","), d.Path, d.StatusCode, d.TemplateKind, d.SimulatedWrite)
 	}
-	_, err := io.WriteString(out, buf.String())
-	return err
+	return writeColumns(out, buf.String())
 }
 
 func formatLimits(l rules.Limits) string {
-	return fmt.Sprintf("challenge=%d records/%d pages  block=%d records/%d pages", l.ChallengeRecords, l.ChallengePages, l.BlockRecords, l.BlockPages)
+	text := fmt.Sprintf("challenge=%d records/%d pages  block=%d records/%d pages", l.ChallengeRecords, l.ChallengePages, l.BlockRecords, l.BlockPages)
+	if l.ChallengeBytes > 0 || l.BlockBytes > 0 {
+		text += fmt.Sprintf("\n      challenge=%d bytes  block=%d bytes", l.ChallengeBytes, l.BlockBytes)
+	}
+	return text
 }
 
 func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) error {
