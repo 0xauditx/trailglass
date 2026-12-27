@@ -526,7 +526,7 @@ func (m *mockRedis) handle(a []string) string {
 		}
 		return reply
 	case "EVAL":
-		if len(a) != 12 || a[1] != budgetScript || a[2] != "2" || a[4] != a[3]+":previous" {
+		if len(a) < 12 || a[1] != budgetScript || a[2] != "2" || a[4] != a[3]+":previous" {
 			return "-ERR script\r\n"
 		}
 		now := time.Now()
@@ -567,6 +567,9 @@ func (m *mockRedis) handle(a []string) string {
 				m.budgets[key] = b
 			}
 		case "settle":
+			if len(a) != 13 || a[12] != strconv.FormatInt(delta+threshold, 10) {
+				return "-ERR settle\r\n"
+			}
 			if b.WindowID != window {
 				key, b = prev, m.budgets[prev]
 			}
@@ -578,10 +581,12 @@ func (m *mockRedis) handle(a []string) string {
 				} else {
 					delete(b.Pending, id)
 					b.Used += delta
+					b.Settled += delta + reserved
 					b.Inflight--
 					m.budgets[key] = b
 				}
 			}
+			return fmt.Sprintf("*4\r\n:%d\r\n", allowed) + bulk(strconv.FormatInt(b.Settled, 10)) + bulk(strconv.Itoa(b.Inflight)) + bulk(b.WindowID)
 		default:
 			return "-ERR operation\r\n"
 		}
@@ -1206,13 +1211,13 @@ func TestBudgetWindowIsolation(t *testing.T) {
 				t.Fatal("window did not rotate")
 			}
 			reopen()
-			settle(late, 9, 14)
+			settle(late, 9, 9)
 			reopen()
-			settle(late, 0, 14)
+			settle(late, 0, 9)
 			settle(first, 1, 10)
 			reserve(10, 2)
-			settle(next, 2, 7)
-			settle(next, 99, 7)
+			settle(next, 2, 2)
+			settle(next, 99, 2)
 			reserve(12, 2)
 		})
 	}
@@ -1447,6 +1452,85 @@ func TestFileCommitCancellationCloseAndFailure(t *testing.T) {
 			defer reopened.Close()
 			if len(reopened.restrictions) != 1 || len(reopened.nonces) != map[bool]int{true: 0, false: 32}[fail] {
 				t.Fatal("lost accepted writes or committed a canceled/failed batch")
+			}
+		})
+	}
+}
+
+func TestLegacyPendingSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	q := reservation()
+	a, b := q.lease(), q.lease()
+	b.WindowID = a.WindowID
+	// Version 1, before the Settled field. Seven delivered and two pending.
+	raw := fmt.Sprintf(`{"Version":1,"Nonces":{},"Restrictions":[],"Budgets":{%q:{
+		"Used":17,"Inflight":2,"ExpiresAt":%q,"WindowID":%q,"Window":%d,"Pending":{%q:5,%q:5}
+	}}}`, a.Key, time.Now().Add(q.Window).UTC().Format(time.RFC3339Nano), a.WindowID, q.Window, a.ID, b.ID)
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, lease := range []BudgetLease{a, b} {
+		db, err := OpenFile(dir, 16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual := int64(0)
+		if lease == a {
+			actual = 3
+		}
+		got, err := (BudgetLedger{db}).Settle(t.Context(), lease, actual)
+		if closeErr := db.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if err != nil || got != 10 {
+			t.Fatalf("settled=%d, err=%v", got, err)
+		}
+	}
+}
+
+func TestLegacyPendingFloor(t *testing.T) {
+	b := budget{Used: 3, Inflight: 2, WindowID: "prior", Window: time.Minute, ExpiresAt: time.Now().Add(time.Minute), Pending: map[string]int64{"a": 2, "b": 3}}
+	if !b.restore() || b.Settled != 0 || b.Used != 5 {
+		t.Fatal("pending usage was lost on restore", b)
+	}
+	b.Pending["a"] = math.MaxInt64
+	if b.restore() {
+		t.Fatal("accepted overflowing pending costs")
+	}
+}
+
+func TestSettledExcludesPending(t *testing.T) {
+	file, err := OpenFile(t.TempDir(), 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, db := range map[string]BudgetStore{"memory": NewMemory(8), "file": file, "redis": startRedis(t).client(t)} {
+		t.Run(name, func(t *testing.T) {
+			defer db.Close()
+			q := reservation()
+			q.Cost, q.Limit = 250, 500
+			a, err := db.Reserve(t.Context(), q)
+			if err != nil || !a.Allowed || a.Used != 250 {
+				t.Fatal(a, err)
+			}
+			b, err := db.Reserve(t.Context(), q)
+			if err != nil || !b.Allowed || b.Used != 500 {
+				t.Fatal(b, err)
+			}
+			ledger := BudgetLedger{db}
+			for _, actual := range []int64{250, 99} {
+				if n, err := ledger.Settle(t.Context(), a.Lease, actual); err != nil || n != 250 {
+					t.Fatal(n, err)
+				}
+			}
+			if g, err := db.Reserve(t.Context(), q); err != nil || g.Allowed || g.Used != 500 || g.Inflight != 1 {
+				t.Fatal(g, err)
+			}
+			if n, err := ledger.Settle(t.Context(), b.Lease, 0); err != nil || n != 250 {
+				t.Fatal(n, err)
+			}
+			if g, err := db.Reserve(t.Context(), q); err != nil || !g.Allowed || g.Used != 500 || g.Inflight != 1 {
+				t.Fatal(g, err)
 			}
 		})
 	}

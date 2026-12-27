@@ -76,11 +76,12 @@ td{overflow-wrap:anywhere}
 td:last-child,th:last-child{text-align:right}
 td.route{width:32%;min-width:calc(43ch + 2 * var(--pad));font-weight:550}
 .budget td{padding-block:13px;font-size:13px}
-.budget td.route{width:31%}
-.budget td:nth-child(2){width:24%;white-space:nowrap}
+.budget td.route{width:27%;min-width:20ch}
+.budget td:nth-child(2){width:21%}
 .budget td:nth-child(3){min-width:19ch}
 .budget td:nth-child(4){min-width:14ch}
-.budget td:last-child{white-space:nowrap}
+.budget td:last-child{width:20%;min-width:22ch}
+.budget .badge,.entry .badge{max-width:100%;white-space:normal}
 .budget td small{display:block;font:12px/1.55 system-ui,sans-serif}
 .budget td small.amber{font-weight:550}
 progress{display:block;width:100%;height:4px;margin-top:7px;border:none;border-radius:6px;overflow:hidden;appearance:none;background:var(--border);color:var(--ink)}
@@ -337,7 +338,7 @@ pre{max-height:54vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;pa
   <label><input type="radio" name="mode" value="challenge">Challenge (PoW above threshold)</label>
   <label><input type="radio" name="mode" value="enforce">Enforce (block above threshold)</label>
  </div>
- <p class="warning" id="enforceWarning" hidden>Some restrictions currently apply across the client identity for up to 15 minutes. They affect only this Shield process.</p>
+ <p class="warning" id="enforceWarning" hidden></p>
  <div class="row"><button id="cancelMode" autofocus>Cancel</button><button id="confirmMode" class="primary" disabled>Confirm change</button></div>
 </dialog>
 <dialog id="details" aria-labelledby="heading">
@@ -390,6 +391,8 @@ function inspect(heading,value,profile=false){
   const reason=(d.reason_codes||[]).map(code=>reasons[code]?.split(' / ')[1]||code.replaceAll('_',' ')).join(' · ');
   for(const [name,v] of [
    ['Actual action',d.action.toUpperCase()],['Enforce action',d.would_action?.toUpperCase()],['Decision mode',d.mode?.toUpperCase()],['Detector',d.detector_id],['Reason',reason],['Scope',d.scope],
+   ...(d.outcome?[['Outcome',outcomes[d.outcome]?.[0]||title(d.outcome)],...(d.budget_scope?[['Budget scope',title(d.budget_scope)]]:[]),...(d.budget_unit?[['Budget unit',title(d.budget_unit)]]:[])]:[]),
+   ...(d.retry_after_seconds?[['Retry after',fmt(d.retry_after_seconds)+' s']]:[]),
    ['Target ref',d.target_ref],['JA4',d.ja4],['Remediation receipts',fmt(value.receipts.length)],
    ['Decided at',at(d.decided_at)],['Expires at',at(d.expires_at)],
    ...(d.exemption_id?[['Exemption ID',d.exemption_id]]:[])
@@ -504,6 +507,10 @@ $('changeMode').addEventListener('click',()=>{
  if(busy||!model)return;
  pendingRevision=model.revision;
  pendingMode=model.mode;
+ const seconds=model.block_ttl_seconds;
+ const ttl=seconds%60===0?fmt(seconds/60)+(seconds===60?' minute':' minutes'):fmt(seconds)+(seconds===1?' second':' seconds');
+ const scope=model.shared_store?'across replicas using the shared store':'on this instance';
+ text('enforceWarning','Identity blocks can last up to '+ttl+' '+scope+'. Route limits affect only the matching client and route.');
  text('currentMode','Current mode · '+title(pendingMode)+' · Revision '+pendingRevision);
  for(const input of $('modeOptions').querySelectorAll('input'))input.checked=input.value===pendingMode;
  updateModeChoice();
@@ -569,22 +576,26 @@ function emptyRow(message,columns){
 }
 const outcomes={
  allow:['Allowed','muted'],block:['Blocked','red'],challenge:['Challenged','amber'],decoy_isolate:['Isolated','red'],
+ warning_only:['Warning only','amber'],budget_reached:['Budget reached','amber'],
+ route_limited:['Route limited · 429','red'],identity_blocked:['Identity blocked · 403','red'],
+ would_route_limit:['Would limit route','red'],would_identity_block:['Would block identity','red'],
+ challenge_issued:['Challenge issued','amber'],
  would_block:['Would block','red'],would_challenge:['Would challenge','amber'],would_decoy_isolate:['Would isolate','red']
 };
 function decisionType(d){
  if(d.action==='allow'&&d.would_action&&d.would_action!=='allow')return 'would_'+d.would_action;
  return d.action;
 }
-function decisionBadge(d,stream=false,reached=false){
+function decisionBadge(d,stream=false){
  if(!d?.action)return el('span','—','muted');
- const type=decisionType(d);
- const [label,tone]=type==='allow'&&reached?['Budget reached','red']:outcomes[type]||[title(type),'muted'];
+ const type=d.outcome||decisionType(d);
+ const [label,tone]=outcomes[type]||[title(type),'muted'];
  return el('span',stream?label.toUpperCase():label,'badge '+tone);
 }
 function budgetRow(r){
  const tr=el('tr'),observed=el('td'),volume=el('td'),inspection=el('td'),last=el('td');
  const reached=(limit,value)=>limit>0&&value>=limit;
- const blocked=reached(r.block_records,r.records_observed)||reached(r.block_bytes,r.bytes_observed);
+ const blocked=reached(r.block_records,r.records_observed)||reached(r.block_bytes,r.bytes_observed)||reached(r.block_pages,r.pages_observed);
  const challenged=reached(r.challenge_records,r.records_observed)||reached(r.challenge_bytes,r.bytes_observed);
  const prefix=r.incomplete?'≥':'';
  const unknown=r.skipped_responses>0&&r.complete_responses===0;
@@ -599,6 +610,7 @@ function budgetRow(r){
    observed.append(bar);
   }
  }
+ if(r.pages_observed)observed.append(el('small',prefix+fmt(r.pages_observed)+' / '+fmt(r.block_pages)+' pages'));
  volume.append(prefix+bytes(r.bytes_observed));
  if(r.block_bytes>0)volume.append(el('span',' / '+bytes(r.block_bytes),'muted'));
  if(reached(r.block_bytes,r.bytes_observed))volume.className='red';
@@ -606,7 +618,15 @@ function budgetRow(r){
  inspection.append(el('small',fmt(r.complete_responses)+' complete'));
  if(r.truncated_responses)inspection.append(el('small',fmt(r.truncated_responses)+' partial','amber'));
  if(r.skipped_responses)inspection.append(el('small',fmt(r.skipped_responses)+' skipped','amber'));
- last.append(decisionBadge(r.last_decision,false,blocked));
+ const d=r.last_decision;
+ last.append(decisionBadge(d));
+ if(d?.outcome==='budget_reached'){
+  last.append(el('small',d.mode==='enforce'?'Next request limited':'Would limit next request'));
+ }else if(d?.outcome==='route_limited'){
+  const guidance=d.budget_unit==='request_too_large'?'Request too large · Reduce page size':
+   title(d.budget_unit)+(d.retry_after_seconds>0?' · Retry after '+fmt(d.retry_after_seconds)+' s':' exhausted');
+  last.append(el('small',guidance),el('small','Other routes unaffected'));
+ }
  const client=el('td',title(r.scope)+' · '+short(r.client_ref));
  client.title=r.client_ref;
  tr.append(el('td',r.route_template,'route'),client,observed,volume,inspection,last);
@@ -614,6 +634,7 @@ function budgetRow(r){
  return tr;
 }
 function budgets(data,message){
+ text('stamp',data?.observed_at?'Observed '+new Date(data.observed_at).toISOString().slice(11,19)+' UTC':'');
  const warnings=[];
  if(data?.limited)warnings.push('Limited results');
  if(data?.dropped_updates>0)warnings.push(fmt(data.dropped_updates)+' dropped updates');
@@ -641,7 +662,7 @@ function baselines(list){
  const rows=[];
  let highCount=0;
  for(const r of list||[]){
-  const high=r.truncated_responses>r.complete_responses*.2;
+  const high=r.truncated_responses > Math.floor(r.complete_responses / 4);
   if(high)highCount++;
   const tr=el('tr'),records=el('td'),truncated=el('td');
   records.append([r.p50_records,r.p95_records,r.p99_records].map(fmt).join(' / ')+' / ',el('b',fmt(r.max_records)));
@@ -653,7 +674,7 @@ function baselines(list){
  }
  if(!rows.length)rows.push(emptyRow(list?'Waiting for successful API responses':'Route profile unavailable',7));
  $('routes').replaceChildren(...rows);
- text('baselineWarning',highCount?fmt(highCount)+(highCount===1?' route has':' routes have')+' more than 20% truncated responses relative to complete responses.':'');
+ text('baselineWarning',highCount?fmt(highCount)+(highCount===1?' route has':' routes have')+' more than 20% truncation among complete and truncated responses.':'');
 }
 let profileRequest;
 async function loadProfile(){
@@ -837,7 +858,6 @@ async function snapshot(){
   summary();telemetry();simulator();graph();stream();blocks();
   $('changeMode').disabled=$('add').disabled=busy;
   lastSyncAt=Date.now();syncFailed=false;
-  text('stamp','Synced '+new Date(lastSyncAt).toISOString().slice(11,19)+' UTC');
  }catch{syncFailed=true}
  freshness();
 }

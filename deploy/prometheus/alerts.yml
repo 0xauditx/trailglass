@@ -17,7 +17,7 @@ groups:
           severity: critical
         annotations:
           summary: 'D10 enforced an exfiltration budget on {{ $labels.instance }}'
-          description: 'Review api_exfiltration_budget decisions and effective D10 route limits.'
+          description: 'Compare trailglass_live_d10_route_denials_total (429) and trailglass_live_d10_identity_blocks_total (identity restrictions). Successful deliveries reaching the limit count separately in trailglass_live_d10_budget_reached_total.'
 
       - alert: TrailglassCoordinatorDegraded
         expr: |

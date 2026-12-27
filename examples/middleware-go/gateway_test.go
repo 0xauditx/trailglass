@@ -144,3 +144,53 @@ func TestStreamingMeter(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayBudgetHeadersOverHTTP(t *testing.T) {
+	const accept = "text/html;q=0.2, application/json"
+	auth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/authorize" || r.Header.Get("Accept") != accept || r.Header.Get("X-Forwarded-Method") != "GET" {
+			t.Error("authorization lost request negotiation")
+		}
+		w.Header().Set("X-Trailglass-Request", "internal")
+		w.Header().Set("X-Trailglass-Action", "block")
+		switch r.Header.Get("X-Forwarded-Uri") {
+		case "/api/large":
+			enforce.WriteBudgetExceeded(w, "d_test", "route", "request_too_large", 0)
+		case "/api/pending":
+			enforce.WriteBudgetExceeded(w, "d_test", "route", "inflight", 1)
+		default:
+			enforce.WriteBudgetExceeded(w, "d_test", "route", "records", 17)
+		}
+	}))
+	defer auth.Close()
+	g, err := NewGateway(netip.MustParseAddrPort(auth.Listener.Addr().String()), "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	app := httptest.NewServer(g.Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("denied request reached origin") })))
+	defer app.Close()
+	client := app.Client()
+	client.Timeout = 3 * time.Second
+	for _, tc := range []struct{ path, unit, retry string }{
+		{"/api/export", "records", "17"}, {"/api/large", "request_too_large", ""}, {"/api/pending", "inflight", "1"},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), "GET", app.URL+tc.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Accept", accept)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(resp.Body)
+		if closeErr := resp.Body.Close(); err != nil || closeErr != nil {
+			t.Fatal(err, closeErr)
+		}
+		h := resp.Header
+		if resp.StatusCode != 429 || h.Get("Retry-After") != tc.retry || h.Get("X-Trailglass-Budget-Scope") != "route" || h.Get("X-Trailglass-Budget-Unit") != tc.unit || h.Get("X-Trailglass-Request") != "" || !bytes.Contains(b, []byte("d_test")) {
+			t.Fatal(tc.path, resp.Status, h, string(b))
+		}
+	}
+}

@@ -31,7 +31,9 @@ http:
       forwardAuth:
         address: http://127.0.0.1:8790/v1/authorize/traefik
         trustForwardHeader: false
-        authRequestHeaders: [X-Trailglass-Auth, Authorization, Cookie, User-Agent, X-API-Key, Content-Type, Mcp-Protocol-Version, Mcp-Session-Id]
+        authRequestHeaders: [X-Trailglass-Auth, Accept, Authorization, Cookie, User-Agent, X-API-Key, Content-Type, Mcp-Protocol-Version, Mcp-Session-Id]
+        # ForwardAuth relays non-2xx responses directly to the client,
+        # including Retry-After, X-Trailglass-Budget-Scope and X-Trailglass-Budget-Unit.
         # Only the trusted origin or a downstream middleware receives these.
         authResponseHeaders: [X-Trailglass-Request, X-Trailglass-Session, X-Trailglass-Credential, X-Trailglass-Fingerprint]
     remove-gateway-auth:

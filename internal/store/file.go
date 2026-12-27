@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,26 +31,36 @@ type snapshot struct {
 	Budgets      map[string]budget
 }
 
-func (b budget) valid() bool {
+// Version 1 snapshots may predate Settled, including the grace window.
+func (b *budget) restore() bool {
 	if b.Used < 0 || b.Inflight < len(b.Pending) || b.ExpiresAt.IsZero() {
 		return false
 	}
 	if b.WindowID == "" {
-		return b.Window == 0 && len(b.Pending) == 0 && b.Previous == nil
-	}
-	if b.Window <= 0 || len(b.Pending) > defaultLimit {
-		return false
-	}
-	left := b.Used
-	for id, cost := range b.Pending {
-		if id == "" || cost < 0 || cost > left {
+		if b.Window != 0 || len(b.Pending) != 0 || b.Previous != nil {
 			return false
 		}
-		left -= cost
+	} else if b.Window <= 0 || len(b.Pending) > defaultLimit {
+		return false
+	}
+	var reserved int64
+	for id, cost := range b.Pending {
+		if id == "" || cost < 0 || cost > math.MaxInt64-reserved {
+			return false
+		}
+		reserved += cost
+	}
+	if b.Settled == 0 {
+		// Legacy windows have no settled field. Keep every pending lease
+		// charged even if the old aggregate was smaller than their sum.
+		b.Settled = max(0, b.Used-reserved)
+		b.Used = b.Settled + reserved
+	} else if b.Settled < 0 || b.Settled != b.Used-reserved {
+		return false
 	}
 	p := b.Previous
 	return p == nil || p.Previous == nil && p.Window == b.Window && p.WindowID != b.WindowID &&
-		!p.deadline().After(b.ExpiresAt) && p.valid()
+		!p.deadline().After(b.ExpiresAt) && p.restore()
 }
 
 // OpenFile returns a single-writer store. Lock a stable inode, since every
@@ -99,9 +110,10 @@ func OpenFile(stateDir string, maxEntries int) (store *Memory, err error) {
 		}
 	}
 	for key, b := range s.Budgets {
-		if len(key) != 64 || !b.valid() {
+		if len(key) != 64 || !b.restore() {
 			return nil, ErrInvalid
 		}
+		s.Budgets[key] = b
 	}
 	m.nonces, m.budgets = s.Nonces, s.Budgets
 	for _, r := range s.Restrictions {

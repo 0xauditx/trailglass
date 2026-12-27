@@ -182,7 +182,7 @@ func (p *PoW) Challenge(w http.ResponseWriter, r *http.Request, tenant, key stri
 	token := p.Issue(tenant, key)
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Trailglass-Challenge", token)
-	if r.Method == "GET" && strings.Contains(r.Header.Get("Accept"), "text/html") {
+	if PrefersHTML(r) {
 		nonce := rand.Text()
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

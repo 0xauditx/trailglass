@@ -76,7 +76,17 @@ func TestRouteScopedBudgetIsolationAndRecovery(t *testing.T) {
 	if strings.Count(data, "{}") != 500 {
 		t.Fatal("incomplete first export")
 	}
+	first := c.Snapshot()
+	if len(first.RecentDecisions) != 1 || first.RecentDecisions[0].Action != enforce.ActionAllow || first.Counters["d10_budget_reached"] != 1 || first.Counters["d10_exfil_blocks"] != 0 || first.Counters["d10_route_denials"] != 0 {
+		t.Fatal("delivered response counted as a denial", first.Counters, first.RecentDecisions)
+	}
+	if rows := c.Budgets().Rows; len(rows) != 1 || rows[0].LastDecision == nil || rows[0].LastDecision.Outcome != "budget_reached" || rows[0].LastDecision.Action != enforce.ActionAllow {
+		t.Fatal("missing budget reached state", rows)
+	}
 	h, body := request("client-a", "/api/customers", 429)
+	if m := c.MetricsSnapshot(); m.D10ExfilBlocks != 1 || m.D10RouteDenials != 1 || m.D10BudgetReached != 1 || m.D10IdentityBlocks != 0 || m.ActiveBlocks != 0 {
+		t.Fatal("incorrect route refusal counters", m)
+	}
 	if h.Get("Retry-After") != "1" || h.Get("X-Trailglass-Budget-Scope") != "route" || h.Get("X-Trailglass-Budget-Unit") != "records" || h.Get("X-Trailglass-Challenge") != "" || h.Get("Content-Type") != "application/json" || h.Get("Cache-Control") != "private, no-store" || h.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatal("incorrect budget headers")
 	}
@@ -91,16 +101,16 @@ func TestRouteScopedBudgetIsolationAndRecovery(t *testing.T) {
 		t.Fatal("denied request reached upstream")
 	}
 	state := c.Snapshot()
-	if len(state.ActiveBlocks) != 0 || state.Degraded != 0 || state.Counters["d10_settlement_errors"] != 0 || state.Counters["store_errors"] != 0 || state.Counters["d10_records_inspected"] != 500 || state.Counters["d10_exfil_blocks"] != 2 || remediations.Load() != 0 {
+	if len(state.ActiveBlocks) != 0 || state.Degraded != 0 || state.Counters["d10_settlement_errors"] != 0 || state.Counters["store_errors"] != 0 || state.Counters["d10_records_inspected"] != 500 || state.Counters["d10_exfil_blocks"] != 1 || state.Counters["d10_route_denials"] != 1 || remediations.Load() != 0 {
 		t.Fatal("unexpected enforcement state", state.Counters)
 	}
 	for _, d := range state.RecentDecisions {
-		if d.DetectorID == "D10" && (!d.ExpiresAt.IsZero() || d.Action != enforce.ActionBlock || d.WouldAction != enforce.ActionBlock) {
+		if d.DetectorID == "D10" && (d.Outcome != "route_limited" || d.BudgetScope != "route" || d.BudgetUnit != "records" || d.RetryAfterSeconds != 1 || !d.ExpiresAt.IsZero() || d.Action != enforce.ActionBlock || d.WouldAction != enforce.ActionBlock) {
 			t.Fatal("route denial acquired a TTL or lost block authority")
 		}
 	}
 	rows := c.Budgets().Rows
-	if len(rows) == 0 || rows[0].RecordsObserved != 500 || rows[0].LastDecision == nil || rows[0].LastDecision.Action != enforce.ActionBlock {
+	if len(rows) == 0 || rows[0].RecordsObserved != 500 || rows[0].LastDecision == nil || rows[0].LastDecision.Action != enforce.ActionBlock || rows[0].LastDecision.Outcome != "route_limited" || rows[0].LastDecision.RetryAfterSeconds != 1 {
 		t.Fatal("budget view missing route denial")
 	}
 	time.Sleep(time.Second + 30*time.Millisecond)
@@ -160,7 +170,69 @@ func TestObserveAPIWarningNegotiation(t *testing.T) {
 			t.Fatal("expected interactive challenge")
 		}
 	}
-	if snap := c.Snapshot(); snap.Challenged != 2 || snap.Allowed != 6 || snap.DetectorHits["D10"] != 7 || snap.Counters["d10_settlement_errors"] != 0 {
+	snap := c.Snapshot()
+	if snap.Counters["d10_api_warnings"] != 5 || snap.Counters["would_challenge"] != 0 || len(snap.RecentDecisions) != 8 {
+		t.Fatal("incorrect warning counts", snap.Counters)
+	}
+	for _, d := range snap.RecentDecisions[1:6] {
+		if d.Action != enforce.ActionAllow || d.WouldAction != enforce.ActionAllow || d.Outcome != "warning_only" || d.DetectorID != "D10" || len(d.ReasonCodes) != 1 || d.ReasonCodes[0] != enforce.ExfilChallenge {
+			t.Fatal("advisory semantics", d)
+		}
+	}
+	for _, d := range snap.RecentDecisions[6:] {
+		if d.Action != enforce.ActionChallenge || d.Outcome != "challenge_issued" {
+			t.Fatal("browser challenge", d)
+		}
+	}
+	if snap.Challenged != 2 || snap.Allowed != 6 || snap.DetectorHits["D10"] != 7 || snap.Counters["d10_settlement_errors"] != 0 {
 		t.Fatal("warning missing or enforced on API", snap.Counters)
+	}
+}
+
+func TestConcurrentExportsDoNotBlockPendingUsage(t *testing.T) {
+	db := store.NewMemory(16)
+	t.Cleanup(func() { db.Close() })
+	var blocks atomic.Int32
+	c := waveCoordinator(t, live.Options{Mode: enforce.ModeEnforce, Budgets: db, OnAction: func(d live.Decision) {
+		if d.Action == enforce.ActionBlock {
+			blocks.Add(1)
+		}
+	}})
+	pending, release := make(chan struct{}), make(chan struct{})
+	s, _ := waveProxy(t, c, shield.Config{}, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("X-Test-Export") == "B" {
+			close(pending)
+			select {
+			case <-release:
+				io.WriteString(w, "[]")
+			case <-r.Context().Done():
+			}
+			return
+		}
+		io.WriteString(w, "["+strings.Repeat("{},", 249)+"{}]")
+	})
+	const path = "/api/export?limit=250"
+	done := make(chan bool, 1)
+	go func() {
+		code, body, err := exchange(s, "GET", path, "", map[string]string{"Cookie": "sid=reader", "X-Test-Export": "B"})
+		done <- err == nil && code == 200 && string(body) == "[]"
+	}()
+	select {
+	case <-pending:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("second export never reached origin")
+	}
+	code, body, err := exchange(s, "GET", path, "", map[string]string{"Cookie": "sid=reader"})
+	first := c.Snapshot()
+	close(release)
+	if !<-done || err != nil || code != 200 || strings.Count(string(body), "{}") != 250 {
+		t.Fatal("incomplete exports", code, err)
+	}
+	final := c.Snapshot()
+	c.Close() // Drain asynchronous remediation before asserting.
+	if len(first.ActiveBlocks) != 0 || len(final.ActiveBlocks) != 0 || final.Counters["d10_exfil_blocks"] != 0 || final.Counters["d10_settlement_errors"] != 0 || first.Counters["d10_records_inspected"] != 250 || final.Counters["d10_records_inspected"] != 250 || blocks.Load() != 0 {
+		t.Fatal("pending lease treated as delivered", first.Counters, final.Counters, blocks.Load())
 	}
 }

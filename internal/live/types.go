@@ -19,6 +19,7 @@ type RequestFacts struct {
 	ExemptionID          string   `json:"-"`
 	ExemptDetectors      []string `json:"-"`
 	pack                 *rules.Snapshot
+	admittedMode         enforce.Mode
 	GraphQLRoute         bool          `json:"-"`
 	PathHash             uint64        `json:"path_hash"`
 	ToolFamily           string        `json:"tool_family"`
@@ -123,6 +124,8 @@ type LiveSnapshot struct {
 	RulesVersion       string                  `json:"rules_version"`
 	RulesHash          string                  `json:"rules_hash"`
 	StoreBackend       string                  `json:"store_backend"`
+	BlockTTLSeconds    int64                   `json:"block_ttl_seconds"`
+	SharedStore        bool                    `json:"shared_store"`
 	StoreStats         *store.RedisStats       `json:"-"`
 	Mode               enforce.Mode            `json:"mode"`
 	RPS                float64                 `json:"rps"`

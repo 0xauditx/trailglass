@@ -1,10 +1,7 @@
 package shield
 
 import (
-	"mime"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/enforce"
@@ -112,35 +109,4 @@ func (e *Edge) observe(resp *http.Response) error {
 		})
 	}
 	return nil
-}
-
-// Wildcards alone are not a signal of interactive navigation. Treat a
-// tie with explicit JSON (including vendor JSON) as an API request.
-func prefersHTML(r *http.Request) bool {
-	if r.Method != http.MethodGet {
-		return false
-	}
-	var html, json float64
-	for _, line := range r.Header.Values("Accept") {
-		for part := range strings.SplitSeq(line, ",") {
-			media, params, err := mime.ParseMediaType(part)
-			if err != nil {
-				continue
-			}
-			q := 1.0
-			if value, ok := params["q"]; ok {
-				q, err = strconv.ParseFloat(value, 64)
-				if err != nil || !(q > 0 && q <= 1) {
-					continue
-				}
-			}
-			switch {
-			case media == "text/html":
-				html = max(html, q)
-			case media == "application/json" || strings.HasSuffix(media, "+json"):
-				json = max(json, q)
-			}
-		}
-	}
-	return html > json
 }

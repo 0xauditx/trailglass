@@ -284,7 +284,7 @@ func (e *Edge) facts(r *http.Request, pack *edgeRules) (live.RequestFacts, enfor
 	f := live.RequestFacts{
 		Tenant: cfg.Tenant, RequestID: rand.Text(), ObservedAt: time.Now().UTC(),
 		Method: r.Method, RawPath: r.URL.Path, JA4: JA4(r),
-		BrowserNavigation: prefersHTML(r),
+		BrowserNavigation: enforce.PrefersHTML(r),
 		CredentialRef:     e.credentialRef(r.Header),
 		MCPSessionRef:     e.mcpSessionRef(r.Header),
 		UAClass:           fingerprint.ClassifyUA(r.UserAgent()),

@@ -34,10 +34,10 @@ func (c *Coordinator) dispatchActions() {
 	}
 }
 
-func (w *worker) responseBlock(client RequestFacts, reason string) {
+func (w *worker) responseBlock(client RequestFacts, reason string, unit BudgetKind) {
 	c := w.c
 	d := c.base(client)
-	if d.Mode != enforce.ModeEnforce || c.blocks.IsBlocked(client.target()) {
+	if client.admittedMode != enforce.ModeEnforce || d.Mode != enforce.ModeEnforce || c.blocks.IsBlocked(client.target()) {
 		return
 	}
 	ttl := c.opt.Engine.PlanTTL.Std()
@@ -50,6 +50,11 @@ func (w *worker) responseBlock(client RequestFacts, reason string) {
 	}
 	basis(&d, client, reason)
 	d.ExpiresAt = d.DecidedAt.Add(ttl)
+	if reason == enforce.ExfilBlock {
+		d.BudgetScope, d.BudgetUnit = "identity", string(unit)
+		setBudgetOutcome(&d, BudgetDenial{})
+		c.budgetDecision(&client, &d)
+	}
 	c.audit.Add(d)
 	if c.actions != nil {
 		select {

@@ -13,7 +13,8 @@ import (
 )
 
 type budget struct {
-	Used      int64
+	Used      int64 // settled plus all outstanding reservations
+	Settled   int64
 	Inflight  int
 	ExpiresAt time.Time // end of admission
 	WindowID  string
@@ -294,18 +295,19 @@ func (m *Memory) settle(key, windowID, id string, window time.Duration, reserved
 	// Consume the outstanding token instead of accumulating settled IDs.
 	estimate, pending := b.Pending[lease.ID]
 	if !pending {
-		return b.Used, nil
+		return b.Settled, nil
 	}
 	if b.Window != lease.Window || estimate != lease.Reserved || b.Used < reserved || b.Used-reserved > math.MaxInt64-actual {
 		return 0, ErrSettlement
 	}
 	b.Used = b.Used - reserved + actual
+	b.Settled += actual
 	b.Inflight--
 	delete(b.Pending, lease.ID)
 	m.trackExpiry(b.deadline())
 	m.budgets[lease.Key] = current
 	m.changed()
-	return b.Used, nil
+	return b.Settled, nil
 }
 
 func (m *Memory) changed() {

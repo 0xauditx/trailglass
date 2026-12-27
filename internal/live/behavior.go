@@ -277,8 +277,15 @@ func (r RequestFacts) advisory(e rules.ExfilBudget) bool {
 	return e.APIWarning == "observe" && !(r.Method == "GET" && r.BrowserNavigation)
 }
 
-func (w *worker) exfil(r RequestFacts, records int, used, observed int64, now time.Time, e rules.ExfilBudget) (string, BudgetDenial) {
-	var denial BudgetDenial
+// Only a hard route limit populates BudgetDenial. Warnings and identity
+// restrictions still carry the unit that triggered the decision.
+type budgetSignal struct {
+	BudgetDenial
+	unit BudgetKind
+}
+
+func (w *worker) exfil(r RequestFacts, records int, used, observed int64, now time.Time, e rules.ExfilBudget) (string, budgetSignal) {
+	var denial budgetSignal
 	graphql := r.GraphQLReason(e)
 	if graphql == enforce.GraphQLBlock || r.ScopeKey() == "" || r.RouteTemplate == "" {
 		return graphql, denial
@@ -330,16 +337,26 @@ func (w *worker) exfil(r RequestFacts, records int, used, observed int64, now ti
 	}
 	total = max(total, used)
 	switch {
-	case pages >= l.BlockPages || total >= int64(l.BlockRecords) || l.BlockBytes > 0 && bytes >= l.BlockBytes:
-		return enforce.ExfilBlock, denial
-	case graphql == "" && (pages >= l.ChallengePages || total >= int64(l.ChallengeRecords) || l.ChallengeBytes > 0 && bytes >= l.ChallengeBytes):
-		return enforce.ExfilChallenge, denial
+	case pages >= l.BlockPages:
+		return enforce.ExfilBlock, budgetSignal{unit: BudgetPages}
+	case total >= int64(l.BlockRecords):
+		return enforce.ExfilBlock, budgetSignal{unit: BudgetRecords}
+	case l.BlockBytes > 0 && bytes >= l.BlockBytes:
+		return enforce.ExfilBlock, budgetSignal{unit: BudgetBytes}
+	case graphql != "":
+		return graphql, denial
+	case pages >= l.ChallengePages:
+		return enforce.ExfilChallenge, budgetSignal{unit: BudgetPages}
+	case total >= int64(l.ChallengeRecords):
+		return enforce.ExfilChallenge, budgetSignal{unit: BudgetRecords}
+	case l.ChallengeBytes > 0 && bytes >= l.ChallengeBytes:
+		return enforce.ExfilChallenge, budgetSignal{unit: BudgetBytes}
 	}
 	return graphql, denial
 }
 
-func (w *worker) behavior(r RequestFacts, now time.Time, prior string) (string, BudgetDenial) {
-	var denial BudgetDenial
+func (w *worker) behavior(r RequestFacts, now time.Time, prior string) (string, budgetSignal) {
+	var denial budgetSignal
 	b := r.pack.DetectorRules()
 	var paths, api, mcp string
 	if !r.exempts("D08") {
@@ -374,7 +391,10 @@ func (w *worker) behavior(r RequestFacts, now time.Time, prior string) (string, 
 	case prior == "":
 		prior = api
 	}
-	return prior, BudgetDenial{}
+	if prior == enforce.ExfilChallenge {
+		return prior, denial
+	}
+	return prior, budgetSignal{}
 }
 
 // Reserve after shard admission so a timed-out decision or a locally
@@ -418,7 +438,7 @@ func (c *Coordinator) reserve(parent context.Context, r RequestFacts, a *Admissi
 	if grant.Allowed {
 		// With no other requests in flight the previous usage represents
 		// settled records, including those served by another replica.
-		if grant.Inflight == 1 && grant.Used-q.Cost >= int64(l.ChallengeRecords) && d.WouldAction == enforce.ActionAllow {
+		if grant.Inflight == 1 && grant.Used-q.Cost >= int64(l.ChallengeRecords) && d.WouldAction == enforce.ActionAllow && d.Outcome != "warning_only" {
 			c.apply(d, r, enforce.ExfilChallenge)
 			if d.Action == enforce.ActionChallenge {
 				c.settleLease(grant.Lease, 0)
@@ -434,14 +454,14 @@ func (c *Coordinator) reserve(parent context.Context, r RequestFacts, a *Admissi
 	if d.WouldAction == enforce.ActionBlock && a.Budget.Kind == "" {
 		return
 	}
+	kind := BudgetRecords
+	switch grant.Reason {
+	case store.DeniedInflight:
+		kind = BudgetInflight
+	case store.DeniedRequestTooLarge:
+		kind = BudgetRequestTooLarge
+	}
 	if e.BlockScope == "route" {
-		kind := BudgetRecords
-		switch grant.Reason {
-		case store.DeniedInflight:
-			kind = BudgetInflight
-		case store.DeniedRequestTooLarge:
-			kind = BudgetRequestTooLarge
-		}
 		a.Budget.include(kind, grant.RetryAfter)
 		if !q.CheckOnly {
 			c.apply(d, r, enforce.ExfilBlock)
@@ -455,4 +475,5 @@ func (c *Coordinator) reserve(parent context.Context, r RequestFacts, a *Admissi
 		reason = enforce.ExfilBlock
 	}
 	c.apply(d, r, reason)
+	d.BudgetUnit = string(kind)
 }

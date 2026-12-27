@@ -2,6 +2,19 @@
 
 This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). It highlights user-visible changes and upgrade decisions. Release dates follow the repository’s Git tags.
 
+## v6.4.1 — 2026-12-27
+
+### Fixed
+
+- Separated settled delivery counts from outstanding concurrent reservations in the memory, file and Redis/Valkey budget stores (`internal/store/{memory,file,redis}.go`) with seamless backward-compatible snapshot and live Redis window upgrades. Concurrent reservations that settle below the hard limit no longer trigger phantom persistent identity blocks.
+- Fixed `api_warning: "observe"` decision classification so API advisory requests remain `allow` / `allow` (recording `outcome: "warning_only"` and `trailglass_live_d10_api_warnings_total` instead of false `would_challenge` counts) while keeping `api_exfiltration_warning` intact for audit consumers.
+- Pinned admission `Mode` through both `Shield` and `authorize` settlement so a delayed response from a request admitted in `shadow` or `challenge` cannot install a persistent identity block or trigger remediation after a mode switch to `enforce`.
+- Separated completed `200 OK` budget-reached responses (`trailglass_live_d10_budget_reached_total`) from actual denials (`trailglass_live_d10_route_denials_total`, `trailglass_live_d10_identity_blocks_total` and `trailglass_live_d10_exfil_blocks_total`) so Prometheus alerts do not page on completed deliveries.
+- Excluded D10-exempt traffic from `Coordinator.Profile()` so scheduled exempt exports do not skew `trailglass learn` baselines.
+- Forwarded `Accept`, `Retry-After`, `X-Trailglass-Budget-Scope` and `X-Trailglass-Budget-Unit` across the Go middleware, Envoy, Nginx (mapping route denials back to `429`) and Traefik examples, and unified browser vs API content negotiation in `enforce.PrefersHTML`.
+- Fixed the live console truncation warning threshold (`truncated > floor(complete / 4)` matching `trailglass learn`), replaced hardcoded mode-confirmation text with actual `block_ttl_seconds` and `shared_store` scope, added distinct `Warning only`, `Budget reached`, `Route limited · 429` and `Identity blocked · 403` outcomes plus pagination counts, synced the budget timestamp from `/api/live/budgets`, and updated `schemas/openapi.yaml` to `6.4.1`.
+- Checked HTTP status codes before reading response bodies in `benchmarks/load-test` so non-200 denials report exact status codes instead of `unexpected EOF`, and clarified benchmark scope in `benchmarks/load-test/README.md`, `docs/evaluation.md` and `docs/integration.md`.
+
 ## v6.4.0 — 2026-12-27
 
 ### Added

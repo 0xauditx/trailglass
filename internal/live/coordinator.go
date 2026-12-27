@@ -24,7 +24,8 @@ type job struct {
 	req      *RequestFacts
 	resp     *ResponseFacts
 	pack     *rules.Snapshot
-	used     int64
+	settled  int64
+	mode     enforce.Mode
 	reply    chan Admission
 	snapshot chan engine.Snapshot
 	ctx      context.Context
@@ -39,9 +40,9 @@ var durationBounds = [...]time.Duration{100 * time.Microsecond, 500 * time.Micro
 // Remediation callbacks may be dropped or expanded into multiple actions.
 type decisionAudit struct {
 	*enforce.Audit
-	hits        [enforce.LiveDetectorCount]atomic.Uint64
-	exfilBlocks atomic.Uint64
-	log         func(Decision)
+	hits                                      [enforce.LiveDetectorCount]atomic.Uint64
+	routeDenials, identityBlocks, apiWarnings atomic.Uint64
+	log                                       func(Decision)
 }
 
 func (a *decisionAudit) Add(d Decision) {
@@ -50,7 +51,14 @@ func (a *decisionAudit) Add(d Decision) {
 		a.hits[i].Add(1)
 	}
 	if d.Action == enforce.ActionBlock && len(d.ReasonCodes) > 0 && d.ReasonCodes[0] == enforce.ExfilBlock {
-		a.exfilBlocks.Add(1)
+		if d.BudgetScope == "route" {
+			a.routeDenials.Add(1)
+		} else {
+			a.identityBlocks.Add(1)
+		}
+	}
+	if d.Outcome == "warning_only" {
+		a.apiWarnings.Add(1)
 	}
 	if a.log != nil {
 		a.log(d)
@@ -58,13 +66,13 @@ func (a *decisionAudit) Add(d Decision) {
 }
 
 type Coordinator struct {
-	responses, recordsInspected, sensitiveHits   atomic.Uint64
-	settlementErrors, exemptionHits, revocations atomic.Uint64
-	ledger                                       store.BudgetLedger
-	upstreamErrors                               [len(upstreamErrorReasons)]atomic.Uint64
-	skipped                                      [len(skipReasons)]atomic.Uint64
-	duration                                     [len(durationBounds) + 1]atomic.Uint64
-	durationNS                                   atomic.Uint64
+	responses, recordsInspected, sensitiveHits, budgetReached atomic.Uint64
+	settlementErrors, exemptionHits, revocations              atomic.Uint64
+	ledger                                                    store.BudgetLedger
+	upstreamErrors                                            [len(upstreamErrorReasons)]atomic.Uint64
+	skipped                                                   [len(skipReasons)]atomic.Uint64
+	duration                                                  [len(durationBounds) + 1]atomic.Uint64
+	durationNS                                                atomic.Uint64
 
 	viewOnce                 sync.Once
 	view                     atomic.Pointer[budgetView]
@@ -240,7 +248,7 @@ func (w *worker) run() {
 			// Finish already admitted observations before the store is closed.
 			for range len(w.jobs) {
 				if j := <-w.jobs; j.resp != nil {
-					w.observe(*j.resp, j.pack, j.used, time.Now().UTC())
+					w.observe(*j.resp, j.pack, j.mode, j.settled, time.Now().UTC())
 				}
 			}
 			return
@@ -259,7 +267,7 @@ func (w *worker) run() {
 			case j.snapshot != nil:
 				j.snapshot <- w.engine.Snapshot()
 			case j.resp != nil:
-				w.observe(*j.resp, j.pack, j.used, now)
+				w.observe(*j.resp, j.pack, j.mode, j.settled, now)
 			case j.ctx.Err() == nil:
 				j.reply <- w.decide(*j.req, now)
 			}
@@ -284,9 +292,9 @@ func (c *Coordinator) settleLease(lease store.BudgetLease, actual int64) int64 {
 // ObserveAdmission settles before the non-blocking handoff. A full shard
 // can discard profiling, never the settlement.
 func (c *Coordinator) ObserveAdmission(a Admission, r ResponseFacts) {
-	var used int64
+	var settled int64
 	if a.HasLease() {
-		used = c.settleLease(a.lease, int64(max(0, r.RecordCount)))
+		settled = c.settleLease(a.lease, int64(max(0, r.RecordCount)))
 	}
 	r.ExemptDetectors = slices.Clone(r.ExemptDetectors)
 	// Inspection has completed even if the observation queue is saturated.
@@ -310,7 +318,7 @@ func (c *Coordinator) ObserveAdmission(a Admission, r ResponseFacts) {
 	select {
 	case <-c.stop:
 		c.dropped.Add(1)
-	case c.shard(r.Tenant) <- job{resp: &r, pack: a.pack, used: used}:
+	case c.shard(r.Tenant) <- job{resp: &r, pack: a.pack, mode: a.Mode, settled: settled}:
 	default:
 		c.dropped.Add(1)
 	}
@@ -408,6 +416,9 @@ func basis(d *Decision, r RequestFacts, reason string) enforce.Detector {
 func (c *Coordinator) existing(d *Decision, r RequestFacts, b enforce.Block) {
 	basis(d, r, b.Reason)
 	d.ExemptionID = ""
+	if b.Reason == enforce.ExfilBlock {
+		d.BudgetScope = "identity"
+	}
 	d.Scope, d.TargetRef, d.ExpiresAt = b.Scope, b.Ref, b.ExpiresAt
 }
 
@@ -416,13 +427,17 @@ func (c *Coordinator) apply(d *Decision, r RequestFacts, reason string) {
 	// A previous signal's observation window is not a restriction TTL.
 	// In particular, D11 must only reject the current RPC.
 	d.ExpiresAt = time.Time{}
+	d.BudgetScope, d.BudgetUnit, d.Outcome = "", "", ""
 	if reason == enforce.ExfilBlock || reason == enforce.ExfilChallenge {
 		e := r.pack.DetectorRules().ExfilBudget
+		d.BudgetScope = e.BlockScope
+		d.BudgetUnit = string(BudgetRecords)
 		if reason == enforce.ExfilBlock && e.BlockScope == "route" {
 			return
 		}
 		if reason == enforce.ExfilChallenge && r.advisory(e) {
-			d.Action = enforce.ActionAllow
+			d.Action, d.WouldAction = enforce.ActionAllow, enforce.ActionAllow
+			d.Outcome = "warning_only"
 		}
 	}
 	if d.WouldAction == enforce.ActionBlock && detector.PersistentTTL {
@@ -487,7 +502,7 @@ func (c *Coordinator) Admit(ctx context.Context, r RequestFacts) Admission {
 		c.exemptionHits.Add(1)
 	}
 	a := c.dispatch(ctx, r)
-	a.pack = r.pack
+	a.pack, a.Mode = r.pack, a.Decision.Mode
 	d := &a.Decision
 	// A local denial may coincide with a longer shared window. The same
 	// single ledger operation then checks availability without taking a slot.
@@ -496,6 +511,7 @@ func (c *Coordinator) Admit(ctx context.Context, r RequestFacts) Admission {
 		c.reserve(ctx, r, &a)
 	}
 
+	setBudgetOutcome(d, a.Budget)
 	switch d.Action {
 	case enforce.ActionBlock:
 		c.blocked.Add(1)
@@ -568,7 +584,9 @@ func (c *Coordinator) RecordUpstreamError(reason string) {
 // Snapshot takes an ordered copy on each owner. No worker state escapes.
 func (c *Coordinator) Snapshot() LiveSnapshot {
 	pack := c.Rules()
-	s := LiveSnapshot{RulesHash: pack.Hash(), RulesVersion: pack.Version(), StoreBackend: c.opt.StoreBackend, Mode: c.mode(), Counters: map[string]uint64{}, BlastRadiusSummary: map[string]int{}}
+	s := LiveSnapshot{RulesHash: pack.Hash(), RulesVersion: pack.Version(), StoreBackend: c.opt.StoreBackend,
+		BlockTTLSeconds: int64((c.opt.Engine.PlanTTL.Std() + time.Second - 1) / time.Second), SharedStore: c.opt.StoreBackend == "redis",
+		Mode: c.mode(), Counters: map[string]uint64{}, BlastRadiusSummary: map[string]int{}}
 	for _, ch := range c.shards {
 		out := make(chan engine.Snapshot, 1)
 		select {

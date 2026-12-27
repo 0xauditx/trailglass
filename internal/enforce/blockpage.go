@@ -3,6 +3,7 @@ package enforce
 import (
 	"crypto/rand"
 	"encoding/json"
+	"mime"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -40,6 +41,38 @@ func WriteBudgetExceeded(w http.ResponseWriter, decisionID, scope, unit string, 
 	}{code, max(0, retryAfter), decisionID})
 }
 
+// PrefersHTML reports whether a GET explicitly prefers HTML.
+// Wildcards alone are not a signal of interactive navigation. Treat a
+// tie with explicit JSON (including vendor JSON) as an API request.
+func PrefersHTML(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	var html, json float64
+	for _, line := range r.Header.Values("Accept") {
+		for part := range strings.SplitSeq(line, ",") {
+			media, params, err := mime.ParseMediaType(part)
+			if err != nil {
+				continue
+			}
+			q := 1.0
+			if value, ok := params["q"]; ok {
+				q, err = strconv.ParseFloat(value, 64)
+				if err != nil || !(q > 0 && q <= 1) {
+					continue
+				}
+			}
+			switch {
+			case media == "text/html":
+				html = max(html, q)
+			case media == "application/json" || strings.HasSuffix(media, "+json"):
+				json = max(json, q)
+			}
+		}
+	}
+	return html > json
+}
+
 // WriteBlock serves a support reference for browser navigations and preserves
 // the API error contract for all other requests.
 func WriteBlock(w http.ResponseWriter, r *http.Request, decisionID string) {
@@ -47,8 +80,7 @@ func WriteBlock(w http.ResponseWriter, r *http.Request, decisionID string) {
 	h.Set("Cache-Control", "private, no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
-	accept := r.Header.Get("Accept")
-	if r.Method != http.MethodGet || !strings.Contains(accept, "text/html") || strings.Contains(accept, "application/json") {
+	if !PrefersHTML(r) {
 		h.Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
 		json.NewEncoder(w).Encode(map[string]string{"error": "forbidden", "decision_id": decisionID})

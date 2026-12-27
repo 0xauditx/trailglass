@@ -275,7 +275,7 @@ func TestRealRedisConcurrentBudgets(t *testing.T) {
 	}
 	check := func(k string, used int64) {
 		t.Helper()
-		if realCommand(t, r, "HGET", k, "used") != strconv.FormatInt(used, 10) || realCommand(t, r, "HGET", k, "inflight") != "0" {
+		if realCommand(t, r, "HGET", k, "used") != strconv.FormatInt(used, 10) || realCommand(t, r, "HGET", k, "settled") != strconv.FormatInt(used, 10) || realCommand(t, r, "HGET", k, "inflight") != "0" {
 			t.Fatalf("expected %d settled and no inflight", used)
 		}
 	}
@@ -308,4 +308,43 @@ func TestRealRedisConcurrentBudgets(t *testing.T) {
 	settle(current, 3, 3)
 	check(key+":previous", sum+7)
 	check(key, 3)
+}
+
+func TestRealRedisBudgetUpgrade(t *testing.T) {
+	r := realRedis(t, 2)
+	ledger := BudgetLedger{r}
+	q := reservation()
+	q.Tenant, q.Cost, q.Limit = rand.Text(), 250, 500
+	key := "tg:budget:" + q.key()
+	cleanupRedisKeys(t, r, key, key+":previous")
+	reserve := func(want int64) BudgetLease {
+		t.Helper()
+		g, err := r.Reserve(t.Context(), q)
+		if err != nil || !g.Allowed || g.Used != want {
+			t.Fatalf("reserve: used=%d err=%v", g.Used, err)
+		}
+		return g.Lease
+	}
+	a := reserve(250)
+	realCommand(t, r, "HDEL", key, "settled")
+	b := reserve(500)
+	if realCommand(t, r, "HGET", key, "settled") != "0" {
+		t.Fatal("pending usage promoted on reserve")
+	}
+	if got, err := ledger.Settle(t.Context(), a, 250); err != nil || got != 250 {
+		t.Fatal(got, err)
+	}
+	if g, err := r.Reserve(t.Context(), q); err != nil || g.Allowed || g.Used != 500 {
+		t.Fatal(g, err)
+	}
+	// A legacy window can also arrive at settlement without a new grant.
+	realCommand(t, r, "HDEL", key, "settled")
+	for _, l := range []BudgetLease{a, b} {
+		if got, err := ledger.Settle(t.Context(), l, 0); err != nil || got != 250 {
+			t.Fatal(got, err)
+		}
+	}
+	if realCommand(t, r, "HGET", key, "used") != "250" || realCommand(t, r, "HGET", key, "settled") != "250" {
+		t.Fatal("lost delivered usage")
+	}
 }

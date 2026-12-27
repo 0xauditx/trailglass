@@ -187,3 +187,36 @@ func TestCombinedBudgetWait(t *testing.T) {
 		}
 	}
 }
+
+func TestResponseBlockRequiresBothModes(t *testing.T) {
+	for _, tc := range []struct{ from, to enforce.Mode }{
+		{enforce.ModeShadow, enforce.ModeEnforce},
+		{enforce.ModeChallenge, enforce.ModeEnforce},
+		{enforce.ModeEnforce, enforce.ModeShadow},
+		{enforce.ModeEnforce, enforce.ModeChallenge},
+	} {
+		t.Run(string(tc.from)+"-"+string(tc.to), func(t *testing.T) {
+			db := store.NewMemory(8)
+			t.Cleanup(func() { db.Close() })
+			blocks := 0
+			c := create(t, Options{Mode: tc.from, Timeout: time.Second, Budgets: db, OnAction: func(d Decision) {
+				if d.Action == enforce.ActionBlock {
+					blocks++
+				}
+			}})
+			f := RequestFacts{Tenant: "t", SessionRef: "reader", Method: "GET", RouteTemplate: "/api/export", PageSize: 500}
+			a := c.Admit(t.Context(), f)
+			if !a.HasLease() || a.Mode != tc.from || !c.SetMode(tc.to) {
+				t.Fatal("admission", a.Decision)
+			}
+			r := f.Response()
+			r.Status, r.RecordCount = 200, 500
+			c.ObserveAdmission(a, r)
+			s, p := c.Snapshot(), c.Profile()
+			c.Close()
+			if len(s.ActiveBlocks) != 0 || blocks != 0 || len(s.RecentDecisions) != 1 || s.Counters["d10_exfil_blocks"] != 0 || s.Counters["d10_settlement_errors"] != 0 || len(p.Routes) != 1 || p.Routes[0].MaxRecords != 500 {
+				t.Fatal("delayed settlement gained enforcement authority or lost observation", s.Counters, blocks, p)
+			}
+		})
+	}
+}

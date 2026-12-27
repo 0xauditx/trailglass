@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0xauditx/trailglass/internal/config"
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/live"
 	"github.com/0xauditx/trailglass/internal/remediate"
@@ -194,6 +195,8 @@ func TestLiveConsole(t *testing.T) {
 		"Store Circuit", "model.store_stats", "circuit_open", "circuit_trips", "total_latency_ns", "CLOSED", "OPEN",
 		"Exemption ID", "d.exemption_id", "P95 / Max Bytes", "p95_bytes", "max_bytes", "KiB", "MiB", "Truncated",
 		"truncated_responses", "complete_responses", "20%", "Export disabled", "route_overrides",
+		"r.truncated_responses > Math.floor(r.complete_responses / 4)", "model.block_ttl_seconds", "model.shared_store", "data.observed_at",
+		"Warning only", "Budget reached", "Next request limited", "Route limited · 429", "Other routes unaffected", "Identity blocked · 403",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("missing live UI element %q", want)
@@ -216,7 +219,7 @@ func TestLiveConsole(t *testing.T) {
 	for _, path := range []string{"/api/live/snapshot", "/v1/snapshot"} {
 		w := issue(s, localRequest("GET", path, ""))
 		var v liveView
-		if json.Unmarshal(w.Body.Bytes(), &v) != nil || v.Revision != 1 || v.KnownBenignDisrupted != nil || v.Mode != "shadow" || len(v.Receipts) != 1 || v.Receipts[0].ItemID != "" {
+		if json.Unmarshal(w.Body.Bytes(), &v) != nil || v.Revision != 1 || v.KnownBenignDisrupted != nil || v.Mode != "shadow" || v.BlockTTLSeconds != 900 || v.SharedStore || len(v.Receipts) != 1 || v.Receipts[0].ItemID != "" {
 			t.Fatal(path)
 		}
 		if !strings.Contains(w.Body.String(), `"exemption_id":"ci-export"`) || v.Counters["exemption_hits"] != 1 || strings.Contains(w.Body.String(), `"store_stats"`) {
@@ -234,7 +237,9 @@ func TestLiveStoreSnapshot(t *testing.T) {
 	db := store.NewMemory(8)
 	defer db.Close()
 	stats := store.RedisStats{Commands: 2, TotalLatencyNS: 5000000, CircuitOpen: true, CircuitTrips: 3}
-	c, err := live.New(live.Options{Budgets: measuredStore{db, stats}})
+	cfg := config.Default()
+	cfg.PlanTTL = config.Duration(90 * time.Second)
+	c, err := live.New(live.Options{Engine: cfg, StoreBackend: "redis", Budgets: measuredStore{db, stats}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,12 +251,14 @@ func TestLiveStoreSnapshot(t *testing.T) {
 	defer s.Close()
 	w := issue(s, localRequest("GET", "/api/live/snapshot", ""))
 	var v struct {
-		Stats map[string]any `json:"store_stats"`
+		Stats  map[string]any `json:"store_stats"`
+		Shared bool           `json:"shared_store"`
+		TTL    int64          `json:"block_ttl_seconds"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
 		t.Fatal(err)
 	}
-	if v.Stats["circuit_open"] != true || v.Stats["circuit_trips"] != 3.0 || v.Stats["commands"] != 2.0 || v.Stats["total_latency_ns"] != 5000000.0 {
+	if !v.Shared || v.TTL != 90 || v.Stats["circuit_open"] != true || v.Stats["circuit_trips"] != 3.0 || v.Stats["commands"] != 2.0 || v.Stats["total_latency_ns"] != 5000000.0 {
 		t.Fatal("wrong store stats", v.Stats)
 	}
 }
@@ -470,6 +477,7 @@ func TestLiveDetectorMetrics(t *testing.T) {
 	for _, sample := range []string{
 		`detector_hits_total{detector="D08"} 0`, `detector_hits_total{detector="D10"} 1`, `d10_records_inspected_total 500`,
 		`d10_responses_skipped_total{reason="unsupported_encoding"} 1`, `d10_responses_skipped_total{reason="other"} 1`,
+		"d10_api_warnings_total 0", "d10_budget_reached_total 0", "d10_identity_blocks_total 1", "d10_route_denials_total 0",
 		"d10_responses_total 3", "d10_exfil_blocks_total 1", "audit_log_drops_total 7", "decide_duration_seconds_count 1", "active_blocks 1",
 	} {
 		if !strings.Contains(body, "\ntrailglass_live_"+sample+"\n") {

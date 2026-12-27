@@ -99,7 +99,7 @@ func deniedGrant(used, threshold int64, inflight int, remaining time.Duration) B
 // expired lease never decrements another reservation's in-flight count.
 type BudgetStore interface {
 	Reserve(ctx context.Context, req BudgetReservation) (BudgetGrant, error)
-	// The evaluation decorator forwards these lease fields positionally.
+	// Settle returns delivered usage only, excluding other pending leases.
 	Settle(ctx context.Context, key, windowID, id string, window time.Duration, reserved, actual int64) (int64, error)
 	Close() error
 }

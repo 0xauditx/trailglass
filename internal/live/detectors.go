@@ -104,7 +104,7 @@ func (w *worker) finding(f engine.Finding) {
 	// qualifies as a session finding or creates a session containment plan.
 	case engine.Qualified(f) || credential && engine.VerifiedViolation(f):
 		ttl = w.c.opt.Engine.PlanTTL.Std()
-		if w.c.mode() == enforce.ModeEnforce {
+		if w.c.mode() == enforce.ModeEnforce && (w.client.admittedMode == "" || w.client.admittedMode == enforce.ModeEnforce) {
 			w.c.block(w.client.target(), ttl, enforce.Violation)
 			return
 		}
@@ -189,9 +189,9 @@ func (w *worker) track(tenant, scopeKey, template, id, denial string, now time.T
 	return s
 }
 
-func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, used int64, now time.Time) {
+func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, admittedMode enforce.Mode, settled int64, now time.Time) {
 	client := RequestFacts{
-		pack:        pack,
+		pack: pack, admittedMode: admittedMode,
 		ExemptionID: r.ExemptionID, ExemptDetectors: r.ExemptDetectors,
 		Tenant: r.Tenant, SessionRef: r.SessionRef, CredentialRef: r.CredentialRef,
 		JA4: r.ja4, NetworkRef: r.NetworkRef, fingerprint: r.FingerprintRef,
@@ -225,23 +225,30 @@ func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, used int64, now 
 		return
 	}
 	cfg := pack.DetectorRules()
-	w.profile.observe(r, client.ScopeKey(), now, time.Duration(cfg.ExfilBudget.Window), w.c.seed)
 	if !client.exempts("D08") && w.pathSweep(client, r.PathHash, r.Status, now, cfg.PathSweep) == enforce.PathSweepBlock {
-		w.responseBlock(client, enforce.PathSweepBlock)
+		w.responseBlock(client, enforce.PathSweepBlock, "")
 	}
 	if !client.exempts("D10") {
+		w.profile.observe(r, client.ScopeKey(), now, time.Duration(cfg.ExfilBudget.Window), w.c.seed)
 		w.c.budgetResponse(&client, &r, now, pack, &cfg.ExfilBudget)
 		client.RouteTemplate = r.RouteTemplate
-		if r.RecordCount > 0 || used > 0 || r.BytesObserved > 0 {
-			reason, _ := w.exfil(client, r.RecordCount, used, r.BytesObserved, now, cfg.ExfilBudget)
+		if r.RecordCount > 0 || settled > 0 || r.BytesObserved > 0 {
+			reason, signal := w.exfil(client, r.RecordCount, settled, r.BytesObserved, now, cfg.ExfilBudget)
 			if reason == enforce.ExfilBlock {
-				if cfg.ExfilBudget.BlockScope == "route" {
-					d := w.c.base(client)
-					basis(&d, client, reason)
-					w.c.audit.Add(d)
-					w.c.budgetDecision(&client, &d)
-				} else {
-					w.responseBlock(client, reason)
+				if cfg.ExfilBudget.BlockScope != "route" {
+					w.responseBlock(client, reason, signal.unit)
+				} else if r.Status >= 200 && r.Status < 300 {
+					// This response was delivered. Only a later refusal is a block.
+					w.c.budgetReached.Add(1)
+					unit := signal.Kind
+					if unit == "" {
+						unit = signal.unit
+					}
+					w.c.budgetDecision(&client, &Decision{
+						DecidedAt: now, Mode: admittedMode, DetectorID: "D10",
+						Action: enforce.ActionAllow, WouldAction: enforce.ActionAllow,
+						BudgetScope: "route", BudgetUnit: string(unit), Outcome: "budget_reached",
+					})
 				}
 			}
 		}
@@ -255,12 +262,12 @@ func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, used int64, now 
 	}
 	s := w.track(r.Tenant, client.ScopeKey(), r.RouteTemplate, r.ObjectID, denial, now)
 	if s != nil && len(s.objects) > w.c.opt.SweepThreshold && len(s.denials) >= w.c.opt.DenialThreshold {
-		w.responseBlock(client, enforce.DeniedSweep)
+		w.responseBlock(client, enforce.DeniedSweep, "")
 	}
 }
 
 func (w *worker) decide(r RequestFacts, now time.Time) Admission {
-	var denial BudgetDenial
+	var denial budgetSignal
 	c := w.c
 	r.HeaderMismatch = r.HeaderMismatch || r.ProxyMITMSuspected
 	if r.HoneyKeyValid {
@@ -313,6 +320,9 @@ func (w *worker) decide(r RequestFacts, now time.Time) Admission {
 			d.EvidenceRefs = []string{r.MarkerRef}
 		}
 		c.apply(&d, r, reason)
+		if denial.unit != "" {
+			d.BudgetUnit = string(denial.unit)
+		}
 	}
 	if d.Action == enforce.ActionDecoyIsolate && r.IssuedMarkerRef != "" {
 		d.IssuedMarkerRef = r.IssuedMarkerRef
@@ -321,7 +331,7 @@ func (w *worker) decide(r RequestFacts, now time.Time) Admission {
 	if r.HeaderMismatch && !r.exempts("D07") && d.DetectorID != "D07" {
 		d.ReasonCodes = append(d.ReasonCodes, enforce.Mismatch)
 	}
-	return Admission{Decision: d, Budget: denial}
+	return Admission{Decision: d, Budget: denial.BudgetDenial}
 }
 
 // EffectiveLimits uses the same normalized route and longest prefix as D10.

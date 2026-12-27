@@ -111,3 +111,17 @@ func TestProfileBytesAndInspectionQuality(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestProfileExcludesD10ExemptExports(t *testing.T) {
+	c := create(t, Options{})
+	r := ResponseFacts{Tenant: "t", SessionRef: "reader", RouteTemplate: "/api/items", Status: 200, RecordCount: 10}
+	c.Observe(r)
+	r.ExemptDetectors = []string{"D10"}
+	r.RecordCount = 500
+	c.Observe(r)
+	r.RouteTemplate = "/api/batch"
+	c.Observe(r)
+	if rows := c.Profile().Routes; len(rows) != 1 || rows[0].RouteTemplate != "/api/items" || rows[0].MaxRecords != 10 || rows[0].CompleteResponses != 1 {
+		t.Fatal(rows)
+	}
+}

@@ -135,7 +135,7 @@ func (g *Gateway) authorize(r *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range []string{"Authorization", "Cookie", "X-Api-Key", "User-Agent", "Content-Type", "Content-Encoding", "Mcp-Protocol-Version", "Mcp-Session-Id"} {
+	for _, name := range []string{"Accept", "Authorization", "Cookie", "X-Api-Key", "User-Agent", "Content-Type", "Content-Encoding", "Mcp-Protocol-Version", "Mcp-Session-Id"} {
 		req.Header[name] = r.Header.Values(name)
 	}
 	req.Header.Set("X-Trailglass-Auth", g.auth)
@@ -166,7 +166,10 @@ func (g *Gateway) Wrap(next http.Handler) http.Handler {
 				http.Error(w, "authorization unavailable", http.StatusBadGateway)
 				return
 			}
-			for _, name := range []string{"Content-Type", "Cache-Control", "X-Content-Type-Options", "X-Trailglass-Challenge", "X-Trailglass-Action"} {
+			for _, name := range []string{
+				"Content-Type", "Cache-Control", "X-Content-Type-Options", "Content-Security-Policy", "X-Frame-Options",
+				"X-Trailglass-Challenge", "X-Trailglass-Action", "Retry-After", "X-Trailglass-Budget-Scope", "X-Trailglass-Budget-Unit",
+			} {
 				if value := resp.Header.Get(name); value != "" {
 					w.Header().Set(name, value)
 				}

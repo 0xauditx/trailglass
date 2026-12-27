@@ -317,3 +317,68 @@ func BenchmarkBudgetView(b *testing.B) {
 		})
 	}
 }
+
+func TestBudgetOutcomeProjection(t *testing.T) {
+	route := routeRules(t)
+	for _, tc := range []struct {
+		pack                 *rules.Snapshot
+		mode                 enforce.Mode
+		browser              bool
+		records              int
+		bytes                int64
+		outcome, scope, unit string
+	}{
+		{route, enforce.ModeShadow, false, 250, 0, "warning_only", "route", "records"},
+		{route, enforce.ModeShadow, true, 250, 0, "would_challenge", "route", "records"},
+		{route, enforce.ModeChallenge, true, 0, 1000, "challenge_issued", "route", "bytes"},
+		{route, enforce.ModeShadow, false, 0, 2000, "would_route_limit", "route", "bytes"},
+		{route, enforce.ModeEnforce, false, 500, 0, "route_limited", "route", "records"},
+		{nil, enforce.ModeChallenge, false, 500, 0, "would_identity_block", "identity", "records"},
+		{nil, enforce.ModeEnforce, false, 500, 0, "identity_blocked", "identity", "records"},
+	} {
+		t.Run(tc.outcome, func(t *testing.T) {
+			c := create(t, Options{Rules: tc.pack, Mode: tc.mode, Timeout: time.Second})
+			c.EnableBudgetView()
+			f := RequestFacts{Tenant: "t", SessionRef: "reader", RouteTemplate: "/api/export", Method: "GET", IsChallengeEligible: true, BrowserNavigation: tc.browser}
+			r := f.Response()
+			r.Status, r.RecordCount, r.BytesObserved = 200, tc.records, tc.bytes
+			c.Observe(r)
+			// A response-triggered identity block is itself the decision.
+			if tc.outcome != "identity_blocked" {
+				c.Admit(t.Context(), f)
+			}
+			s := c.Snapshot()
+			rows := c.Budgets().Rows
+			if len(rows) != 1 || rows[0].LastDecision == nil || len(s.RecentDecisions) != 1 {
+				t.Fatal(rows, s.RecentDecisions)
+			}
+			d, last := s.RecentDecisions[0], rows[0].LastDecision
+			if d.Outcome != tc.outcome || d.BudgetScope != tc.scope || d.BudgetUnit != tc.unit || last.Outcome != d.Outcome || last.BudgetScope != d.BudgetScope || last.BudgetUnit != d.BudgetUnit || last.RetryAfterSeconds != d.RetryAfterSeconds {
+				t.Fatal(d, *last)
+			}
+			if (s.Counters["d10_api_warnings"] == 1) != (tc.outcome == "warning_only") || (s.Counters["would_challenge"] == 1) != (tc.outcome == "would_challenge") || (s.Counters["d10_identity_blocks"] == 1) != (tc.outcome == "identity_blocked") || (s.Counters["d10_route_denials"] == 1) != (tc.outcome == "route_limited") {
+				t.Fatal(s.Counters)
+			}
+		})
+	}
+}
+
+func TestBudgetObservedPages(t *testing.T) {
+	c := create(t, Options{Rules: routeRules(t), Timeout: time.Second})
+	c.EnableBudgetView()
+	f := RequestFacts{Tenant: "t", SessionRef: "reader", Method: "GET", RouteTemplate: "/api/items"}
+	for i := range 16 {
+		f.PaginationStep = "private-step-" + strconv.Itoa(i%15)
+		c.Admit(t.Context(), f)
+		r := f.Response()
+		r.Status, r.RecordCount = 200, 1
+		c.Observe(r)
+	}
+	s := observedBudgets(c)
+	if len(s.Rows) != 1 || s.Rows[0].PagesObserved != 15 || s.Rows[0].BlockPages != 30 || s.Rows[0].LastDecision == nil || s.Rows[0].LastDecision.BudgetUnit != "pages" || s.Rows[0].LastDecision.Outcome != "warning_only" {
+		t.Fatal(s.Rows)
+	}
+	if b, err := json.Marshal(s); err != nil || strings.Contains(string(b), "private-step") {
+		t.Fatal("exposed page identifier", err)
+	}
+}

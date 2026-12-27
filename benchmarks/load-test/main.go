@@ -144,14 +144,15 @@ func openStream(ctx context.Context, client *http.Client, base string, i int) (i
 	if err != nil {
 		return nil, err
 	}
-	buf := make([]byte, len(prefix))
-	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/event-stream" {
-		err = fmt.Errorf("unexpected SSE response: %s", resp.Status)
-	} else if _, err = io.ReadFull(resp.Body, buf); err == nil && string(buf) != prefix {
-		err = errors.New("SSE prefix changed")
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" {
+		return nil, errors.Join(fmt.Errorf("unexpected SSE response: %s (%s)", resp.Status, resp.Header.Get("Content-Type")), resp.Body.Close())
 	}
-	if err != nil {
-		return nil, errors.Join(err, resp.Body.Close())
+	buf := make([]byte, len(prefix))
+	if n, err := io.ReadFull(resp.Body, buf); err != nil {
+		return nil, errors.Join(fmt.Errorf("SSE prefix: read %d of %d bytes: %w", n, len(buf), err), resp.Body.Close())
+	}
+	if string(buf) != prefix {
+		return nil, errors.Join(errors.New("SSE prefix changed"), resp.Body.Close())
 	}
 	return resp.Body, nil
 }
@@ -167,12 +168,15 @@ func request(ctx context.Context, client *http.Client, url, enc, sid string, buf
 	if err != nil {
 		return err
 	}
+	if resp.StatusCode != http.StatusOK {
+		return errors.Join(fmt.Errorf("unexpected %s response: %s", enc, resp.Status), resp.Body.Close())
+	}
 	// The origin declares the wire length for both encodings.
 	n, err := io.ReadFull(resp.Body, buf)
 	if err = errors.Join(err, resp.Body.Close()); err != nil {
-		return err
+		return fmt.Errorf("%s response %s: read %d of %d bytes: %w", enc, resp.Status, n, len(buf), err)
 	}
-	if resp.StatusCode != 200 || resp.ContentLength != int64(n) || !bytes.Equal(buf[:n], want) || (enc == "gzip") != (resp.Header.Get("Content-Encoding") == "gzip") {
+	if resp.ContentLength != int64(n) || !bytes.Equal(buf[:n], want) || (enc == "gzip") != (resp.Header.Get("Content-Encoding") == "gzip") {
 		return fmt.Errorf("unexpected %s response: %s, %d bytes", enc, resp.Status, n)
 	}
 	return nil
@@ -361,7 +365,7 @@ func runCase(o options, s scenario, payload map[string][]byte) (r result, err er
 	for i := range s.streams {
 		body, e := openStream(ctx, streamClient, base, i)
 		if e != nil {
-			return r, e
+			return r, fmt.Errorf("open SSE stream %d: %w", i, e)
 		}
 		defer func() { err = errors.Join(err, body.Close()) }()
 		streams = append(streams, body)

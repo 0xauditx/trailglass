@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Trailglass live API
-  version: 6.4.0
+  version: 6.4.1
   description: |
     Gateway, shield, console and read-only metrics listeners are configured separately.
     The console requires both a loopback peer and a numeric loopback Host with port.
@@ -621,7 +621,7 @@ components:
     BudgetRow:
       type: object
       additionalProperties: false
-      required: [route_template, scope, client_ref, records_observed, bytes_observed,
+      required: [route_template, scope, client_ref, records_observed, bytes_observed, pages_observed, block_pages,
         challenge_records, block_records, challenge_bytes, block_bytes, complete_responses,
         truncated_responses, skipped_responses, last_seen, incomplete]
       properties:
@@ -634,6 +634,10 @@ components:
         bytes_observed:
           $ref: '#/components/schemas/Count'
           description: Wire bytes observed even when byte limits are disabled.
+        pages_observed:
+          $ref: '#/components/schemas/Count'
+          description: Distinct pagination steps in the retained response history.
+        block_pages: {$ref: '#/components/schemas/Count'}
         challenge_records: {$ref: '#/components/schemas/Count'}
         block_records: {$ref: '#/components/schemas/Count'}
         challenge_bytes: {$ref: '#/components/schemas/Count'}
@@ -646,6 +650,10 @@ components:
         incomplete:
           type: boolean
           description: Inspection facts are missing or in-window responses have rolled out of the 128-entry history.
+    BudgetOutcome:
+      type: string
+      enum: [warning_only, budget_reached, route_limited, identity_blocked, challenge_issued,
+        would_route_limit, would_identity_block, would_challenge]
     BudgetDecision:
       type: object
       additionalProperties: false
@@ -655,6 +663,10 @@ components:
         mode: {$ref: '#/components/schemas/Mode'}
         action: {$ref: '#/components/schemas/Action'}
         would_action: {$ref: '#/components/schemas/Action'}
+        budget_scope: {type: string, enum: [identity, route]}
+        budget_unit: {type: string, enum: [records, bytes, pages, inflight, request_too_large]}
+        retry_after_seconds: {type: integer, minimum: 1}
+        outcome: {$ref: '#/components/schemas/BudgetOutcome'}
         detector_id: {type: string}
     RouteProfile:
       type: object
@@ -679,7 +691,7 @@ components:
       type: object
       additionalProperties: false
       required: [upstream_errors, detector_hits, d10_responses_skipped, decide_duration_seconds_bucket,
-        decide_duration_seconds_sum, rules_version, rules_hash, store_backend, mode, rps, total_requests,
+        decide_duration_seconds_sum, rules_version, rules_hash, store_backend, block_ttl_seconds, shared_store, mode, rps, total_requests,
         allowed, blocked, challenged, pow_solved, decoy_isolated, degraded, active_blocks, recent_decisions,
         findings, edges, blast_radius_summary, counters, tenant_ref, revision, operator_audit, remediation_receipts, demo]
       properties:
@@ -703,6 +715,8 @@ components:
         rules_version: {type: string}
         rules_hash: {type: string}
         store_backend: {type: string}
+        block_ttl_seconds: {type: integer, minimum: 1}
+        shared_store: {type: boolean, description: Restrictions are shared across replicas.}
         store_stats:
           type: object
           additionalProperties: false
@@ -753,6 +767,10 @@ components:
         mode: {$ref: '#/components/schemas/Mode'}
         action: {$ref: '#/components/schemas/Action'}
         would_action: {$ref: '#/components/schemas/Action'}
+        budget_scope: {type: string, enum: [identity, route]}
+        budget_unit: {type: string, enum: [records, bytes, pages, inflight, request_too_large]}
+        retry_after_seconds: {type: integer, minimum: 1}
+        outcome: {$ref: '#/components/schemas/BudgetOutcome'}
         scope: {$ref: '#/components/schemas/Scope'}
         target_ref: {type: string}
         detector_id: {type: string}

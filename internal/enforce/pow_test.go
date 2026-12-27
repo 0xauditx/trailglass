@@ -124,3 +124,29 @@ func TestBlockAPIContract(t *testing.T) {
 		}
 	}
 }
+
+func TestChallengeAndBlockNegotiation(t *testing.T) {
+	p, err := NewPoW(make([]byte, 32), 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		accept string
+		html   bool
+	}{
+		{"*/*", false}, {"text/html;q=0", false}, {"text/html;q=0.3, application/json;q=0.8", false},
+		{"text/html, application/problem+json", false}, {"Text/HTML;q=0.8, application/json;q=0.2", true},
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Add("Accept", "*/*")
+		r.Header.Add("Accept", tc.accept)
+		block, challenge := httptest.NewRecorder(), httptest.NewRecorder()
+		WriteBlock(block, r, "d_test")
+		p.Challenge(challenge, r, "tenant", "reader", 429)
+		for _, w := range []*httptest.ResponseRecorder{block, challenge} {
+			if strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") != tc.html || PrefersHTML(r) != tc.html {
+				t.Fatal(tc.accept, w.Code, w.Header().Get("Content-Type"))
+			}
+		}
+	}
+}

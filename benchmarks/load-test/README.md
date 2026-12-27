@@ -50,6 +50,10 @@ decisions, store errors or any `global_budget_exceeded` skip.
   with results. Compare repeated runs on the same idle host. Production TLS,
   network latency and application work require separate measurements.
 
+The separate `BenchmarkMetricsSnapshot` microbenchmarks in `internal/live` use
+the default coordinator without Redis. Redis `Stats()` takes a mutex, so
+scrape latency under Redis load needs a separate measurement.
+
 ## Choosing a store
 
 With neither flag, the harness uses memory (65,536 entries). Choose either
@@ -107,7 +111,11 @@ exit status 1
 
 #### v6.4.0 after Synchronous Group Commit
 
-Same host (`darwin/arm64`, 10 logical CPUs, Go 1.26.4, `GOMAXPROCS=10`, 2s per case, JSON 4,935 B / gzip 430 B) with bounded group commit (`batchLimit = 64`) in `internal/store/file.go` preserving `fsync` before acknowledgement. Every concurrency level passes all five cases with `0` degraded decisions, `0` store errors, `0` settlement errors and `0` budget skips.
+Same host (`darwin/arm64`, 10 logical CPUs, Go 1.26.4, `GOMAXPROCS=10`, 2s per case, JSON 4,935 B / gzip 430 B) with bounded group commit (`batchLimit = 64`) in `internal/store/file.go` preserving `fsync` before acknowledgement. Each tested concurrency level passed all five cases with `0` degraded decisions, `0` store errors, `0` settlement errors and `0` budget skips.
+
+The tables measure **2s bursts per case** with fresh state. Only the final
+case holds SSE connections open. For sustained capacity planning, run across
+multiple budget windows with realistic identity counts and snapshot sizes.
 
 With 1 client and 8 SSE connections (single-writer `fsync` floor):
 

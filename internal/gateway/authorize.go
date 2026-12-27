@@ -114,7 +114,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w = authRequestWriter{w}
 		}
 		if f, allowed, a := s.edge.AuthorizeAdmission(w, req, status, true); allowed {
-			if a.HasLease() || f.ExemptionID != "" {
+			// Retain non-enforcing admissions even without a lease so a
+			// later mode switch cannot promote an in-flight observation.
+			if a.HasLease() || f.ExemptionID != "" || a.Mode != enforce.ModeEnforce {
 				f.ReservedCost = a.ReservedCost()
 				// The budget ledger accepts late settlements across one rollover.
 				ttl := 2 * a.BudgetWindow()

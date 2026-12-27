@@ -356,11 +356,16 @@ func TestShieldGatewayParity(t *testing.T) {
 				t.Fatal("observe", w.Code)
 			}
 			profiles := direct.Profile().Routes
-			if got := external.Profile().Routes; len(profiles) != 1 || !slices.Equal(got, profiles) {
+			if got := external.Profile().Routes; !slices.Equal(got, profiles) {
 				t.Fatal("profiles", profiles, got)
 			}
-			row := profiles[0]
-			if row.RouteTemplate != tc.path || row.MaxRecords != tc.records || row.MaxBytes != int64(len(tc.body)) || row.TruncatedResponses != tc.truncated || row.SkippedResponses != tc.skipped {
+			if tc.name == "exempt" {
+				if len(profiles) != 0 {
+					t.Fatal("D10-exempt profile", profiles)
+				}
+			} else if len(profiles) != 1 {
+				t.Fatal("missing profile", profiles)
+			} else if row := profiles[0]; row.RouteTemplate != tc.path || row.MaxRecords != tc.records || row.MaxBytes != int64(len(tc.body)) || row.TruncatedResponses != tc.truncated || row.SkippedResponses != tc.skipped {
 				t.Fatal(row)
 			}
 			for _, c := range []*live.Coordinator{direct, external} {

@@ -255,10 +255,25 @@ func (r *Redis) List(ctx context.Context) ([]Restriction, error) {
 // for late settlements. RENAME preserves that deadline across rollover.
 const budgetScript = `
 local key, prev = KEYS[1], KEYS[2]
-local op, delta, threshold, limit, duration, id, window = unpack(ARGV)
+local op, delta, threshold, limit, duration, id, window, actual = unpack(ARGV)
 local field = 'pending:' .. id
 local function greater(a,b)
   return #a > #b or (#a == #b and a > b)
+end
+local function restoreSettled()
+  if not redis.call('HGET',key,'settled') then
+    -- Upgrade an existing window once, without rounding 64-bit costs in Lua.
+    local fields = redis.call('HGETALL',key)
+    redis.call('HSET',key,'settled',redis.call('HGET',key,'used'))
+    for i=1,#fields,2 do
+      if string.sub(fields[i],1,8) == 'pending:' and fields[i+1] ~= '0' then
+        if redis.call('HINCRBY',key,'settled','-' .. fields[i+1]) < 0 then
+          redis.call('HSET',key,'settled','0')
+          break
+        end
+      end
+    end
+  end
 end
 local current = redis.call('HGET',key,'window')
 if op == 'reserve' or op == 'check' then
@@ -278,12 +293,13 @@ if op == 'reserve' or op == 'check' then
   end
   if op == 'check' then return {0,used,inflight,''} end
   if not greater('65536',inflight) then return {-1,used,inflight,''} end
+  if current then restoreSettled() end
   redis.call('HINCRBY',key,'used',delta)
   redis.call('HINCRBY',key,'inflight',1)
   redis.call('HSET',key,field,delta)
   if not current then
     current = window
-    redis.call('HSET',key,'window',current)
+    redis.call('HSET',key,'window',current,'settled',used)
     if ttl < 0 then ttl = tonumber(duration) end
     redis.call('PEXPIRE',key,ttl + tonumber(duration))
   end
@@ -294,19 +310,26 @@ else
     if current ~= window then return {1,'0','0',''} end
   end
   local pending = redis.call('HGET',key,field)
+  restoreSettled()
   if pending then
     if pending ~= threshold then return {0,'0','0',''} end
     redis.call('HINCRBY',key,'used',delta)
+    redis.call('HINCRBY',key,'settled',actual)
     redis.call('HINCRBY',key,'inflight',-1)
     redis.call('HDEL',key,field)
   end
+  return {1,redis.call('HGET',key,'settled'),redis.call('HGET',key,'inflight'),current}
 end
 return {1,redis.call('HGET',key,'used'),redis.call('HGET',key,'inflight'),current}
 `
 
 func (r *Redis) budget(ctx context.Context, lease BudgetLease, op string, delta, threshold int64, limit int) (BudgetGrant, error) {
 	key := "tg:budget:" + lease.Key
-	v, err := r.command(ctx, "EVAL", budgetScript, "2", key, key+":previous", op, strconv.FormatInt(delta, 10), strconv.FormatInt(threshold, 10), strconv.Itoa(limit), milliseconds(lease.Window), lease.ID, lease.WindowID)
+	args := []string{"EVAL", budgetScript, "2", key, key + ":previous", op, strconv.FormatInt(delta, 10), strconv.FormatInt(threshold, 10), strconv.Itoa(limit), milliseconds(lease.Window), lease.ID, lease.WindowID}
+	if op == "settle" {
+		args = append(args, strconv.FormatInt(delta+lease.Reserved, 10))
+	}
+	v, err := r.command(ctx, args...)
 	if err != nil {
 		return BudgetGrant{Degraded: true}, err
 	}

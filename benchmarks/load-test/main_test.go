@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -40,6 +42,20 @@ func TestLoadSmoke(t *testing.T) {
 	for i, r := range out.Results {
 		if r.Requests == 0 || r.RPS <= 0 || r.P50 <= 0 || r.P95 < r.P50 || r.P99 < r.P95 || r.Heap <= 0 || r.Sys < r.Heap || r.Skips != 0 || i > 0 && r.Records < customers*r.Requests {
 			t.Fatalf("invalid result: %+v", r)
+		}
+	}
+}
+
+func TestDenialDiagnostics(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) }))
+	defer s.Close()
+	client := s.Client()
+	client.Timeout = time.Second
+	_, streamErr := openStream(t.Context(), client, s.URL, 0)
+	requestErr := request(t.Context(), client, s.URL, "identity", "reader", make([]byte, 10), nil)
+	for _, err := range []error{streamErr, requestErr} {
+		if err == nil || !strings.Contains(err.Error(), "429 Too Many Requests") || strings.Contains(err.Error(), "EOF") {
+			t.Fatal(err)
 		}
 	}
 }

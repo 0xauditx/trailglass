@@ -42,6 +42,7 @@ static_resources:
                         allow_partial_message: true
                       allowed_headers:
                         patterns:
+                          - { exact: accept }
                           - { exact: authorization }
                           - { exact: cookie }
                           - { exact: content-type }
@@ -73,7 +74,13 @@ static_resources:
                             patterns:
                               - { exact: x-trailglass-challenge }
                               - { exact: x-trailglass-action }
+                              - { exact: retry-after }
+                              - { exact: x-trailglass-budget-scope }
+                              - { exact: x-trailglass-budget-unit }
                               - { exact: cache-control }
+                              - { exact: content-security-policy }
+                              - { exact: x-frame-options }
+                              - { exact: x-content-type-options }
                               - { exact: content-type }
                   - name: envoy.filters.http.router
                     typed_config:

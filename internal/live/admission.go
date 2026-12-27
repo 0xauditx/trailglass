@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/rules"
 	"github.com/0xauditx/trailglass/internal/store"
 )
@@ -42,9 +43,10 @@ func (b *BudgetDenial) include(kind BudgetKind, wait time.Duration) {
 	}
 }
 
-// Admission pins the rule pack and any outstanding lease until observation.
+// Admission pins the mode, rule pack and any outstanding lease until observation.
 // Neither the audit stream nor remediation callbacks receive the lease.
 type Admission struct {
+	Mode     enforce.Mode
 	Decision Decision
 	Budget   BudgetDenial
 	lease    store.BudgetLease
@@ -62,13 +64,18 @@ func (c *Coordinator) Decide(ctx context.Context, r RequestFacts) Decision {
 	return c.Admit(ctx, r).LegacyDecision()
 }
 
+type legacyLease struct {
+	lease store.BudgetLease
+	mode  enforce.Mode
+}
+
 // LegacyDecision is used only by the pre-Admission adapters. Their opaque
 // field can also hold a string from an unreserved observation. Never
 // interpret such a string as a lease or serialize the lease into it.
 func (a Admission) LegacyDecision() Decision {
 	d := a.Decision
 	if a.HasLease() {
-		d.ReservedCost, d.BudgetRouteKey, d.BudgetWindow = a.lease.Reserved, a.lease, a.lease.Window
+		d.ReservedCost, d.BudgetRouteKey, d.BudgetWindow = a.lease.Reserved, legacyLease{a.lease, a.Mode}, a.lease.Window
 	}
 	return d
 }
@@ -78,9 +85,9 @@ func (c *Coordinator) Observe(r ResponseFacts) {
 }
 
 func (c *Coordinator) ObserveWithRules(r ResponseFacts, pack *rules.Snapshot) {
-	a := Admission{pack: pack}
-	if lease, ok := r.BudgetRouteKey.(store.BudgetLease); ok && r.ReservedCost > 0 {
-		a.lease = lease
+	a := Admission{pack: pack, Mode: c.mode()}
+	if token, ok := r.BudgetRouteKey.(legacyLease); ok && r.ReservedCost > 0 {
+		a.lease, a.Mode = token.lease, token.mode
 		r.BudgetRouteKey = nil
 	}
 	c.ObserveAdmission(a, r)

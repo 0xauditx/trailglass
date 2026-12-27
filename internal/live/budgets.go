@@ -3,6 +3,7 @@ package live
 import (
 	"cmp"
 	"crypto/rand"
+	"hash/maphash"
 	"math"
 	"net/netip"
 	"slices"
@@ -15,18 +16,49 @@ import (
 	"github.com/0xauditx/trailglass/internal/rules"
 )
 
+// Apply the final admission result after any shared-store check.
+func setBudgetOutcome(d *Decision, denial BudgetDenial) {
+	if d.BudgetScope == "" {
+		return
+	}
+	if denial.Kind != "" {
+		d.BudgetUnit = string(denial.Kind)
+		d.RetryAfterSeconds = int64(denial.RetryAfter / time.Second)
+	}
+	switch {
+	case d.Action == enforce.ActionChallenge:
+		d.Outcome = "challenge_issued"
+	case d.WouldAction == enforce.ActionChallenge:
+		d.Outcome = "would_challenge"
+	case d.Action == enforce.ActionBlock && d.BudgetScope == "route":
+		d.Outcome = "route_limited"
+	case d.Action == enforce.ActionBlock:
+		d.Outcome = "identity_blocked"
+	case d.WouldAction == enforce.ActionBlock && d.BudgetScope == "route":
+		d.Outcome = "would_route_limit"
+	case d.WouldAction == enforce.ActionBlock:
+		d.Outcome = "would_identity_block"
+	}
+}
+
 type BudgetDecision struct {
-	At          time.Time      `json:"at"`
-	Mode        enforce.Mode   `json:"mode"`
-	Action      enforce.Action `json:"action"`
-	WouldAction enforce.Action `json:"would_action"`
-	DetectorID  string         `json:"detector_id"`
+	BudgetScope       string         `json:"budget_scope,omitempty"`
+	BudgetUnit        string         `json:"budget_unit,omitempty"`
+	RetryAfterSeconds int64          `json:"retry_after_seconds,omitempty"`
+	Outcome           string         `json:"outcome,omitempty"`
+	At                time.Time      `json:"at"`
+	Mode              enforce.Mode   `json:"mode"`
+	Action            enforce.Action `json:"action"`
+	WouldAction       enforce.Action `json:"would_action"`
+	DetectorID        string         `json:"detector_id"`
 }
 
 type BudgetRow struct {
 	RouteTemplate      string          `json:"route_template"`
 	Scope              enforce.Scope   `json:"scope"`
 	ClientRef          string          `json:"client_ref"`
+	PagesObserved      int             `json:"pages_observed"`
+	BlockPages         int             `json:"block_pages"`
 	RecordsObserved    int64           `json:"records_observed"`
 	BytesObserved      int64           `json:"bytes_observed"`
 	ChallengeRecords   int             `json:"challenge_records"`
@@ -63,6 +95,7 @@ type budgetKey struct {
 type budgetSample struct {
 	at                 time.Time
 	records, bytes     int64
+	page               uint64
 	truncated, skipped bool
 }
 
@@ -170,13 +203,18 @@ func (c *Coordinator) budgetDecision(r *RequestFacts, d *Decision) {
 		return
 	}
 	v.offer(budgetUpdate{key: budgetKey{r.target(), r.RouteTemplate}, hash: r.pack.Hash(),
-		decision: BudgetDecision{At: d.DecidedAt, Mode: d.Mode, Action: d.Action, WouldAction: d.WouldAction, DetectorID: d.DetectorID}})
+		decision: BudgetDecision{At: d.DecidedAt, Mode: d.Mode, Action: d.Action, WouldAction: d.WouldAction, DetectorID: d.DetectorID,
+			BudgetScope: d.BudgetScope, BudgetUnit: d.BudgetUnit, RetryAfterSeconds: d.RetryAfterSeconds, Outcome: d.Outcome}})
 }
 
 func (c *Coordinator) budgetResponse(client *RequestFacts, r *ResponseFacts, now time.Time, pack *rules.Snapshot, e *rules.ExfilBudget) {
 	if v := c.view.Load(); v != nil {
+		var page uint64
+		if r.paginationStep != "" {
+			page = maphash.String(c.seed, r.paginationStep)
+		}
 		v.offer(budgetUpdate{key: budgetKey{client.target(), r.RouteTemplate}, hash: pack.Hash(), limits: limitsFor(r.RouteTemplate, *e),
-			sample: budgetSample{at: now, records: int64(max(0, r.RecordCount)), bytes: max(0, r.BytesObserved),
+			sample: budgetSample{at: now, page: page, records: int64(max(0, r.RecordCount)), bytes: max(0, r.BytesObserved),
 				truncated: r.Truncated, skipped: r.SkippedReason != "" || r.RecordCount < 0 || r.BytesObserved < 0}})
 	}
 }
@@ -227,8 +265,8 @@ func (v *budgetView) apply(u budgetUpdate) {
 		k := u.key.target
 		u.key.route = strings.Clone(u.key.route)
 		w.row = BudgetRow{Scope: k.Scope, RouteTemplate: u.key.route,
-			ClientRef:        evidence.ID(v.salt, k.Tenant, string(k.Scope), k.Ref),
-			ChallengeRecords: l.ChallengeRecords, BlockRecords: l.BlockRecords, ChallengeBytes: l.ChallengeBytes, BlockBytes: l.BlockBytes}
+			ClientRef:  evidence.ID(v.salt, k.Tenant, string(k.Scope), k.Ref),
+			BlockPages: l.BlockPages, ChallengeRecords: l.ChallengeRecords, BlockRecords: l.BlockRecords, ChallengeBytes: l.ChallengeBytes, BlockBytes: l.BlockBytes}
 		v.rows[u.key] = w
 	}
 	if at.After(w.row.LastSeen) {
@@ -256,9 +294,15 @@ func (w *budgetWindow) read(cut time.Time) BudgetRow {
 		r.LastDecision = &d
 	}
 	r.Incomplete = w.lostAt.After(cut)
+	// Count distinct observed steps in the same bounded response history.
+	var pages [len(w.samples)]uint64
 	for _, s := range w.samples {
 		if !s.at.After(cut) {
 			continue
+		}
+		if s.page != 0 && !slices.Contains(pages[:r.PagesObserved], s.page) {
+			pages[r.PagesObserved] = s.page
+			r.PagesObserved++
 		}
 		r.RecordsObserved += min(s.records, math.MaxInt64-r.RecordsObserved)
 		r.BytesObserved += min(s.bytes, math.MaxInt64-r.BytesObserved)
@@ -282,12 +326,18 @@ func (r BudgetRow) ratio() float64 {
 	if r.BlockBytes > 0 {
 		ratio = max(ratio, float64(r.BytesObserved)/float64(r.BlockBytes))
 	}
+	if r.BlockPages > 0 {
+		ratio = max(ratio, float64(r.PagesObserved)/float64(r.BlockPages))
+	}
 	return ratio
 }
 
 func (r BudgetRow) urgency() int {
 	var would enforce.Action
 	if r.LastDecision != nil {
+		if r.LastDecision.Outcome == "budget_reached" {
+			return 2
+		}
 		would = r.LastDecision.WouldAction
 	}
 	if would == enforce.ActionBlock || r.ratio() >= 1 {

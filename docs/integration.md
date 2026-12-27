@@ -54,8 +54,16 @@ Keep tenant, key material, rules and identity extraction consistent across repli
 
 In `d10_exfil_budget` (`rules/behaviors.json`), two optional fields tune D10 behavior for production REST and MCP clients without changing default compatibility:
 
-- **`block_scope`**: `"identity"` (default) or `"route"`. In `"route"` mode, exhausting a D10 export budget returns HTTP `429 Too Many Requests` with `Retry-After`, `X-Trailglass-Budget-Scope: route`, `X-Trailglass-Budget-Unit`, and JSON (`export_budget_exhausted`, `export_concurrency_limit`, or `export_request_too_large`) only for that route and client until the budget window resets. Other routes for the same credential and other credentials on the same route remain unaffected, and no persistent identity block is created. Through Nginx `auth_request`, `authorize` maps the refusal to `403` while preserving the budget headers. High-confidence intrusion signals (D05 object sweep, D06 Honey-Key, D08 path sweep and GraphQL alias/depth blocks) continue enforcing at the identity scope.
-- **`api_warning`**: `"pow"` (default) or `"observe"`. In `"observe"` mode, crossing the D10 challenge threshold records a warning without issuing a Proof-of-Work challenge to non-browser API or MCP clients; exceeding the hard block limit still enforces normally.
+- **`block_scope`** defaults to `"identity"`. With `"route"`, a successful export can reach the budget and still return 200. The next over-budget request from the same client on that route receives 429. Other routes and clients remain unaffected. D05, D06, D08 and hard GraphQL policy violations can still block the identity.
+- **`api_warning`** defaults to `"pow"`. With `"observe"`, a non-browser API or MCP warning retains the D10 reason `api_exfiltration_warning`. Both actions are `allow`. The console reports `warning_only` and increments `d10_api_warnings`. GET requests explicitly preferring HTML can still receive a challenge. Hard limits remain in effect.
+
+Route denials carry `X-Trailglass-Budget-Scope: route` and `X-Trailglass-Budget-Unit`. The unit determines the response and recovery guidance.
+
+| Unit | JSON error | Retry guidance |
+| --- | --- | --- |
+| `records`, `bytes`, `pages` | `export_budget_exhausted` | Wait for the number of seconds in `Retry-After` before retrying. |
+| `inflight` | `export_concurrency_limit` | Reduce concurrency. `Retry-After: 1` advises a one-second wait. |
+| `request_too_large` | `export_request_too_large` | Reduce the requested page size. Both `Retry-After` and JSON `retry_after` are omitted. |
 
 For authenticated machine-to-machine APIs, pair `"block_scope": "route"` with `"api_warning": "observe"` in [behaviors.json](../rules/behaviors.json).
 
@@ -90,7 +98,7 @@ Follow the [rollout procedure](#safe-shadow-to-enforce-rollout-and-rollback) for
 2. **Learn and review.** Follow the [staging commands](#stage-review-and-publish-rules) to copy the full current pack and retain a separate backup. Use the deployed rules as the base for `trailglass learn`. Omitting the base directory starts from embedded defaults. Inspect `diff -u` for changed route limits and confirm that exemptions, byte limits and MCP policy survive. Investigate routes skipped for low sample counts or more than 20% truncation.
 3. **Validate and reload.** Run `trailglass rules list --rules-dir "$review/candidate"` and test representative requests with `rules test`. Record the hash. If the live files still match the backup, atomically rename the candidate `behaviors.json` into the live directory on the same filesystem and send `SIGHUP`. Check stderr and the live `rules_hash` before promoting. A failed rule reload leaves the previous snapshot active. Correct the files on disk before restarting.
 4. **Challenge.** Use the [operator console](#shield-and-the-operator-console) to select `challenge`. Verify 429 handling, proof submission and pass cookies. Check non-browser API and MCP clients separately. Review proposed blocks, legitimate export failures, inspection skips and dropped observations against the shadow baseline.
-5. **Enforce.** Switch the canary to `enforce`. Confirm a controlled over-budget request receives 403 while a second, unrelated session can still use the route. Compare latency, error rates and decision logs with the baseline before expanding. Apply and verify changes on every replica. Persist the intended startup mode in the deployment configuration after approval.
+5. **Enforce.** Switch the canary to `enforce`. For identity scope, confirm a controlled over-budget request receives 403 while an unrelated session can still use the route. For route scope, verify a 200 export reaches the budget, the next request returns 429 with the expected unit and retry guidance, and the same client can still use another route. Check that no identity block was installed and that the original route recovers after the window expires. Compare latency, error rates and decision logs with the baseline before expanding. Apply and verify changes on every replica. Persist the intended startup mode in the deployment configuration after approval.
 
 **Immediate rollback.** Switch affected Shield instances to `shadow` in the console. To revert policy, stage the saved `behaviors.json`, atomically restore it, send `SIGHUP` again and verify the previous hash. The signal reloads rules, TLS certificates and audit files. It does not reread runtime mode. For deployments without a live console, roll back the startup mode and restart through the service manager. Check active restrictions and [external actions](limitations.md#external-actions-and-recovery) separately. A mode change cannot undo an identity revocation.
 
@@ -150,14 +158,14 @@ Mode changes are local to a process. Repeat on each replica and reconcile any ex
 
 ## Supply chain and artifact verification
 
-The [installer](../scripts/install.sh) checks the selected Linux or macOS archive against `SHA256SUMS` before extraction. For manual verification, choose a published [release](https://github.com/0xauditx/trailglass/releases) and use an authenticated GitHub CLI in an empty directory. The Linux amd64 example below uses v6.4.0 once published. Keep the version consistent across filenames and tags.
+The [installer](../scripts/install.sh) checks the selected Linux or macOS archive against `SHA256SUMS` before extraction. For manual verification, choose a published [release](https://github.com/0xauditx/trailglass/releases) and use an authenticated GitHub CLI in an empty directory. The Linux amd64 example below uses v6.4.1 once published. Keep the version consistent across filenames and tags.
 
 ```sh
 set -eu
-gh release view v6.4.0 --repo 0xauditx/trailglass --json assets --jq '.assets[].name'
-archive=trailglass_6.4.0_linux_amd64.tar.gz
-sbom=trailglass_6.4.0.spdx.json
-gh release download v6.4.0 --repo 0xauditx/trailglass -p "$archive" -p "$sbom" -p SHA256SUMS
+gh release view v6.4.1 --repo 0xauditx/trailglass --json assets --jq '.assets[].name'
+archive=trailglass_6.4.1_linux_amd64.tar.gz
+sbom=trailglass_6.4.1.spdx.json
+gh release download v6.4.1 --repo 0xauditx/trailglass -p "$archive" -p "$sbom" -p SHA256SUMS
 gh attestation verify SHA256SUMS --repo 0xauditx/trailglass
 for asset in "$archive" "$sbom"; do
   expected=$(awk -v file="$asset" '$2 == file {print $1}' SHA256SUMS)
@@ -174,8 +182,8 @@ For container deployments, verify the GHCR image separately and inspect the OCI 
 
 ```sh
 set -eu
-gh attestation verify oci://ghcr.io/0xauditx/trailglass:6.4.0 --repo 0xauditx/trailglass
-helm show values oci://ghcr.io/0xauditx/charts/trailglass --version 6.4.0
+gh attestation verify oci://ghcr.io/0xauditx/trailglass:6.4.1 --repo 0xauditx/trailglass
+helm show values oci://ghcr.io/0xauditx/charts/trailglass --version 6.4.1
 ```
 
 Compare the signing workflow and source revision with the intended release. Retain its **SPDX SBOM** (software bill of materials) with the verified digests for inventory and dependency review. Stop if any required asset or attestation is missing or mismatched. The SBOM checksum is covered by the attested manifest. The archive and image attestations cover their respective artifacts only. Review the chart and rendered manifests separately.
@@ -184,12 +192,12 @@ Compare the signing workflow and source revision with the intended release. Reta
 
 ### Kubernetes with Helm
 
-Inspect the [chart](../charts/trailglass/Chart.yaml) and [values](../charts/trailglass/values.yaml). Set `image.repository`, `image.tag` and `upstream` explicitly. The chart version and image tag are independent. For a digest pin, set `image.tag` to `6.4.0@sha256:<verified_digest>` and check the rendered image reference. The default two replicas run in shadow. Before switching multiple replicas to challenge or enforce, provide `keys.existingSecret` with key `keys.json` and a shared store such as `store.existingSecret` with key `store_url`. Use an existing Secret for authenticated stores.
+Inspect the [chart](../charts/trailglass/Chart.yaml) and [values](../charts/trailglass/values.yaml). Set `image.repository`, `image.tag` and `upstream` explicitly. The chart version and image tag are independent. For a digest pin, set `image.tag` to `6.4.1@sha256:<verified_digest>` and check the rendered image reference. The default two replicas run in shadow. Before switching multiple replicas to challenge or enforce, provide `keys.existingSecret` with key `keys.json` and a shared store such as `store.existingSecret` with key `store_url`. Use an existing Secret for authenticated stores.
 
 For a pinned OCI chart, review the upstream and secret references in your values file, then select the intended namespace in your Kubernetes context before installing.
 
 ```sh
-helm install trailglass oci://ghcr.io/0xauditx/charts/trailglass --version 6.4.0 -f values-production.yaml
+helm install trailglass oci://ghcr.io/0xauditx/charts/trailglass --version 6.4.1 -f values-production.yaml
 ```
 
 For a source checkout, render with `helm template trailglass ./charts/trailglass -f values-production.yaml` using your reviewed values file. Deploy with `helm upgrade --install trailglass ./charts/trailglass -f values-production.yaml`. Pod state uses `emptyDir`. The init container copies supplied keys and `rules.customPacks` at startup. Roll pods after changing those inputs.
@@ -224,7 +232,8 @@ Open the numeric loopback URL. The local operator token is printed once to stder
 | Route | Contract |
 |---|---|
 | `GET /api/live/snapshot` | Current mode, revision, per-detector hit counts (`detector_hits`), D10 skip counts, latency histogram, decision and evidence history, blocks, recent operator records and adapter receipts. The original `/v1/snapshot` path remains available |
-| `GET /api/live/profile` | Live D10 per-route baseline percentiles (`P50`/`P95`/`P99`/`Max` records, max pages and skipped responses) consumed by `trailglass learn` and the War-Room exporter |
+| `GET /api/live/budgets` | Up to 64 client and route rows observed on this instance, with window totals, limits, last outcome, retry guidance, `observed_at` and dropped updates |
+| `GET /api/live/profile` | Live D10 per-route baseline percentiles excluding D10-exempt traffic (`P50`/`P95`/`P99`/`Max` records, max pages and skipped responses) consumed by `trailglass learn` and the War-Room exporter |
 | `GET /api/live/events` | SSE refresh notifications. Read a new snapshot on each update. Maximum 32 subscribers |
 | `POST /api/operator/mode` | JSON containing `revision` and `mode` set to `shadow`, `challenge` or `enforce` |
 | `POST /api/operator/blocks` | `revision`, `scope`, `target_ref`, `ttl_seconds` (1–86400) and an opaque `reason` code |
@@ -260,7 +269,7 @@ Render the credential placeholder only into a protected deployment copy. Use one
 
 Only trust session, actor and workload headers injected after authentication. Use `--session-header` with a trusted proxy or `--session-cookie` only if upstream controls its validity. HMAC pseudonymization alone cannot authenticate a cookie. A native TLS listener computes JA4 during the handshake. A plaintext authorization hop cannot observe the original TLS handshake.
 
-Forward the verification POST and Set-Cookie response at `/__trailglass/pow/verify`. A challenge is 429. Nginx auth_request needs the 403 mapping in the example and discards the subrequest body. A custom client must consume the challenge header or provide a separate challenge page. A decoy subrequest returns 403 to prevent authorization of the original resource. Use the inline shield for a full synthetic 200 response. Test with the exact gateway builds and routing rules before deployment.
+Forward the verification POST and Set-Cookie response at `/__trailglass/pow/verify`. A challenge is 429. Forward `Accept` to authorization and preserve budget and retry headers on denials. Nginx `auth_request` receives a 403 for a challenge or route denial and discards the subrequest body. The example maps both back to 429 for the client and preserves the response headers. A custom client must consume the challenge header or provide a separate challenge page. A decoy subrequest returns 403 to prevent authorization of the original resource. Use the inline shield for a full synthetic 200 response. Test with the exact gateway builds and routing rules before deployment.
 
 ### Response observation
 

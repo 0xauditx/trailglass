@@ -12,21 +12,22 @@ import (
 // MetricsSnapshot has fixed size. Labels belong to the registry, never
 // to a request, an audit entry or a tenant worker.
 type MetricsSnapshot struct {
-	TotalRequests, Allowed, Blocked, Challenged, DecoyIsolated uint64
-	PoWSolved, Degraded, WouldBlock, WouldChallenge            uint64
-	ObservationDrops, InvalidEvents, BlockCapacityErrors       uint64
-	ExemptionHits, MarkerCorrelationRevocations                uint64
-	ActionDrops, AuditLogDrops, StoreErrors                    uint64
-	D10Responses, D10SensitiveKeyHits, D10RecordsInspected     uint64
-	D10ExfilBlocks, D10SettlementErrors                        uint64
-	ActiveBlocks                                               int
-	DetectorHits                                               [enforce.LiveDetectorCount]uint64
-	UpstreamErrors                                             [len(upstreamErrorReasons)]uint64
-	D10ResponsesSkipped                                        [len(skipReasons)]uint64
-	DecideDuration                                             [len(durationBounds) + 1]uint64
-	DecideDurationSum                                          float64
-	HasStoreStats, StoreSyncError                              bool
-	StoreStats                                                 store.RedisStats
+	TotalRequests, Allowed, Blocked, Challenged, DecoyIsolated           uint64
+	PoWSolved, Degraded, WouldBlock, WouldChallenge                      uint64
+	ObservationDrops, InvalidEvents, BlockCapacityErrors                 uint64
+	ExemptionHits, MarkerCorrelationRevocations                          uint64
+	ActionDrops, AuditLogDrops, StoreErrors                              uint64
+	D10Responses, D10SensitiveKeyHits, D10RecordsInspected               uint64
+	D10ExfilBlocks, D10SettlementErrors                                  uint64
+	D10APIWarnings, D10BudgetReached, D10RouteDenials, D10IdentityBlocks uint64
+	ActiveBlocks                                                         int
+	DetectorHits                                                         [enforce.LiveDetectorCount]uint64
+	UpstreamErrors                                                       [len(upstreamErrorReasons)]uint64
+	D10ResponsesSkipped                                                  [len(skipReasons)]uint64
+	DecideDuration                                                       [len(durationBounds) + 1]uint64
+	DecideDurationSum                                                    float64
+	HasStoreStats, StoreSyncError                                        bool
+	StoreStats                                                           store.RedisStats
 }
 
 func (c *Coordinator) MetricsSnapshot() MetricsSnapshot {
@@ -37,9 +38,12 @@ func (c *Coordinator) MetricsSnapshot() MetricsSnapshot {
 		ExemptionHits: c.exemptionHits.Load(), MarkerCorrelationRevocations: c.revocations.Load(),
 		ActionDrops: c.actionDrops.Load(), StoreErrors: c.storeErrors.Load(), ActiveBlocks: c.blocks.ActiveBlocks(),
 		D10Responses: c.responses.Load(), D10SensitiveKeyHits: c.sensitiveHits.Load(), D10RecordsInspected: c.recordsInspected.Load(),
-		D10ExfilBlocks: c.audit.exfilBlocks.Load(), D10SettlementErrors: c.settlementErrors.Load(),
-		DecideDurationSum: float64(c.durationNS.Load()) / float64(time.Second),
+		D10APIWarnings: c.audit.apiWarnings.Load(), D10BudgetReached: c.budgetReached.Load(),
+		D10RouteDenials: c.audit.routeDenials.Load(), D10IdentityBlocks: c.audit.identityBlocks.Load(),
+		D10SettlementErrors: c.settlementErrors.Load(),
+		DecideDurationSum:   float64(c.durationNS.Load()) / float64(time.Second),
 	}
+	m.D10ExfilBlocks = m.D10RouteDenials + m.D10IdentityBlocks
 	m.TotalRequests = m.Allowed + m.Blocked + m.Challenged + m.DecoyIsolated
 	for i := range c.audit.hits {
 		m.DetectorHits[i] = c.audit.hits[i].Load()
@@ -134,6 +138,10 @@ func (m *MetricsSnapshot) populate(s *LiveSnapshot) {
 	s.Counters["d10_sensitive_key_hits"] = m.D10SensitiveKeyHits
 	s.Counters["d10_records_inspected"] = m.D10RecordsInspected
 	s.Counters["d10_exfil_blocks"] = m.D10ExfilBlocks
+	s.Counters["d10_api_warnings"] = m.D10APIWarnings
+	s.Counters["d10_budget_reached"] = m.D10BudgetReached
+	s.Counters["d10_route_denials"] = m.D10RouteDenials
+	s.Counters["d10_identity_blocks"] = m.D10IdentityBlocks
 	s.Counters["action_drops"] = m.ActionDrops
 	s.Counters["audit_log_drops"] = m.AuditLogDrops
 	s.Counters["store_errors"] = m.StoreErrors
