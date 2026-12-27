@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -137,7 +136,7 @@ func MetricsServer(addr string, c *live.Coordinator, remediationDrops func() uin
 		if remediationDrops != nil {
 			drops = remediationDrops()
 		}
-		writeMetrics(w, c.Snapshot(), drops)
+		writeMetrics(w, c.MetricsSnapshot(), drops)
 	})
 	return &http.Server{
 		Addr: addr, Handler: handler, DisableGeneralOptionsHandler: true,
@@ -207,7 +206,7 @@ func NewLive(addr string, c *live.Coordinator, opts LiveOptions) (*LiveServer, e
 	mux.HandleFunc("DELETE /api/operator/blocks", s.operator)
 	mux.HandleFunc("POST /api/operator/allowlist", s.operator)
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
-		writeMetrics(w, s.coord.Snapshot(), s.remediationDrops())
+		writeMetrics(w, s.coord.MetricsSnapshot(), s.remediationDrops())
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) { writeReadiness(w, opts.Ready) })
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
@@ -365,7 +364,7 @@ func (s *LiveServer) snapshot(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(s.view())
 }
 
-func writeMetrics(w http.ResponseWriter, v live.LiveSnapshot, remediationDrops uint64) {
+func writeMetrics(w http.ResponseWriter, v live.MetricsSnapshot, remediationDrops uint64) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	counter := func(name string, n uint64) {
 		fmt.Fprintf(w, "# TYPE trailglass_live_%s_total counter\ntrailglass_live_%s_total %d\n", name, name, n)
@@ -376,21 +375,21 @@ func writeMetrics(w http.ResponseWriter, v live.LiveSnapshot, remediationDrops u
 	}{
 		{"requests", v.TotalRequests}, {"allowed", v.Allowed}, {"blocked", v.Blocked},
 		{"challenged", v.Challenged}, {"pow_solved", v.PoWSolved}, {"decoy_isolated", v.DecoyIsolated},
-		{"would_block", v.Counters["would_block"]}, {"would_challenge", v.Counters["would_challenge"]},
-		{"degraded", v.Degraded}, {"observation_drops", v.Counters["observation_drops"]},
+		{"would_block", v.WouldBlock}, {"would_challenge", v.WouldChallenge},
+		{"degraded", v.Degraded}, {"observation_drops", v.ObservationDrops},
 		{"remediation_drops", remediationDrops},
-		{"action_drops", v.Counters["action_drops"]},
-		{"audit_log_drops", v.Counters["audit_log_drops"]},
-		{"d10_responses", v.Counters["d10_responses"]},
-		{"d10_records_inspected", v.Counters["d10_records_inspected"]},
-		{"d10_exfil_blocks", v.Counters["d10_exfil_blocks"]},
-		{"d10_settlement_errors", v.Counters["d10_settlement_errors"]},
-		{"exemption_hits", v.Counters["exemption_hits"]},
-		{"marker_correlation_revocations", v.Counters["marker_correlation_revocations"]},
+		{"action_drops", v.ActionDrops},
+		{"audit_log_drops", v.AuditLogDrops},
+		{"d10_responses", v.D10Responses},
+		{"d10_records_inspected", v.D10RecordsInspected},
+		{"d10_exfil_blocks", v.D10ExfilBlocks},
+		{"d10_settlement_errors", v.D10SettlementErrors},
+		{"exemption_hits", v.ExemptionHits},
+		{"marker_correlation_revocations", v.MarkerCorrelationRevocations},
 	} {
 		counter(m.name, m.n)
 	}
-	if stats := v.StoreStats; stats != nil {
+	if stats := v.StoreStats; v.HasStoreStats {
 		counter("store_commands", stats.Commands)
 		counter("store_errors", stats.Errors)
 		counter("store_circuit_trips", stats.CircuitTrips)
@@ -402,23 +401,23 @@ func writeMetrics(w http.ResponseWriter, v live.LiveSnapshot, remediationDrops u
 		fmt.Fprintf(w, "# TYPE trailglass_live_store_duration_seconds_sum counter\ntrailglass_live_store_duration_seconds_sum %g\n", float64(stats.TotalLatencyNS)/float64(time.Second))
 	}
 	fmt.Fprintln(w, "# TYPE trailglass_live_detector_hits_total counter")
-	for _, id := range slices.Sorted(maps.Keys(v.DetectorHits)) {
-		fmt.Fprintf(w, "trailglass_live_detector_hits_total{detector=%q} %d\n", id, v.DetectorHits[id])
+	for id, count := range v.Detectors {
+		fmt.Fprintf(w, "trailglass_live_detector_hits_total{detector=%q} %d\n", id, count)
 	}
 	fmt.Fprintln(w, "# TYPE trailglass_live_upstream_errors_total counter")
-	for _, reason := range slices.Sorted(maps.Keys(v.UpstreamErrors)) {
-		fmt.Fprintf(w, "trailglass_live_upstream_errors_total{reason=%q} %d\n", reason, v.UpstreamErrors[reason])
+	for reason, count := range v.Upstream {
+		fmt.Fprintf(w, "trailglass_live_upstream_errors_total{reason=%q} %d\n", reason, count)
 	}
 	fmt.Fprintln(w, "# TYPE trailglass_live_d10_responses_skipped_total counter")
-	for _, reason := range slices.Sorted(maps.Keys(v.D10ResponsesSkipped)) {
-		fmt.Fprintf(w, "trailglass_live_d10_responses_skipped_total{reason=%q} %d\n", reason, v.D10ResponsesSkipped[reason])
+	for reason, count := range v.Skips {
+		fmt.Fprintf(w, "trailglass_live_d10_responses_skipped_total{reason=%q} %d\n", reason, count)
 	}
 	fmt.Fprintln(w, "# TYPE trailglass_live_decide_duration_seconds histogram")
 	var count uint64
-	for _, b := range v.DecideDuration {
-		count = b.Count
-		fmt.Fprintf(w, "trailglass_live_decide_duration_seconds_bucket{le=%q} %d\n", b.UpperBound, count)
+	for le, n := range v.Durations {
+		count = n
+		fmt.Fprintf(w, "trailglass_live_decide_duration_seconds_bucket{le=%q} %d\n", le, count)
 	}
 	fmt.Fprintf(w, "trailglass_live_decide_duration_seconds_sum %g\ntrailglass_live_decide_duration_seconds_count %d\n", v.DecideDurationSum, count)
-	fmt.Fprintf(w, "# TYPE trailglass_live_active_blocks gauge\ntrailglass_live_active_blocks %d\n", len(v.ActiveBlocks))
+	fmt.Fprintf(w, "# TYPE trailglass_live_active_blocks gauge\ntrailglass_live_active_blocks %d\n", v.ActiveBlocks)
 }

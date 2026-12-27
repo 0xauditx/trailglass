@@ -279,6 +279,7 @@ func TestLearnLiveAndOffline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	raw = bytes.Replace(raw, []byte(`"d10_exfil_budget": {`), []byte(`"d10_exfil_budget": {"block_scope":"route","api_warning":"observe",`), 1)
 	raw = bytes.Replace(raw, []byte(`"route_overrides": []`), []byte(`"route_overrides": [
 	{"path_prefix":"/existing","challenge_pages":4,"block_pages":9,"challenge_records":20,"block_records":60},
 	{"path_prefix":"/api/customers/{id}","challenge_pages":2,"block_pages":3,"challenge_records":5,"block_records":10}]`), 1)
@@ -298,6 +299,9 @@ func TestLearnLiveAndOffline(t *testing.T) {
 			t.Fatal(err)
 		}
 		b := snap.Behaviors()
+		if b.ExfilBudget.BlockScope != "route" || b.ExfilBudget.APIWarning != "observe" {
+			t.Fatal("learn lost D10 export policy")
+		}
 		o := b.ExfilBudget.RouteOverrides
 		if time.Duration(b.MultiToolchain.Window) != 8*time.Minute || len(o) != 2 || o[0].PathPrefix != "/existing" || o[0].BlockRecords != 60 ||
 			o[1].PathPrefix != "/api/customers/{id}" || o[1].Limits != (rules.Limits{ChallengeRecords: 158, BlockRecords: 210, ChallengePages: 8, BlockPages: 10}) {

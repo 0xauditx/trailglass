@@ -42,7 +42,7 @@ type RequestFacts struct {
 	MCPOverflowSensitive int           `json:"-"`
 	IsSimulatedWrite     bool          `json:"is_simulated_write"`
 	ReservedCost         int64         `json:"-"`
-	BudgetRouteKey       string        `json:"-"`
+	BudgetRouteKey       any           `json:"-"`
 	BudgetWindow         time.Duration `json:"-"`
 	fingerprint          string
 	Tenant               string    `json:"tenant"`
@@ -67,6 +67,7 @@ type RequestFacts struct {
 	MarkerValid          bool      `json:"marker_valid"`
 	PoWPassed            bool      `json:"pow_passed"`
 	IsDecoyRoute         bool      `json:"is_decoy_route"`
+	BrowserNavigation    bool      `json:"-"`
 	IsChallengeEligible  bool      `json:"is_challenge_eligible"`
 	IssuedMarkerRef      string    `json:"issued_marker_ref,omitempty"`
 	MarkerExpiresAt      time.Time `json:"marker_expires_at,omitempty"`
@@ -86,7 +87,7 @@ type ResponseFacts struct {
 	Truncated             bool          `json:"truncated"`
 	SkippedReason         string        `json:"skipped_reason"`
 	ReservedCost          int64         `json:"-"`
-	BudgetRouteKey        string        `json:"-"`
+	BudgetRouteKey        any           `json:"-"`
 	BudgetWindow          time.Duration `json:"-"`
 	FingerprintRef        string        `json:"fingerprint_ref,omitempty"`
 	Tenant                string        `json:"tenant"`

@@ -544,14 +544,18 @@ func (m *mockRedis) handle(a []string) string {
 		b := m.budgets[key]
 		allowed := 1
 		switch op {
-		case "reserve":
+		case "reserve", "check":
 			if b.WindowID != "" && !now.Before(b.ExpiresAt) {
-				m.budgets[prev] = b
-				delete(m.budgets, key)
+				if op == "reserve" {
+					m.budgets[prev] = b
+					delete(m.budgets, key)
+				}
 				b = budget{}
 			}
 			if b.Used > threshold || limit != 0 && b.Inflight >= limit {
 				allowed = 0
+			} else if op == "check" {
+				return "*4\r\n:0\r\n" + bulk(strconv.FormatInt(b.Used, 10)) + bulk(strconv.Itoa(b.Inflight)) + bulk("")
 			} else {
 				if b.WindowID == "" {
 					b.WindowID, b.Window = window, time.Duration(ttl)*time.Millisecond
@@ -580,6 +584,10 @@ func (m *mockRedis) handle(a []string) string {
 			}
 		default:
 			return "-ERR operation\r\n"
+		}
+		if (op == "reserve" || op == "check") && allowed == 0 {
+			remaining := max(0, b.ExpiresAt.Sub(now).Milliseconds())
+			return "*5\r\n:0\r\n" + bulk(strconv.FormatInt(b.Used, 10)) + bulk(strconv.Itoa(b.Inflight)) + bulk("") + fmt.Sprintf(":%d\r\n", remaining)
 		}
 		return fmt.Sprintf("*4\r\n:%d\r\n", allowed) + bulk(strconv.FormatInt(b.Used, 10)) + bulk(strconv.Itoa(b.Inflight)) + bulk(b.WindowID)
 	}
@@ -1206,6 +1214,240 @@ func TestBudgetWindowIsolation(t *testing.T) {
 			settle(next, 2, 7)
 			settle(next, 99, 7)
 			reserve(12, 2)
+		})
+	}
+}
+
+func TestBudgetDenialReasonAndWindow(t *testing.T) {
+	for name, db := range map[string]BudgetStore{"memory": NewMemory(8), "redis": startRedis(t).client(t)} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			q := reservation()
+			q.MaxInflight, q.Limit = 1, 10
+			q.CheckOnly = true
+			if g, err := db.Reserve(ctx, q); err != nil || g.Allowed || g.Lease.ID != "" || g.Reason != "" {
+				t.Fatal("check created a reservation", g, err)
+			}
+			q.CheckOnly = false
+			start := time.Now()
+			g, err := db.Reserve(ctx, q)
+			if err != nil || !g.Allowed || g.Reason != "" || g.RetryAfter != 0 {
+				t.Fatal(g, err)
+			}
+			end := time.Now()
+			if g, err = db.Reserve(ctx, q); err != nil || g.Allowed || g.Reason != DeniedInflight || g.RetryAfter != time.Second {
+				t.Fatal(g, err)
+			}
+			q.Cost = 11
+			if g, err = db.Reserve(ctx, q); err != nil || g.Allowed || g.Reason != DeniedRequestTooLarge || g.RetryAfter != 0 {
+				t.Fatal(g, err)
+			}
+			q.Cost = 6
+			time.Sleep(15 * time.Millisecond)
+			before := time.Now()
+			g, err = db.Reserve(ctx, q)
+			if err != nil || g.Allowed || g.Reason != DeniedBudget || g.RetryAfter < q.Window-time.Since(start)-time.Millisecond || g.RetryAfter > end.Add(q.Window).Sub(before)+time.Millisecond {
+				t.Fatal("admission TTL includes grace or was refreshed", g, err)
+			}
+			q.CheckOnly = true
+			if check, err := db.Reserve(ctx, q); err != nil || check.Reason != DeniedBudget || check.RetryAfter > g.RetryAfter || check.Inflight != 1 || check.Used != 5 {
+				t.Fatal("inconsistent read-only denial", check, err)
+			}
+		})
+	}
+}
+
+func TestFileGroupCommit(t *testing.T) {
+	dir := t.TempDir()
+	m, err := OpenFile(dir, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	const clients = 32
+	ctx := t.Context()
+	q := reservation()
+	q.MaxInflight, q.Limit = clients, clients*q.Cost
+	var grants [clients]BudgetGrant
+	var publications atomic.Int32
+	// Hold each wave's first publication until every peer has queued. This
+	// makes the expected two publications independent of scheduler speed.
+	wave := func(apply func(int) error) {
+		t.Helper()
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		baseline := publications.Load()
+		m.file.publish = func(path string, v any) error {
+			if publications.Add(1) == baseline+1 {
+				<-release
+			}
+			return publish(path, v)
+		}
+		results := make(chan error, clients)
+		go func() { results <- apply(0) }()
+		eventually(t, func() bool { return publications.Load() == baseline+1 })
+		for i := 1; i < clients; i++ {
+			go func() { results <- apply(i) }()
+		}
+		eventually(t, func() bool { return len(m.file.queue) == clients-1 })
+		if len(results) != 0 {
+			t.Fatal("acknowledged before publish")
+		}
+		unblock()
+		for range clients {
+			if err := <-results; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := publications.Load() - baseline; got != 2 {
+			t.Fatalf("got %d publications for %d operations", got, clients)
+		}
+	}
+	wave(func(i int) error {
+		g, err := m.Reserve(ctx, q)
+		if err == nil && !g.Allowed {
+			return errors.New("unexpected denial")
+		}
+		grants[i] = g
+		return err
+	})
+	// Recover only the last published file, without calling Close on the
+	// original writer or granting it another opportunity to flush.
+	recoverDisk := func() *Memory {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, "state.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dst, "state.json"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		db, err := OpenFile(dst, 128)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := db.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		return db
+	}
+	recovered := recoverDisk()
+	for _, g := range grants {
+		if recovered.budgets[q.key()].Pending[g.Lease.ID] != q.Cost {
+			t.Fatal("missing durable lease")
+		}
+	}
+	wave(func(i int) error {
+		_, err := (BudgetLedger{m}).Settle(ctx, grants[i].Lease, 2)
+		return err
+	})
+	after := recoverDisk()
+	b := after.budgets[q.key()]
+	if b.Used != 2*clients || b.Inflight != 0 || len(b.Pending) != 0 {
+		t.Fatal("incomplete settlement", b)
+	}
+	if used, err := (BudgetLedger{after}).Settle(ctx, grants[0].Lease, 100); err != nil || used != b.Used {
+		t.Fatal(used, err)
+	}
+}
+
+func TestFileCommitCancellationCloseAndFailure(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprint("failure=", fail), func(t *testing.T) {
+			ctx := t.Context()
+			dir := t.TempDir()
+			m, err := OpenFile(dir, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Close()
+			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			started := make(chan struct{})
+			failure := errors.New("sync failed")
+			calls := 0
+			m.file.publish = func(path string, v any) error {
+				calls++
+				if calls == 1 {
+					close(started)
+					<-release
+				} else if fail {
+					return failure
+				}
+				return publish(path, v)
+			}
+			first := make(chan error, 1)
+			go func() { first <- m.Put(ctx, sample("block")) }()
+			<-started
+			canceled, cancel := context.WithCancel(ctx)
+			defer cancel()
+			withdrawn := make(chan error, 1)
+			go func() { withdrawn <- m.Put(canceled, sample("allowlist")) }()
+			eventually(t, func() bool { return len(m.file.queue) == 1 })
+			cancel()
+			if err := <-withdrawn; !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			results := make(chan error, 32)
+			exp := time.Now().Add(time.Minute)
+			for i := range cap(results) {
+				go func() {
+					ok, err := m.Consume(ctx, "tenant", strconv.Itoa(i), exp)
+					if ok != (err == nil) {
+						t.Error("inconsistent acknowledgment")
+					}
+					results <- err
+				}()
+			}
+			eventually(t, func() bool { return len(m.file.queue) == 33 })
+			closed := make(chan error, 1)
+			if !fail {
+				go func() { closed <- m.Close() }()
+				eventually(t, func() bool {
+					m.file.gate.RLock()
+					defer m.file.gate.RUnlock()
+					return m.file.closing
+				})
+				if second, err := OpenFile(dir, 64); err == nil {
+					second.Close()
+					t.Fatal("released lock before draining")
+				}
+			}
+			unblock()
+			if err := <-first; err != nil {
+				t.Fatal(err)
+			}
+			for range cap(results) {
+				if err := <-results; fail && !errors.Is(err, failure) || !fail && err != nil {
+					t.Fatal("bad batch result", err)
+				}
+			}
+			if fail {
+				if _, err := m.Reserve(ctx, reservation()); !errors.Is(err, failure) {
+					t.Fatal("failure not sticky", err)
+				}
+				if err := m.Close(); !errors.Is(err, failure) {
+					t.Fatal(err)
+				}
+			} else if err := <-closed; err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Put(ctx, sample("block")); !errors.Is(err, ErrClosed) {
+				t.Fatal(err)
+			}
+			reopened, err := OpenFile(dir, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			if len(reopened.restrictions) != 1 || len(reopened.nonces) != map[bool]int{true: 0, false: 32}[fail] {
+				t.Fatal("lost accepted writes or committed a canceled/failed batch")
+			}
 		})
 	}
 }

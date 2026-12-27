@@ -131,8 +131,8 @@ func New(upstream string, cfg Config, c *live.Coordinator) (*Proxy, error) {
 			reason := classifyUpstreamError(err)
 			c.RecordUpstreamError(reason)
 			slog.Warn("upstream request failed", "reason", reason)
-			if ticket, ok := req.Context().Value(responseKey{}).(responseTicket); ok && ticket.facts.ReservedCost > 0 {
-				c.ObserveWithRules(ticket.facts, ticket.pack)
+			if ticket, ok := req.Context().Value(responseKey{}).(responseTicket); ok && ticket.admission.HasLease() {
+				c.ObserveAdmission(ticket.admission, ticket.facts)
 			}
 			http.Error(w, "bad gateway", 502)
 		},
@@ -166,12 +166,11 @@ func stripPrivate(h http.Header) {
 }
 
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	pack := p.edge.active.Load()
-	f, allowed := p.edge.authorize(w, r, 429, false, pack)
+	f, allowed, a := p.edge.AuthorizeAdmission(w, r, 429, false)
 	if !allowed {
 		return
 	}
-	ctx := context.WithValue(r.Context(), responseKey{}, responseTicket{f.Response(), pack.snapshot})
+	ctx := context.WithValue(r.Context(), responseKey{}, responseTicket{f.Response(), a})
 	p.proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 

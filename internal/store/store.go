@@ -38,6 +38,9 @@ type BudgetReservation struct {
 	Limit                      int64
 	Cost                       int64
 	MaxInflight                int
+	// CheckOnly reports a concurrent shared denial when local limits
+	// already reject the request. It never allocates a lease or a window.
+	CheckOnly bool
 }
 
 // BudgetLease identifies one admission. Key is a digest, never a raw identity.
@@ -57,12 +60,39 @@ func (l BudgetLease) valid() bool {
 	return len(l.Key) == 64 && l.ID != "" && l.WindowID != "" && l.Window > 0 && l.Reserved >= 0
 }
 
+type BudgetDenialReason string
+
+const (
+	DeniedBudget          BudgetDenialReason = "budget"
+	DeniedInflight        BudgetDenialReason = "inflight"
+	DeniedRequestTooLarge BudgetDenialReason = "request_too_large"
+)
+
 type BudgetGrant struct {
-	Lease    BudgetLease
-	Allowed  bool
-	Used     int64
-	Inflight int
-	Degraded bool
+	Reason     BudgetDenialReason
+	RetryAfter time.Duration
+	Lease      BudgetLease
+	Allowed    bool
+	Used       int64
+	Inflight   int
+	Degraded   bool
+}
+
+// Both backends compare used with limit - cost. A negative threshold
+// cannot fit even in an empty window.
+func deniedGrant(used, threshold int64, inflight int, remaining time.Duration) BudgetGrant {
+	g := BudgetGrant{Used: used, Inflight: inflight, RetryAfter: remaining}
+	switch {
+	case threshold < 0:
+		g.Reason = DeniedRequestTooLarge
+		g.RetryAfter = 0
+	case used > threshold:
+		g.Reason = DeniedBudget
+	default:
+		g.Reason = DeniedInflight
+		g.RetryAfter = time.Second
+	}
+	return g
 }
 
 // BudgetStore issues a lease only on admission. Replaying a consumed or

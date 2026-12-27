@@ -5,8 +5,6 @@ import (
 	"crypto/rand"
 	"hash/maphash"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,7 +25,7 @@ type job struct {
 	resp     *ResponseFacts
 	pack     *rules.Snapshot
 	used     int64
-	reply    chan Decision
+	reply    chan Admission
 	snapshot chan engine.Snapshot
 	ctx      context.Context
 }
@@ -41,7 +39,7 @@ var durationBounds = [...]time.Duration{100 * time.Microsecond, 500 * time.Micro
 // Remediation callbacks may be dropped or expanded into multiple actions.
 type decisionAudit struct {
 	*enforce.Audit
-	hits        []atomic.Uint64
+	hits        [enforce.LiveDetectorCount]atomic.Uint64
 	exfilBlocks atomic.Uint64
 	log         func(Decision)
 }
@@ -60,13 +58,13 @@ func (a *decisionAudit) Add(d Decision) {
 }
 
 type Coordinator struct {
-	responses, recordsInspected, sensitiveHits atomic.Uint64
-	settlementErrors, exemptionHits            atomic.Uint64
-	ledger                                     store.BudgetLedger
-	upstreamErrors                             [len(upstreamErrorReasons)]atomic.Uint64
-	skipped                                    [len(skipReasons)]atomic.Uint64
-	duration                                   [len(durationBounds) + 1]atomic.Uint64
-	durationNS                                 atomic.Uint64
+	responses, recordsInspected, sensitiveHits   atomic.Uint64
+	settlementErrors, exemptionHits, revocations atomic.Uint64
+	ledger                                       store.BudgetLedger
+	upstreamErrors                               [len(upstreamErrorReasons)]atomic.Uint64
+	skipped                                      [len(skipReasons)]atomic.Uint64
+	duration                                     [len(durationBounds) + 1]atomic.Uint64
+	durationNS                                   atomic.Uint64
 
 	viewOnce                 sync.Once
 	view                     atomic.Pointer[budgetView]
@@ -131,10 +129,8 @@ func New(o Options) (*Coordinator, error) {
 		o.StoreBackend = "memory"
 	}
 	c := &Coordinator{opt: o, audit: decisionAudit{Audit: enforce.NewAudit(o.Engine.MaxAuditRecords)}, seed: maphash.MakeSeed(), stop: make(chan struct{})}
-	c.audit.hits = make([]atomic.Uint64, len(detectorIDs))
 	if o.Budgets != nil {
 		c.ledger = store.BudgetLedger{BudgetStore: o.Budgets}
-		c.opt.Budgets = budgetAdmission{o.Budgets}
 	}
 	if o.AuditLog != nil {
 		c.audit.log = o.AuditLog.Log
@@ -161,7 +157,11 @@ func New(o Options) (*Coordinator, error) {
 		w.sweeps = state.NewCache(max(1, cfg.MaxActiveSessions/len(c.shards)), cfg.MaxTenantShare, func(state.Key, *sweep, state.Removal) {})
 		w.signals = state.NewCache(max(1, cfg.MaxActiveSessions/len(c.shards)), cfg.MaxTenantShare, func(state.Key, signal, state.Removal) {})
 		var err error
-		w.engine, err = engine.NewWithSink(cfg, engine.Sink{OnFinding: w.finding})
+		w.engine, err = engine.NewWithSink(cfg, engine.Sink{OnFinding: w.finding, OnEdge: func(edge evidence.EvidenceEdge) {
+			if edge.State == evidence.Revoked {
+				c.revocations.Add(1)
+			}
+		}})
 		if err != nil {
 			c.Close()
 			return nil, err
@@ -193,6 +193,7 @@ func (c *Coordinator) Close() {
 		c.viewOnce.Do(func() {})
 		close(c.stop)
 		c.wg.Wait()
+		c.blocks.Stop()
 		if c.actions != nil {
 			close(c.actions)
 			<-c.actionsDone
@@ -266,38 +267,6 @@ func (w *worker) run() {
 	}
 }
 
-// The admission policy returns a decision by value. Capture the grant on
-// that call's context so parallel requests never share a pending-lease map.
-type admissionKey struct{}
-type budgetAdmission struct{ store.BudgetStore }
-
-func (b budgetAdmission) Reserve(ctx context.Context, q store.BudgetReservation) (store.BudgetGrant, error) {
-	g, err := b.BudgetStore.Reserve(ctx, q)
-	if err == nil && g.Allowed {
-		*ctx.Value(admissionKey{}).(*store.BudgetLease) = g.Lease
-	}
-	return g, err
-}
-
-// The policy's immediate challenge rollback lacks a lease. Defer that
-// rollback to Decide, which owns the grant and runs before returning.
-func (budgetAdmission) Settle(_ context.Context, _, _, _ string, _ time.Duration, _, actual int64) (int64, error) {
-	if actual != 0 {
-		return 0, store.ErrSettlement
-	}
-	return 0, nil
-}
-
-func (c *Coordinator) settleBudget(r ResponseFacts) int64 {
-	if c.ledger.BudgetStore == nil || r.ReservedCost <= 0 {
-		return 0
-	}
-	key, token, _ := strings.Cut(r.BudgetRouteKey, ".")
-	windowID, id, _ := strings.Cut(token, ".")
-	lease := store.BudgetLease{Key: key, WindowID: windowID, ID: id, Window: r.BudgetWindow, Reserved: r.ReservedCost}
-	return c.settleLease(lease, int64(max(0, r.RecordCount)))
-}
-
 func (c *Coordinator) settleLease(lease store.BudgetLease, actual int64) int64 {
 	// Client cancellation must not cancel the accounting for delivered data.
 	timeout := max(75*time.Millisecond, min(c.opt.Timeout, 250*time.Millisecond))
@@ -312,15 +281,14 @@ func (c *Coordinator) settleLease(lease store.BudgetLease, actual int64) int64 {
 	return used
 }
 
-func (c *Coordinator) Observe(r ResponseFacts) {
-	c.ObserveWithRules(r, c.Rules())
-}
-
-// ObserveWithRules completes admission accounting before the non-blocking
-// handoff. A full shard can discard profiling, never the settlement.
-func (c *Coordinator) ObserveWithRules(r ResponseFacts, pack *rules.Snapshot) {
+// ObserveAdmission settles before the non-blocking handoff. A full shard
+// can discard profiling, never the settlement.
+func (c *Coordinator) ObserveAdmission(a Admission, r ResponseFacts) {
+	var used int64
+	if a.HasLease() {
+		used = c.settleLease(a.lease, int64(max(0, r.RecordCount)))
+	}
 	r.ExemptDetectors = slices.Clone(r.ExemptDetectors)
-	used := c.settleBudget(r)
 	// Inspection has completed even if the observation queue is saturated.
 	if r.Status != 0 {
 		c.responses.Add(1)
@@ -342,7 +310,7 @@ func (c *Coordinator) ObserveWithRules(r ResponseFacts, pack *rules.Snapshot) {
 	select {
 	case <-c.stop:
 		c.dropped.Add(1)
-	case c.shard(r.Tenant) <- job{resp: &r, pack: pack, used: used}:
+	case c.shard(r.Tenant) <- job{resp: &r, pack: a.pack, used: used}:
 	default:
 		c.dropped.Add(1)
 	}
@@ -448,6 +416,15 @@ func (c *Coordinator) apply(d *Decision, r RequestFacts, reason string) {
 	// A previous signal's observation window is not a restriction TTL.
 	// In particular, D11 must only reject the current RPC.
 	d.ExpiresAt = time.Time{}
+	if reason == enforce.ExfilBlock || reason == enforce.ExfilChallenge {
+		e := r.pack.DetectorRules().ExfilBudget
+		if reason == enforce.ExfilBlock && e.BlockScope == "route" {
+			return
+		}
+		if reason == enforce.ExfilChallenge && r.advisory(e) {
+			d.Action = enforce.ActionAllow
+		}
+	}
 	if d.WouldAction == enforce.ActionBlock && detector.PersistentTTL {
 		ttl := c.opt.Engine.PlanTTL.Std()
 		d.ExpiresAt = time.Now().UTC().Add(ttl)
@@ -499,7 +476,7 @@ func (c *Coordinator) MatchMCPOverflow(r *RequestFacts, name string) (bool, bool
 	return r.pack.MatchMCPTool(name)
 }
 
-func (c *Coordinator) Decide(ctx context.Context, r RequestFacts) Decision {
+func (c *Coordinator) Admit(ctx context.Context, r RequestFacts) Admission {
 	start := time.Now()
 	c.requestRate(true)
 	// Keep request-side thresholds and the reservation on the same version.
@@ -509,15 +486,16 @@ func (c *Coordinator) Decide(ctx context.Context, r RequestFacts) Decision {
 	if r.ExemptionID != "" && len(r.ExemptDetectors) > 0 {
 		c.exemptionHits.Add(1)
 	}
-	d := c.dispatch(ctx, r)
-	var lease store.BudgetLease
-	if c.opt.Budgets != nil && !r.exempts("D10") && d.Action == enforce.ActionAllow && !d.Degraded && r.WorkloadClass != "authorized_batch" && !c.exempt(r) {
-		c.reserve(context.WithValue(ctx, admissionKey{}, &lease), r, &d)
-		if lease.ID != "" && d.ReservedCost == 0 {
-			// A shared-usage warning challenged this request after admission.
-			c.settleLease(lease, 0)
-		}
+	a := c.dispatch(ctx, r)
+	a.pack = r.pack
+	d := &a.Decision
+	// A local denial may coincide with a longer shared window. The same
+	// single ledger operation then checks availability without taking a slot.
+	checkShared := d.Action == enforce.ActionAllow || a.Budget.Kind != "" && a.Budget.Kind != BudgetRequestTooLarge
+	if checkShared && c.ledger.BudgetStore != nil && !r.exempts("D10") && !d.Degraded && r.WorkloadClass != "authorized_batch" && !c.exempt(r) {
+		c.reserve(ctx, r, &a)
 	}
+
 	switch d.Action {
 	case enforce.ActionBlock:
 		c.blocked.Add(1)
@@ -537,22 +515,19 @@ func (c *Coordinator) Decide(ctx context.Context, r RequestFacts) Decision {
 	if d.Action == enforce.ActionAllow && d.WouldAction == enforce.ActionChallenge {
 		c.wouldChallenge.Add(1)
 	}
-	c.audit.Add(d)
-	c.budgetDecision(&r, &d)
-	c.notify(d, r.NetworkRef)
-	if d.ReservedCost > 0 {
-		// Both ingress adapters copy this private transport field. Keep the
-		// settlement token out of audit history and notification callbacks.
-		d.BudgetRouteKey = lease.Key + "." + lease.WindowID + "." + lease.ID
+	c.audit.Add(*d)
+	c.budgetDecision(&r, d)
+	if a.Budget.Kind == "" {
+		c.notify(*d, r.NetworkRef)
 	}
 	elapsed := time.Since(start)
 	i, _ := slices.BinarySearch(durationBounds[:], elapsed)
 	c.duration[i].Add(1)
 	c.durationNS.Add(uint64(elapsed))
-	return d
+	return a
 }
 
-func (c *Coordinator) dispatch(ctx context.Context, r RequestFacts) Decision {
+func (c *Coordinator) dispatch(ctx context.Context, r RequestFacts) Admission {
 	if r.RequestID == "" {
 		r.RequestID = rand.Text()
 	}
@@ -562,15 +537,15 @@ func (c *Coordinator) dispatch(ctx context.Context, r RequestFacts) Decision {
 	r.MCPToolNames = slices.Clone(r.MCPToolNames)
 	r.MCPToolCounts = slices.Clone(r.MCPToolCounts)
 	if ctx.Err() != nil || !event.ValidRef(r.Tenant) {
-		return c.fallback(r)
+		return Admission{Decision: c.fallback(r)}
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.opt.Timeout)
 	defer cancel()
-	reply := make(chan Decision, 1)
+	reply := make(chan Admission, 1)
 	select {
 	case c.shard(r.Tenant) <- job{req: &r, reply: reply, ctx: ctx}:
 	default:
-		return c.fallback(r)
+		return Admission{Decision: c.fallback(r)}
 	}
 	select {
 	case d := <-reply:
@@ -578,7 +553,7 @@ func (c *Coordinator) dispatch(ctx context.Context, r RequestFacts) Decision {
 	case <-c.stop:
 	case <-ctx.Done():
 	}
-	return c.fallback(r)
+	return Admission{Decision: c.fallback(r)}
 }
 
 // RecordUpstreamError never retains arbitrary error text as a metric label.
@@ -607,59 +582,13 @@ func (c *Coordinator) Snapshot() LiveSnapshot {
 		case x := <-out:
 			s.Edges = append(s.Edges, x.Edges...)
 			s.Findings = append(s.Findings, x.Findings...)
-			s.Counters["marker_correlation_revocations"] += x.Counters.MarkerCorrelationRevocations
 			s.Counters["events_processed"] += x.Counters.EventsProcessed
 		}
 	}
-	s.Allowed, s.Challenged, s.Blocked, s.DecoyIsolated = c.allowed.Load(), c.challenged.Load(), c.blocked.Load(), c.isolated.Load()
-	s.TotalRequests = s.Allowed + s.Challenged + s.Blocked + s.DecoyIsolated
+	m := c.MetricsSnapshot()
+	m.populate(&s)
 	s.RPS = c.requestRate(false)
-	s.PoWSolved, s.Degraded = c.solved.Load(), c.degraded.Load()
-	s.Counters["observation_drops"], s.Counters["invalid_events"], s.Counters["would_block"], s.Counters["block_capacity_errors"] = c.dropped.Load(), c.invalid.Load(), c.wouldBlock.Load(), c.overflow.Load()
-	s.DetectorHits = make(map[string]uint64, len(detectorIDs))
-	for i, id := range detectorIDs {
-		s.DetectorHits[id] = c.audit.hits[i].Load()
-	}
-	s.UpstreamErrors = make(map[string]uint64, len(upstreamErrorReasons))
-	for i, reason := range upstreamErrorReasons {
-		s.UpstreamErrors[reason] = c.upstreamErrors[i].Load()
-	}
-	s.D10ResponsesSkipped = make(map[string]uint64, len(skipReasons))
-	for i, reason := range skipReasons {
-		s.D10ResponsesSkipped[reason] = c.skipped[i].Load()
-	}
-	s.Counters["would_challenge"] = c.wouldChallenge.Load()
-	s.Counters["exemption_hits"] = c.exemptionHits.Load()
-	s.Counters["d10_settlement_errors"] = c.settlementErrors.Load()
-	s.Counters["d10_responses"] = c.responses.Load()
-	s.Counters["d10_sensitive_key_hits"] = c.sensitiveHits.Load()
-	s.Counters["d10_records_inspected"] = c.recordsInspected.Load()
-	s.Counters["d10_exfil_blocks"] = c.audit.exfilBlocks.Load()
-	if c.opt.AuditLog != nil {
-		s.Counters["audit_log_drops"] = c.opt.AuditLog.Dropped()
-	}
-	// Count a decision in exactly one bin, then accumulate at scrape time so
-	// concurrent updates cannot make the exported histogram non-monotonic.
-	var count uint64
-	for i := range c.duration {
-		le := "+Inf"
-		if i < len(durationBounds) {
-			le = strconv.FormatFloat(durationBounds[i].Seconds(), 'f', -1, 64)
-		}
-		count += c.duration[i].Load()
-		s.DecideDuration = append(s.DecideDuration, DurationBucket{UpperBound: le, Count: count})
-	}
-	s.DecideDurationSum = float64(c.durationNS.Load()) / float64(time.Second)
 	s.ActiveBlocks = c.blocks.List()
-	s.Counters["action_drops"] = c.actionDrops.Load()
-	s.Counters["store_errors"] = c.storeErrors.Load()
-	if provider, ok := c.ledger.BudgetStore.(store.StatsProvider); ok {
-		stats := provider.Stats()
-		s.StoreStats = &stats
-	}
-	if c.opt.SyncedBlocks != nil && c.opt.SyncedBlocks.Err() != nil {
-		s.Counters["store_sync_error"] = 1
-	}
 	for _, b := range s.ActiveBlocks {
 		s.BlastRadiusSummary[string(b.Scope)]++
 	}

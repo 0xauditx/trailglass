@@ -62,7 +62,7 @@ func (s *Server) observe(w http.ResponseWriter, r *http.Request) {
 		f.SensitiveKeyHits, f.SensitiveFieldDensity = v.SensitiveKeyHits, v.SensitiveFieldDensity
 		f.Truncated, f.SkippedReason = v.Truncated, v.SkippedReason
 		f.PolicyViolationRef, f.TrustedViolation = v.PolicyViolationRef, v.TrustedViolation
-		s.coord.ObserveWithRules(pending.facts, pending.pack)
+		s.coord.ObserveAdmission(pending.admission, pending.facts)
 	} else {
 		s.coord.Observe(v)
 	}

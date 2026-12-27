@@ -48,6 +48,9 @@ func DetectorForReason(reason string) Detector {
 	return Detector{}
 }
 
+// D04 is replay-only.
+const LiveDetectorCount = len(detectors) - 1
+
 // LiveDetectorIDs excludes replay-only detectors from live hit counts.
 func LiveDetectorIDs() []string {
 	ids := make([]string, 0, len(detectors))

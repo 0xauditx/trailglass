@@ -1,10 +1,12 @@
 package enforce
 
 import (
+	"container/heap"
 	"crypto/sha256"
 	"encoding/base64"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/event"
@@ -60,10 +62,12 @@ type RestrictionBackend interface {
 	Put(kind string, b Block) error
 	Delete(kind string, k Target) error
 	List() []Block
+	ActiveBlocks() int
 }
 
 // Blocks never evicts a live block to admit a new one.
 type Blocks struct {
+	active         BlockCounter
 	backend        RestrictionBackend
 	mu             sync.RWMutex
 	limit          int
@@ -124,6 +128,9 @@ func (b *Blocks) put(kind string, k Target, ttl time.Duration, reason string) (b
 		}
 	} else {
 		table[k] = entry
+		if kind == "block" {
+			b.active.Set(k, entry.ExpiresAt)
+		}
 	}
 	return true, !active
 }
@@ -162,6 +169,7 @@ func (b *Blocks) remove(kind string, k Target) bool {
 	}
 	if kind == "block" {
 		delete(b.blocks, k)
+		b.active.Set(k, time.Time{})
 	} else {
 		delete(b.allows, k)
 	}
@@ -207,12 +215,161 @@ func (b *Blocks) List() []Block {
 
 func (b *Blocks) Sweep(now time.Time) { b.mu.Lock(); defer b.mu.Unlock(); b.sweep(now) }
 func (b *Blocks) sweep(now time.Time) {
-	for _, table := range []map[Target]Block{b.blocks, b.allows} {
+	for i, table := range []map[Target]Block{b.blocks, b.allows} {
 		for k, v := range table {
 			if !v.ExpiresAt.After(now) {
 				delete(table, k)
+				if i == 0 {
+					b.active.Set(k, time.Time{})
+				}
 			}
 		}
 	}
 	b.nextSweep = now.Add(time.Second)
+}
+
+// BlockCounter tracks effective restrictions with a single timer, even
+// when there are no requests or sync polls between metrics scrapes.
+type BlockCounter struct {
+	count    atomic.Int64
+	mu       sync.Mutex
+	byTarget map[Target]*blockDeadline
+	due      blockDeadlines
+	timer    *time.Timer
+	stopped  bool
+}
+
+type blockDeadline struct {
+	target Target
+	until  time.Time
+	index  int
+}
+type blockDeadlines []*blockDeadline
+
+func (h blockDeadlines) Len() int           { return len(h) }
+func (h blockDeadlines) Less(i, j int) bool { return h[i].until.Before(h[j].until) }
+func (h blockDeadlines) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].index, h[j].index = i, j
+}
+func (h *blockDeadlines) Push(x any) {
+	d := x.(*blockDeadline)
+	d.index = len(*h)
+	*h = append(*h, d)
+}
+func (h *blockDeadlines) Pop() any {
+	i := len(*h) - 1
+	d := (*h)[i]
+	(*h)[i] = nil
+	*h = (*h)[:i]
+	return d
+}
+
+func (c *BlockCounter) ActiveBlocks() int { return int(c.count.Load()) }
+
+// Set replaces the deadline for one effective block. A zero deadline
+// removes it, including when a pending delete masks a remote restriction.
+func (c *BlockCounter) Set(k Target, until time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d := c.byTarget[k]
+	if d != nil && d.until.Equal(until) {
+		return
+	}
+	if until.IsZero() {
+		if d == nil {
+			return
+		}
+		heap.Remove(&c.due, d.index)
+		delete(c.byTarget, k)
+	} else if d != nil {
+		d.until = until
+		heap.Fix(&c.due, d.index)
+	} else {
+		if c.byTarget == nil {
+			c.byTarget = make(map[Target]*blockDeadline)
+		}
+		d = &blockDeadline{target: k, until: until}
+		c.byTarget[k] = d
+		heap.Push(&c.due, d)
+	}
+	c.schedule()
+}
+
+// Replace publishes a full refresh in one step, without transiently
+// reporting zero or exposing both the base and pending value of a key.
+func (c *BlockCounter) Replace(deadlines map[Target]time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Most entries survive successive refreshes. Reuse their nodes.
+	if c.byTarget == nil && len(deadlines) > 0 {
+		c.byTarget = make(map[Target]*blockDeadline, len(deadlines))
+	}
+	clear(c.due)
+	c.due = c.due[:0]
+	for k, d := range c.byTarget {
+		until, ok := deadlines[k]
+		if !ok {
+			delete(c.byTarget, k)
+			continue
+		}
+		d.until, d.index = until, len(c.due)
+		c.due = append(c.due, d)
+	}
+	for k, until := range deadlines {
+		if c.byTarget[k] != nil {
+			continue
+		}
+		d := &blockDeadline{target: k, until: until, index: len(c.due)}
+		c.byTarget[k] = d
+		c.due = append(c.due, d)
+	}
+	heap.Init(&c.due)
+	c.schedule()
+}
+
+// Stop releases the expiry timer when its owning table shuts down.
+func (c *BlockCounter) Stop() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stopped = true
+	if c.timer != nil {
+		c.timer.Stop()
+	}
+}
+
+func (b *Blocks) Stop() { b.active.Stop() }
+
+func (c *BlockCounter) schedule() {
+	if c.stopped {
+		return
+	}
+	now := time.Now()
+	for len(c.due) > 0 && !c.due[0].until.After(now) {
+		delete(c.byTarget, heap.Pop(&c.due).(*blockDeadline).target)
+	}
+	c.count.Store(int64(len(c.due)))
+	if len(c.due) == 0 {
+		if c.timer != nil {
+			c.timer.Stop()
+		}
+		return
+	}
+	wait := time.Until(c.due[0].until)
+	if c.timer == nil {
+		c.timer = time.AfterFunc(wait, func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.schedule()
+		})
+	} else {
+		c.timer.Reset(wait)
+	}
+}
+
+func (b *Blocks) ActiveBlocks() int {
+	if b.backend != nil {
+		return b.backend.ActiveBlocks()
+	}
+	return b.active.ActiveBlocks()
 }

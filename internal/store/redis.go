@@ -261,9 +261,10 @@ local function greater(a,b)
   return #a > #b or (#a == #b and a > b)
 end
 local current = redis.call('HGET',key,'window')
-if op == 'reserve' then
+if op == 'reserve' or op == 'check' then
   local ttl = redis.call('PTTL',key)
   if current and ttl <= tonumber(duration) then
+    if op == 'check' then return {0,'0','0',''} end
     redis.call('RENAME',key,prev)
     current = false
     ttl = -2
@@ -272,8 +273,10 @@ if op == 'reserve' then
   local inflight = redis.call('HGET',key,'inflight') or '0'
   if string.sub(threshold,1,1) == '-' or greater(used,threshold) or
      (limit ~= '0' and not greater(limit,inflight)) then
-    return {0,used,inflight,''}
+    local remaining = current and ttl - tonumber(duration) or ttl
+    return {0,used,inflight,'',math.max(0,remaining)}
   end
+  if op == 'check' then return {0,used,inflight,''} end
   if not greater('65536',inflight) then return {-1,used,inflight,''} end
   redis.call('HINCRBY',key,'used',delta)
   redis.call('HINCRBY',key,'inflight',1)
@@ -308,7 +311,7 @@ func (r *Redis) budget(ctx context.Context, lease BudgetLease, op string, delta,
 		return BudgetGrant{Degraded: true}, err
 	}
 	a, ok := v.([]any)
-	if !ok || len(a) != 4 {
+	if !ok || (len(a) != 4 && len(a) != 5) {
 		return BudgetGrant{Degraded: true}, errReply
 	}
 	if a[0] == int64(-1) {
@@ -322,7 +325,22 @@ func (r *Redis) budget(ctx context.Context, lease BudgetLease, op string, delta,
 	if !ok || err != nil || e != nil || u < 0 || n < 0 || (a[0] != int64(0) && a[0] != int64(1)) {
 		return BudgetGrant{Degraded: true}, errReply
 	}
+	// Only a denied reservation (or read-only check) has a fifth
+	// field. It is the server's admission TTL, measured in milliseconds.
+	if len(a) == 5 {
+		if op == "settle" || a[0] != int64(0) {
+			return BudgetGrant{Degraded: true}, errReply
+		}
+		ms, ok := a[4].(int64)
+		if !ok || ms < 0 || ms > 1+int64((lease.Window-1)/time.Millisecond) {
+			return BudgetGrant{Degraded: true}, errReply
+		}
+		return deniedGrant(u, threshold, n, time.Duration(ms)*time.Millisecond), nil
+	}
 	g := BudgetGrant{Allowed: a[0] == int64(1), Used: u, Inflight: n}
+	if op == "reserve" && !g.Allowed || op == "check" && g.Allowed {
+		return BudgetGrant{Degraded: true}, errReply
+	}
 	if op == "reserve" && g.Allowed {
 		if window == "" || n == 0 {
 			return BudgetGrant{Degraded: true}, errReply
@@ -337,7 +355,11 @@ func (r *Redis) Reserve(ctx context.Context, q BudgetReservation) (BudgetGrant, 
 	if !q.valid() {
 		return BudgetGrant{}, ErrInvalid
 	}
-	return r.budget(ctx, q.lease(), "reserve", q.Cost, q.Limit-q.Cost, q.MaxInflight)
+	op := "reserve"
+	if q.CheckOnly {
+		op = "check"
+	}
+	return r.budget(ctx, q.lease(), op, q.Cost, q.Limit-q.Cost, q.MaxInflight)
 }
 
 func (r *Redis) Settle(ctx context.Context, key, windowID, id string, window time.Duration, reserved, actual int64) (int64, error) {

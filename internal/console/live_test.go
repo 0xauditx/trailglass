@@ -276,7 +276,7 @@ func TestGrafanaLivePanels(t *testing.T) {
 		t.Fatal("unexpected Grafana schema", dashboard.SchemaVersion)
 	}
 	w := httptest.NewRecorder()
-	writeMetrics(w, live.LiveSnapshot{StoreStats: &store.RedisStats{}}, 0)
+	writeMetrics(w, live.MetricsSnapshot{HasStoreStats: true}, 0)
 	metric := regexp.MustCompile(`trailglass_live_\w+`)
 	for id, want := range map[int][]string{
 		9:  {"store_circuit_open", "store_commands_total", "store_errors_total", "store_circuit_trips_total", "store_duration_seconds_sum", "store_commands_total"},

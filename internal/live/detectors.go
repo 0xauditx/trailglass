@@ -191,6 +191,7 @@ func (w *worker) track(tenant, scopeKey, template, id, denial string, now time.T
 
 func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, used int64, now time.Time) {
 	client := RequestFacts{
+		pack:        pack,
 		ExemptionID: r.ExemptionID, ExemptDetectors: r.ExemptDetectors,
 		Tenant: r.Tenant, SessionRef: r.SessionRef, CredentialRef: r.CredentialRef,
 		JA4: r.ja4, NetworkRef: r.NetworkRef, fingerprint: r.FingerprintRef,
@@ -231,8 +232,18 @@ func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, used int64, now 
 	if !client.exempts("D10") {
 		w.c.budgetResponse(&client, &r, now, pack, &cfg.ExfilBudget)
 		client.RouteTemplate = r.RouteTemplate
-		if (r.RecordCount > 0 || used > 0 || r.BytesObserved > 0) && w.exfil(client, r.RecordCount, used, r.BytesObserved, now, cfg.ExfilBudget) == enforce.ExfilBlock {
-			w.responseBlock(client, enforce.ExfilBlock)
+		if r.RecordCount > 0 || used > 0 || r.BytesObserved > 0 {
+			reason, _ := w.exfil(client, r.RecordCount, used, r.BytesObserved, now, cfg.ExfilBudget)
+			if reason == enforce.ExfilBlock {
+				if cfg.ExfilBudget.BlockScope == "route" {
+					d := w.c.base(client)
+					basis(&d, client, reason)
+					w.c.audit.Add(d)
+					w.c.budgetDecision(&client, &d)
+				} else {
+					w.responseBlock(client, reason)
+				}
+			}
 		}
 	}
 	if client.exempts("D05") {
@@ -248,7 +259,8 @@ func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, used int64, now 
 	}
 }
 
-func (w *worker) decide(r RequestFacts, now time.Time) Decision {
+func (w *worker) decide(r RequestFacts, now time.Time) Admission {
+	var denial BudgetDenial
 	c := w.c
 	r.HeaderMismatch = r.HeaderMismatch || r.ProxyMITMSuspected
 	if r.HoneyKeyValid {
@@ -291,7 +303,7 @@ func (w *worker) decide(r RequestFacts, now time.Time) Decision {
 					reason = enforce.Sweep
 				}
 			}
-			reason = w.behavior(r, now, reason)
+			reason, denial = w.behavior(r, now, reason)
 		}
 		if reason == "" && r.HeaderMismatch && !r.exempts("D07") {
 			reason = enforce.Mismatch
@@ -309,7 +321,7 @@ func (w *worker) decide(r RequestFacts, now time.Time) Decision {
 	if r.HeaderMismatch && !r.exempts("D07") && d.DetectorID != "D07" {
 		d.ReasonCodes = append(d.ReasonCodes, enforce.Mismatch)
 	}
-	return d
+	return Admission{Decision: d, Budget: denial}
 }
 
 // EffectiveLimits uses the same normalized route and longest prefix as D10.

@@ -33,6 +33,8 @@ type SyncStats struct {
 // local admission. Err exposes background failures. Close drains pending writes
 // before the caller closes the store.
 type SyncedBlocks struct {
+	active           enforce.BlockCounter
+	syncError        atomic.Bool
 	source           RestrictionStore
 	interval         time.Duration
 	mu               sync.RWMutex
@@ -110,8 +112,24 @@ func (s *SyncedBlocks) refresh(ctx context.Context) error {
 	for _, r := range rows {
 		next[r.key()] = r
 	}
+	deadlines := make(map[enforce.Target]time.Time)
+	for k, r := range next {
+		if k.Kind == "block" {
+			deadlines[k.Target] = r.ExpiresAt
+		}
+	}
 	s.mu.Lock()
 	s.base = next
+	for k, r := range s.pending {
+		if k.Kind == "block" {
+			if r.ExpiresAt.IsZero() {
+				delete(deadlines, k.Target)
+			} else {
+				deadlines[k.Target] = r.ExpiresAt
+			}
+		}
+	}
+	s.active.Replace(deadlines)
 	s.mu.Unlock()
 	s.cursor, s.lastFull = seq, time.Now()
 	stats.FullSyncs++
@@ -132,6 +150,9 @@ func (s *SyncedBlocks) apply(changes []RestrictionDelta) {
 			delete(s.base, r.key())
 		} else {
 			s.base[r.key()] = r
+		}
+		if k := r.key(); k.Kind == "block" && s.pending[k] == nil {
+			s.active.Set(k.Target, s.base[k].ExpiresAt)
 		}
 	}
 }
@@ -206,6 +227,9 @@ func (s *SyncedBlocks) enqueue(ctx context.Context, r Restriction) error {
 		return ErrCapacity
 	}
 	s.pending[r.key()] = &r
+	if r.Kind == "block" {
+		s.active.Set(r.Target, r.ExpiresAt)
+	}
 	select {
 	case s.wake <- struct{}{}:
 	default:
@@ -225,9 +249,9 @@ func (s *SyncedBlocks) flush(ctx context.Context) error {
 			return nil
 		}
 		var err error
-		if r.ExpiresAt.IsZero() {
+		if !r.ExpiresAt.After(time.Now()) {
 			err = s.source.Delete(ctx, r.Kind, r.Target)
-		} else if r.ExpiresAt.After(time.Now()) {
+		} else {
 			err = s.source.Put(ctx, *r)
 		}
 		if err != nil {
@@ -251,6 +275,7 @@ func (s *SyncedBlocks) flush(ctx context.Context) error {
 
 func (s *SyncedBlocks) run() {
 	defer close(s.done)
+	defer s.active.Stop()
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 	var readErr error
@@ -278,12 +303,16 @@ func (s *SyncedBlocks) run() {
 		}
 		s.mu.Lock()
 		s.err = errors.Join(readErr, writeErr)
+		s.syncError.Store(s.err != nil)
 		s.mu.Unlock()
 		if closing {
 			return
 		}
 	}
 }
+
+func (s *SyncedBlocks) ActiveBlocks() int { return s.active.ActiveBlocks() }
+func (s *SyncedBlocks) SyncError() bool   { return s.syncError.Load() }
 
 func (s *SyncedBlocks) Err() error { s.mu.RLock(); defer s.mu.RUnlock(); return s.err }
 func (s *SyncedBlocks) Close() error {

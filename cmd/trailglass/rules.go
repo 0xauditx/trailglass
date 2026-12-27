@@ -157,6 +157,7 @@ func listRules(out io.Writer, pack *rules.Snapshot, asJSON bool) error {
 	fmt.Fprintf(&buf, "  D09 Multi-toolchain  %s\n", time.Duration(m.Window))
 	fmt.Fprintf(&buf, "      families=%d  action=%s\n      require_non_browser=%t  scanner_plus_browser=%t\n", m.MinDistinctFamilies, m.Action, m.RequireNonBrowserFamily, m.ScannerPlusBrowserChallenge)
 	fmt.Fprintf(&buf, "  D10 Export budget  %s\n      %s\n", time.Duration(e.Window), formatLimits(e.Limits))
+	fmt.Fprintf(&buf, "      block_scope=%s  api_warning=%s\n", e.BlockScope, e.APIWarning)
 	fmt.Fprintf(&buf, "      max_inflight=%d  graphql_aliases=%d  block_introspection=%t\n", e.MaxInflightPerScope, e.GraphQLMaxAliases, e.GraphQLBlockIntrospection)
 	for _, override := range e.RouteOverrides {
 		fmt.Fprintf(&buf, "      Route prefix  %s\n      %s\n", override.PathPrefix, formatLimits(override.Limits))

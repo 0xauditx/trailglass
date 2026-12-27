@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Trailglass live API
-  version: 6.3.0
+  version: 6.4.0
   description: |
     Gateway, shield, console and read-only metrics listeners are configured separately.
     The console requires both a loopback peer and a numeric loopback Host with port.
@@ -19,7 +19,7 @@ paths:
       from configured proxies. It uses / when no original URI is available.
       The unsuffixed /v1/authorize uses X-Trailglass-Adapter or the configured adapter.
       A trusted proxy can also append the original path after the adapter.
-      Decisions include exactly one identity header in priority order of session,
+      Route budget denials omit identity headers. Other decisions include one of session,
       credential, fingerprint. Retain the request reference for observation.
     parameters:
       - name: adapter
@@ -67,7 +67,7 @@ paths:
         '401': {$ref: '#/components/responses/GatewayUnauthorized'}
         '403':
           description: |
-            Block, isolated decoy, or NGINX challenge. GET requests accepting HTML
+            Block, isolated decoy, NGINX challenge or NGINX route budget denial. GET requests accepting HTML
             can receive a browser page. Blocks prefer JSON if also accepted.
           headers:
             X-Trailglass-Decision: {$ref: '#/components/headers/Decision'}
@@ -76,29 +76,44 @@ paths:
             X-Trailglass-Session: {$ref: '#/components/headers/Session'}
             X-Trailglass-Credential: {$ref: '#/components/headers/Credential'}
             X-Trailglass-Fingerprint: {$ref: '#/components/headers/Fingerprint'}
+            X-Trailglass-Budget-Scope: {$ref: '#/components/headers/BudgetScope'}
+            X-Trailglass-Budget-Unit: {$ref: '#/components/headers/BudgetUnit'}
+            Retry-After: {$ref: '#/components/headers/RetryAfter'}
             X-Trailglass-Challenge: {description: Present only for a challenge., schema: {type: string}}
           content:
             application/json:
               schema:
                 oneOf:
                   - {$ref: '#/components/schemas/BlockResponse'}
+                  - {$ref: '#/components/schemas/BudgetExceeded'}
                   - {$ref: '#/components/schemas/Challenge'}
                   - {$ref: '#/components/schemas/Decoy'}
             text/html: {schema: {type: string}}
             text/plain: {schema: {type: string, description: Simulated environment or Git configuration.}}
         '405': {description: Unsupported authorization method.}
         '429':
-          description: Envoy or Traefik challenge. GET requests accepting HTML receive the browser challenge.
+          description: |
+            Envoy and Traefik return 429 for route budget denials or challenges.
+            The shield uses the same budget JSON and headers. NGINX auth_request
+            receives 403 with the same budget headers. Only interactive challenges
+            can return HTML.
           headers:
             X-Trailglass-Decision: {$ref: '#/components/headers/Decision'}
-            X-Trailglass-Action: {required: true, schema: {type: string, const: challenge}}
+            X-Trailglass-Action: {required: true, schema: {type: string, enum: [challenge, block]}}
             X-Trailglass-Request: {$ref: '#/components/headers/Request'}
             X-Trailglass-Session: {$ref: '#/components/headers/Session'}
             X-Trailglass-Credential: {$ref: '#/components/headers/Credential'}
             X-Trailglass-Fingerprint: {$ref: '#/components/headers/Fingerprint'}
-            X-Trailglass-Challenge: {required: true, schema: {type: string}}
+            X-Trailglass-Budget-Scope: {$ref: '#/components/headers/BudgetScope'}
+            X-Trailglass-Budget-Unit: {$ref: '#/components/headers/BudgetUnit'}
+            Retry-After: {$ref: '#/components/headers/RetryAfter'}
+            X-Trailglass-Challenge: {description: Present only for a challenge., schema: {type: string}}
           content:
-            application/json: {schema: {$ref: '#/components/schemas/Challenge'}}
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/Challenge'}
+                  - {$ref: '#/components/schemas/BudgetExceeded'}
             text/html: {schema: {type: string}}
         '500': {description: Failed to issue a decoy marker.}
     post:
@@ -369,6 +384,14 @@ components:
       description: If present, exactly one same-origin value is required.
       schema: {type: string, const: same-origin}
   headers:
+    BudgetScope:
+      description: Present only for route budget denials.
+      schema: {type: string, const: route}
+    BudgetUnit:
+      schema: {type: string, enum: [records, bytes, pages, inflight, request_too_large]}
+    RetryAfter:
+      description: Whole seconds until retry. Omitted when the request itself must shrink.
+      schema: {type: integer, minimum: 1}
     Decision:
       required: true
       description: Opaque decision ID.
@@ -398,6 +421,21 @@ components:
       content:
         text/plain: {schema: {type: string, const: "ok\n"}}
   schemas:
+    BudgetExceeded:
+      type: object
+      additionalProperties: false
+      required: [error, decision_id]
+      properties:
+        decision_id: {$ref: '#/components/schemas/Ref'}
+        error: {type: string, enum: [export_budget_exhausted, export_concurrency_limit, export_request_too_large]}
+        retry_after: {type: integer, minimum: 1}
+      if:
+        properties:
+          error: {const: export_request_too_large}
+      then:
+        not: {required: [retry_after]}
+      else:
+        required: [retry_after]
     Ref:
       type: string
       pattern: '^[A-Za-z0-9_-]{1,96}$'

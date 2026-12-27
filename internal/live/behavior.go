@@ -273,40 +273,73 @@ func (r RequestFacts) GraphQLReason(e rules.ExfilBudget) string {
 	return ""
 }
 
-func (w *worker) exfil(r RequestFacts, records int, used, observed int64, now time.Time, e rules.ExfilBudget) string {
-	graphql := r.GraphQLReason(e)
-	if graphql == enforce.GraphQLBlock {
-		return graphql
-	}
-	if r.ScopeKey() != "" && r.RouteTemplate != "" {
-		k := state.Key{Tenant: r.Tenant, ID: evidence.ID(r.ScopeKey(), r.RouteTemplate)}
-		v, ok := w.routes.Get(k)
-		l := limitsFor(r.RouteTemplate, e)
-		if ok || r.PaginationStep != "" || records > 0 || used > 0 || observed > 0 && l.BlockBytes > 0 {
-			if !ok {
-				v = new(routeWindow)
-			}
-			window := time.Duration(e.Window)
-			cut := now.Add(-window)
-			pages := v.pages.track(r.PaginationStep, now, cut, l.BlockPages)
-			total := max(v.records.count(records, l.BlockRecords, now, cut), used)
-			var bytes int64
-			if l.BlockBytes > 0 {
-				bytes = v.bytes.count64(observed, l.BlockBytes, now, cut)
-			}
-			w.routes.Put(k, v, now.Add(window))
-			switch {
-			case pages >= l.BlockPages || total >= int64(l.BlockRecords) || l.BlockBytes > 0 && bytes >= l.BlockBytes:
-				return enforce.ExfilBlock
-			case graphql == "" && (pages >= l.ChallengePages || total >= int64(l.ChallengeRecords) || l.ChallengeBytes > 0 && bytes >= l.ChallengeBytes):
-				return enforce.ExfilChallenge
-			}
-		}
-	}
-	return graphql
+func (r RequestFacts) advisory(e rules.ExfilBudget) bool {
+	return e.APIWarning == "observe" && !(r.Method == "GET" && r.BrowserNavigation)
 }
 
-func (w *worker) behavior(r RequestFacts, now time.Time, prior string) string {
+func (w *worker) exfil(r RequestFacts, records int, used, observed int64, now time.Time, e rules.ExfilBudget) (string, BudgetDenial) {
+	var denial BudgetDenial
+	graphql := r.GraphQLReason(e)
+	if graphql == enforce.GraphQLBlock || r.ScopeKey() == "" || r.RouteTemplate == "" {
+		return graphql, denial
+	}
+	l := limitsFor(r.RouteTemplate, e)
+	route := e.BlockScope == "route"
+	if route && r.PageSize > l.BlockRecords {
+		denial.include(BudgetRequestTooLarge, 0)
+		return enforce.ExfilBlock, denial
+	}
+	k := state.Key{Tenant: r.Tenant, ID: evidence.ID(r.ScopeKey(), r.RouteTemplate)}
+	v, ok := w.routes.Get(k)
+	if !ok {
+		if r.PaginationStep == "" && records <= 0 && used <= 0 && (observed <= 0 || l.BlockBytes == 0) {
+			return graphql, denial
+		}
+		v = new(routeWindow)
+	}
+	window := time.Duration(e.Window)
+	cut := now.Add(-window)
+	total := v.records.count(records, l.BlockRecords, now, cut)
+	var bytes int64
+	if l.BlockBytes > 0 {
+		bytes = v.bytes.count64(observed, l.BlockBytes, now, cut)
+	}
+	w.routes.Put(k, v, now.Add(window))
+	var pages int
+	if route {
+		// Once the page threshold is reached, retries (including the
+		// oldest page itself) must not move the recovery deadline.
+		pages = v.pages.track("", now, cut, l.BlockPages)
+		if total >= int64(l.BlockRecords) {
+			denial.include(BudgetRecords, v.records.samples[0].at.Sub(cut))
+		}
+		if l.BlockBytes > 0 && bytes >= l.BlockBytes {
+			denial.include(BudgetBytes, v.bytes.samples[0].at.Sub(cut))
+		}
+		if denial.Kind == "" && pages < l.BlockPages && r.PaginationStep != "" {
+			pages = v.pages.track(r.PaginationStep, now, cut, l.BlockPages)
+		}
+		if pages >= l.BlockPages {
+			denial.include(BudgetPages, v.pages.order.Front().Value.(seen[string]).at.Sub(cut))
+		}
+		if denial.Kind != "" {
+			return enforce.ExfilBlock, denial
+		}
+	} else {
+		pages = v.pages.track(r.PaginationStep, now, cut, l.BlockPages)
+	}
+	total = max(total, used)
+	switch {
+	case pages >= l.BlockPages || total >= int64(l.BlockRecords) || l.BlockBytes > 0 && bytes >= l.BlockBytes:
+		return enforce.ExfilBlock, denial
+	case graphql == "" && (pages >= l.ChallengePages || total >= int64(l.ChallengeRecords) || l.ChallengeBytes > 0 && bytes >= l.ChallengeBytes):
+		return enforce.ExfilChallenge, denial
+	}
+	return graphql, denial
+}
+
+func (w *worker) behavior(r RequestFacts, now time.Time, prior string) (string, BudgetDenial) {
+	var denial BudgetDenial
 	b := r.pack.DetectorRules()
 	var paths, api, mcp string
 	if !r.exempts("D08") {
@@ -314,35 +347,40 @@ func (w *worker) behavior(r RequestFacts, now time.Time, prior string) string {
 	}
 	tools := !r.exempts("D09") && w.tools(r, now, b.MultiToolchain)
 	if !r.exempts("D10") {
-		api = w.exfil(r, 0, 0, 0, now, b.ExfilBudget)
+		api, denial = w.exfil(r, 0, 0, 0, now, b.ExfilBudget)
 	}
 	if !r.exempts("D11") {
 		mcp = w.mcpGuard(r, now, b.MCPGuard)
 	}
+	// An advisory warning is the last choice. It cannot replace a
+	// challenge or a hard policy decision from another detector.
+	advisory := api == enforce.ExfilChallenge && r.advisory(b.ExfilBudget)
 	switch {
 	case prior == enforce.DeniedSweep:
-		return prior
 	case paths == enforce.PathSweepBlock:
-		return paths
+		prior = paths
 	case api == enforce.ExfilBlock || api == enforce.GraphQLBlock:
-		return api
+		return api, denial
 	case mcp == enforce.MCPBatchBlock || mcp == enforce.MCPToolBudgetBlock:
-		return mcp
-	case api != "":
-		return api
+		prior = mcp
+	case api != "" && !advisory:
+		prior = api
 	case mcp != "":
-		return mcp
+		prior = mcp
 	case paths != "":
-		return paths
+		prior = paths
 	case tools:
-		return enforce.MultiToolchain
+		prior = enforce.MultiToolchain
+	case prior == "":
+		prior = api
 	}
-	return prior
+	return prior, BudgetDenial{}
 }
 
 // Reserve after shard admission so a timed-out decision or a locally
 // challenged request cannot leak a slot. Remote I/O never holds a shard here.
-func (c *Coordinator) reserve(parent context.Context, r RequestFacts, d *Decision) {
+func (c *Coordinator) reserve(parent context.Context, r RequestFacts, a *Admission) {
+	d := &a.Decision
 	if r.ScopeKey() == "" || r.RouteTemplate == "" || (r.Method != "GET" && r.Method != "POST") {
 		return
 	}
@@ -364,14 +402,15 @@ func (c *Coordinator) reserve(parent context.Context, r RequestFacts, d *Decisio
 		Tenant: r.Tenant, ScopeKey: r.ScopeKey(), RouteKey: evidence.ID(r.RouteTemplate),
 		Window: time.Duration(e.Window), Limit: int64(l.BlockRecords),
 		Cost: int64(max(1, r.PageSize)), MaxInflight: e.MaxInflightPerScope,
+		CheckOnly: d.Action == enforce.ActionBlock,
 	}
 	ctx, cancel := context.WithTimeout(parent, c.opt.Timeout)
 	defer cancel()
-	grant, err := c.opt.Budgets.Reserve(ctx, q)
+	grant, err := c.ledger.Reserve(ctx, q)
 	if err != nil || grant.Degraded {
 		c.storeErrors.Add(1)
 		d.Degraded = true
-		if !c.opt.FailOpen {
+		if !c.opt.FailOpen && !q.CheckOnly {
 			c.apply(d, r, enforce.Unavailable)
 		}
 		return
@@ -382,35 +421,38 @@ func (c *Coordinator) reserve(parent context.Context, r RequestFacts, d *Decisio
 		if grant.Inflight == 1 && grant.Used-q.Cost >= int64(l.ChallengeRecords) && d.WouldAction == enforce.ActionAllow {
 			c.apply(d, r, enforce.ExfilChallenge)
 			if d.Action == enforce.ActionChallenge {
-				c.settle(ResponseFacts{Tenant: q.Tenant, ReservedCost: q.Cost, BudgetRouteKey: q.RouteKey, BudgetWindow: q.Window}, q.ScopeKey)
+				c.settleLease(grant.Lease, 0)
 				return
 			}
 		}
-		d.ReservedCost, d.BudgetRouteKey, d.BudgetWindow = q.Cost, q.RouteKey, q.Window
+		a.lease = grant.Lease
 		return
 	}
-	if d.WouldAction == enforce.ActionBlock {
+	if q.CheckOnly && grant.Reason == "" {
+		return
+	}
+	if d.WouldAction == enforce.ActionBlock && a.Budget.Kind == "" {
+		return
+	}
+	if e.BlockScope == "route" {
+		kind := BudgetRecords
+		switch grant.Reason {
+		case store.DeniedInflight:
+			kind = BudgetInflight
+		case store.DeniedRequestTooLarge:
+			kind = BudgetRequestTooLarge
+		}
+		a.Budget.include(kind, grant.RetryAfter)
+		if !q.CheckOnly {
+			c.apply(d, r, enforce.ExfilBlock)
+		}
 		return
 	}
 	reason := enforce.ExfilChallenge
 	// A solved challenge must never become an unreserved admission when
 	// the store still refuses a slot.
-	if grant.Used >= q.Limit || q.Cost > q.Limit-grant.Used || r.PoWPassed || !r.IsChallengeEligible {
+	if grant.Used >= q.Limit || q.Cost > q.Limit-grant.Used || r.PoWPassed || !r.IsChallengeEligible || r.advisory(e) {
 		reason = enforce.ExfilBlock
 	}
 	c.apply(d, r, reason)
-}
-
-func (c *Coordinator) settle(r ResponseFacts, scope string) int64 {
-	if c.opt.Budgets == nil || r.ReservedCost <= 0 {
-		return 0
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), c.opt.Timeout)
-	defer cancel()
-	used, err := c.opt.Budgets.Settle(ctx, r.Tenant, scope, r.BudgetRouteKey, r.BudgetWindow, r.ReservedCost, int64(max(0, r.RecordCount)))
-	if err != nil {
-		c.storeErrors.Add(1)
-		return 0
-	}
-	return used
 }

@@ -157,3 +157,64 @@ func TestSyncedBlocksListOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestSyncedActiveBlocksOverlay(t *testing.T) {
+	ctx := t.Context()
+	db := NewMemory(16)
+	defer db.Close()
+	block, allow := sample("block"), sample("allowlist")
+	for _, r := range []Restriction{block, allow} {
+		if err := db.Put(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Drive refresh and flush explicitly so a pending overwrite/delete
+	// remains visible across both delta replay and a full replacement.
+	s := &SyncedBlocks{source: db, pending: make(map[restrictionKey]*Restriction)}
+	check := func(want int) {
+		t.Helper()
+		rows, err := s.List(ctx)
+		blocks := 0
+		for _, r := range rows {
+			if r.Kind == "block" {
+				blocks++
+			}
+		}
+		if err != nil || blocks != want || s.ActiveBlocks() != want {
+			t.Fatal(blocks, s.ActiveBlocks(), err)
+		}
+	}
+	if err := s.refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if err := s.Delete(ctx, "block", block.Target); err != nil {
+		t.Fatal(err)
+	}
+	s.apply([]RestrictionDelta{{Restriction: block}})
+	check(0)
+	if err := s.refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	if err := s.Put(ctx, block); err != nil {
+		t.Fatal(err)
+	}
+	s.apply([]RestrictionDelta{{Delete: true, Restriction: block}})
+	check(1)
+	if err := s.refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if err := s.flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	s.apply([]RestrictionDelta{{Delete: true, Restriction: block}, {Restriction: allow}})
+	check(0)
+	block.ExpiresAt = time.Now().Add(30 * time.Millisecond)
+	s.apply([]RestrictionDelta{{Restriction: block}})
+	check(1)
+	eventually(t, func() bool { return s.ActiveBlocks() == 0 })
+	check(0)
+}
