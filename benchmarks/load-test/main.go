@@ -14,14 +14,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/0xauditx/trailglass/internal/config"
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/live"
+	"github.com/0xauditx/trailglass/internal/remediate"
 	"github.com/0xauditx/trailglass/internal/shield"
 	"github.com/0xauditx/trailglass/internal/store"
 )
@@ -35,7 +38,7 @@ const (
 type options struct {
 	duration             time.Duration
 	concurrency, streams int
-	storeURL             string
+	storeURL, stateDir   string
 }
 
 type scenario struct {
@@ -273,6 +276,14 @@ type backend interface {
 
 func runCase(o options, s scenario, payload map[string][]byte) (r result, err error) {
 	r.Name = s.name
+	var dir string
+	if o.stateDir != "" {
+		dir, err = os.MkdirTemp(o.stateDir, "trailglass-load-")
+		if err != nil {
+			return r, err
+		}
+		defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	}
 	release := make(chan struct{})
 	up := server(origin(payload, release), o.duration)
 	defer up.Close()
@@ -283,13 +294,30 @@ func runCase(o options, s scenario, payload map[string][]byte) (r result, err er
 		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 		defer cancel()
 		var db backend
-		if o.storeURL == "" {
-			db = store.NewMemory(0)
-		} else {
+		cfg := shield.Config{Tenant: "load", SessionCookie: "sid"}
+		opts := live.Options{Mode: s.mode, Timeout: time.Second}
+		switch {
+		case dir != "":
+			keys, e := store.LoadOrCreateKeys(filepath.Join(dir, "keys.json"))
+			if e != nil {
+				return r, e
+			}
+			cfg.Keys = &keys
+			cfg.IPResolver = remediate.NewIPResolver(65536)
+			opts.Timeout = 0 // Use the coordinator's default admission timeout.
+			opts.FailOpen = config.DefaultRuntime().FailOpen
+			opts.StoreBackend = "file"
+			db, err = store.OpenFile(dir, 65536)
+			if err != nil {
+				return r, err
+			}
+		case o.storeURL != "":
 			db, err = store.OpenRedisWithOptions(ctx, o.storeURL, store.RedisOptions{PoolSize: min(o.concurrency, 128)})
 			if err != nil {
 				return r, errors.New("cannot open Redis test store")
 			}
+		default:
+			db = store.NewMemory(0)
 		}
 		defer func() { err = errors.Join(err, db.Close()) }()
 		var blocks *store.SyncedBlocks
@@ -298,12 +326,18 @@ func runCase(o options, s scenario, payload map[string][]byte) (r result, err er
 			return r, err
 		}
 		defer func() { err = errors.Join(err, blocks.Close()) }()
-		coord, err = live.New(live.Options{Mode: s.mode, Budgets: db, SyncedBlocks: blocks, Timeout: time.Second})
+		opts.Budgets = db
+		opts.SyncedBlocks = blocks
+		coord, err = live.New(opts)
 		if err != nil {
 			return r, err
 		}
 		defer coord.Close()
-		p, err := shield.New(base, shield.Config{Tenant: "load", SessionCookie: "sid", Nonces: db}, coord)
+		if dir != "" {
+			coord.EnableBudgetView()
+		}
+		cfg.Nonces = db
+		p, err := shield.New(base, cfg, coord)
 		if err != nil {
 			return r, err
 		}
@@ -357,17 +391,25 @@ func runCase(o options, s scenario, payload map[string][]byte) (r result, err er
 		snap := coord.Snapshot()
 		r.Skips = snap.D10ResponsesSkipped["global_budget_exceeded"]
 		r.Records = snap.Counters["d10_records_inspected"]
+		storeErrors := snap.Counters["store_errors"]
+		syncError := snap.Counters["store_sync_error"]
+		settlementErrors := snap.Counters["d10_settlement_errors"]
+		drops := snap.Counters["observation_drops"]
+		if snap.Degraded != 0 || storeErrors != 0 || syncError != 0 || settlementErrors != 0 || drops != 0 {
+			return r, fmt.Errorf("RPS=%.0f p99=%.3fms degraded=%d store_errors=%d sync_error=%d settlement_errors=%d observation_drops=%d",
+				r.RPS, r.P99, snap.Degraded, storeErrors, syncError, settlementErrors, drops)
+		}
 		if r.Skips != 0 || snap.Counters["d10_responses"] != r.Requests+uint64(s.streams) || r.Records != r.Requests*customers+uint64(s.streams) {
 			return r, fmt.Errorf("D10 mismatch: %d requests, %d streams, %d responses, %d records, %d global_budget_exceeded", r.Requests, s.streams, snap.Counters["d10_responses"], r.Records, r.Skips)
-		}
-		if snap.Degraded != 0 || snap.Counters["store_errors"] != 0 || snap.Counters["store_sync_error"] != 0 || snap.Counters["observation_drops"] != 0 {
-			return r, errors.New("degraded decisions, store failures or dropped observations")
 		}
 	}
 	return r, nil
 }
 
 func run(o options) (report, error) {
+	if o.stateDir != "" && o.storeURL != "" {
+		return report{}, errors.New("--state-dir and --store-url are mutually exclusive")
+	}
 	if o.duration <= 0 || o.duration > 24*time.Hour || o.concurrency < 1 || o.concurrency > 512 || o.streams < 0 || o.streams > 512-o.concurrency {
 		return report{}, errors.New("duration must be positive and at most 24h; require concurrency >= 1, sse-conns >= 0 and at most 512 combined connections")
 	}
@@ -376,7 +418,9 @@ func run(o options) (report, error) {
 		return report{}, err
 	}
 	out := report{GoVersion: runtime.Version(), OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), GOMAXPROCS: runtime.GOMAXPROCS(0), Store: "memory", Concurrency: o.concurrency, SSEConnections: o.streams, Duration: o.duration.String(), JSONBytes: len(body["identity"]), GzipBytes: len(body["gzip"])}
-	if o.storeURL != "" {
+	if o.stateDir != "" {
+		out.Store = "file"
+	} else if o.storeURL != "" {
 		out.Store = "Redis/Valkey"
 	}
 	for _, s := range []scenario{
@@ -404,6 +448,7 @@ func main() {
 	flag.IntVar(&o.concurrency, "concurrency", 32, "concurrent JSON clients")
 	flag.IntVar(&o.streams, "sse-conns", 64, "open MCP streams during the final case")
 	flag.StringVar(&o.storeURL, "store-url", "", "isolated redis:// or rediss:// store (default in-memory)")
+	flag.StringVar(&o.stateDir, "state-dir", "", "parent directory for temporary file stores (exclusive with --store-url)")
 	path := flag.String("json-out", "", "optional report path")
 	flag.Parse()
 	out, err := run(o)
