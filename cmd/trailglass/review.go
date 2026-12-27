@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
@@ -42,11 +43,12 @@ func policyCommand(args []string) error {
 	challenge := f.Bool("fail-on-challenge", false, "exit 3 on any projected challenge")
 	denial := f.Bool("fail-on-new-denial", false, "exit 3 on newly blocked identities (requires candidate)")
 	routeDenial := f.Bool("fail-on-new-route-denial", false, "exit 3 on newly blocked route/identity pairs (requires --candidate-dir)")
+	regression := f.Bool("fail-on-denial-regression", false, "exit 3 on increased denials, identity blocks or cross-route denials per route/client (requires --candidate-dir)")
 	complete := f.Bool("require-complete", false, "exit 3 on incomplete coverage")
 	if err := parse(f, args[1:]); err != nil {
 		return err
 	}
-	if o.History == "" || *machine && *markdown || (*denial || *routeDenial) && *candidate == "" {
+	if o.History == "" || *machine && *markdown || (*denial || *routeDenial || *regression) && *candidate == "" {
 		return invalid
 	}
 	for _, src := range []struct {
@@ -82,6 +84,7 @@ func policyCommand(args []string) error {
 		{"--fail-on-challenge", *challenge, impact.Challenged > 0},
 		{"--fail-on-new-denial", *denial, report.NewlyDeniedIdentities > 0},
 		{"--fail-on-new-route-denial", *routeDenial, report.NewlyDeniedRouteIdentities > 0},
+		{"--fail-on-denial-regression", *regression, report.DenialRegression != nil && report.DenialRegression.RegressedPairs > 0},
 		{"--require-complete", *complete, !report.Coverage.Complete},
 	}
 	switch {
@@ -93,7 +96,7 @@ func policyCommand(args []string) error {
 			return err
 		})
 	default:
-		err = output(*path, func(w io.Writer) error { return writeColumns(w, reviewText(report)) })
+		err = output(*path, func(w io.Writer) error { return writeColumns(w, reviewText(report, gates...)) })
 	}
 	if err != nil {
 		return err
@@ -106,7 +109,7 @@ func policyCommand(args []string) error {
 	return nil
 }
 
-func reviewText(r review.Report) string {
+func reviewText(r review.Report, gates ...reviewGate) string {
 	var w strings.Builder
 	fmt.Fprintln(&w, "TRAILGLASS  ·  POLICY REVIEW                                      D10")
 	fmt.Fprintln(&w, "\nObserved traffic")
@@ -125,6 +128,7 @@ func reviewText(r review.Report) string {
 		fmt.Fprintln(&w)
 	})
 	affectedRoutes(&w, r.Routes, false)
+	denialRegression(&w, r, false)
 	fmt.Fprintln(&w, "\nPolicy changes")
 	switch {
 	case r.Candidate == nil:
@@ -148,7 +152,7 @@ func reviewText(r review.Report) string {
 		fmt.Fprintln(&w, "  Supply --candidate-dir to compare exposure.")
 	}
 	c := r.Coverage
-	fmt.Fprintln(&w, "\nVerification")
+	fmt.Fprintln(&w, "\nCoverage & Gate Verification")
 	fmt.Fprintf(&w, "  Temporary route allowance requests · %d\n", c.RouteAllowanceRequests)
 	if c.Complete {
 		fmt.Fprintln(&w, "  Complete coverage.")
@@ -162,6 +166,10 @@ func reviewText(r review.Report) string {
 		}
 	}
 	fmt.Fprintf(&w, "  %d dropped events   %d unmapped requests   %d missing responses\n", c.Dropped, c.Unmapped, c.Missing)
+	if slices.Contains(c.Reasons, "inspection_semantics_changed") {
+		fmt.Fprintln(&w, "  Capture fresh shadow traffic with the current inspection rules.")
+	}
+	gateStatus(&w, gates, false)
 	fmt.Fprintln(&w, "\nDry run only. No policy or live state changed.")
 	return w.String()
 }
@@ -177,6 +185,71 @@ func impactRows(row func(string, func(review.Impact) int64)) {
 	row("Affected identities", func(v review.Impact) int64 { return int64(v.AffectedIdentities) })
 	row("Records permitted", func(v review.Impact) int64 { return v.Records })
 	row("Bytes permitted", func(v review.Impact) int64 { return v.Bytes })
+}
+
+func routeLabel(route review.RouteImpact) string {
+	label := route.RouteTemplate
+	if route.MappingSource == history.Unmapped {
+		label += " " + route.RouteID[:min(12, len(route.RouteID))]
+	}
+	return label
+}
+
+func denialRegression(w *strings.Builder, r review.Report, markdown bool) {
+	total := r.DenialRegression
+	if total == nil {
+		return
+	}
+	if markdown {
+		fmt.Fprint(w, "\n### Denial regression\n\n")
+	} else {
+		fmt.Fprintln(w, "\nDenial regression")
+	}
+	fmt.Fprintf(w, "  Net denials · %+d   Regressed pairs · %d   Regressed routes · %d\n",
+		total.NetDenials, total.RegressedPairs, total.RegressedRoutes)
+	fmt.Fprintf(w, "  Summed increases · %d denials, %d identity blocks, %d cross-route denials\n",
+		total.IncreasedDenials, total.IncreasedIdentityBlocks, total.IncreasedCrossRouteDenials)
+	if total.RegressedRoutes == 0 {
+		return
+	}
+	routes := make([]*review.RouteImpact, 0, total.RegressedRoutes)
+	for i := range r.Routes {
+		route := &r.Routes[i]
+		if route.DenialRegression.RegressedPairs > 0 {
+			routes = append(routes, route)
+		}
+	}
+	slices.SortFunc(routes, func(a, b *review.RouteImpact) int {
+		x, y := a.DenialRegression, b.DenialRegression
+		return cmp.Or(cmp.Compare(y.IncreasedCrossRouteDenials, x.IncreasedCrossRouteDenials),
+			cmp.Compare(y.IncreasedIdentityBlocks, x.IncreasedIdentityBlocks),
+			cmp.Compare(y.IncreasedDenials, x.IncreasedDenials),
+			cmp.Compare(a.RouteTemplate, b.RouteTemplate), cmp.Compare(a.RouteID, b.RouteID))
+	})
+	const row = "  %-27s %7v %8v %9v %9v %7v\n"
+	if markdown {
+		fmt.Fprint(w, "\n#### Regressed routes\n\n")
+		fmt.Fprintln(w, "| Route | Net denials | Increased denials | Increased identity blocks | Increased cross-route denials | Regressed pairs |")
+		fmt.Fprintln(w, "| --- | ---: | ---: | ---: | ---: | ---: |")
+	} else {
+		fmt.Fprintln(w, "\nRegressed routes")
+		fmt.Fprintf(w, row, "Route", "Net", "+Denials", "+Identity", "+Cross", "Pairs")
+	}
+	for _, route := range routes[:min(10, len(routes))] {
+		label, d := routeLabel(*route), route.DenialRegression
+		format := row
+		if markdown {
+			label = markdownRoute(label)
+			format = "| %s | %d | %d | %d | %d | %d |\n"
+		} else if utf8.RuneCountInString(label) > 27 {
+			fmt.Fprintf(w, "  %s\n", label)
+			label = ""
+		}
+		fmt.Fprintf(w, format, label, d.NetDenials, d.IncreasedDenials, d.IncreasedIdentityBlocks, d.IncreasedCrossRouteDenials, d.RegressedPairs)
+	}
+	if len(routes) > 10 {
+		fmt.Fprintln(w, "\nShowing 10 regressed routes. Use --json for the full list.")
+	}
 }
 
 func affectedRoutes(w *strings.Builder, routes []review.RouteImpact, markdown bool) {
@@ -207,10 +280,7 @@ func affectedRoutes(w *strings.Builder, routes []review.RouteImpact, markdown bo
 			fmt.Fprintln(w, "  Denials by policy, newly denied identities and extra permitted records")
 			fmt.Fprintf(w, row, "Route", "Baseline", "Candidate", "New IDs", "Extra records")
 		}
-		label := route.RouteTemplate
-		if route.MappingSource == history.Unmapped {
-			label += " " + route.RouteID[:min(12, len(route.RouteID))]
-		}
+		label := routeLabel(route)
 		denials, newly, extra := "-", "-", "-"
 		if candidate != nil {
 			denials = strconv.Itoa(candidate.Denials())
@@ -263,6 +333,7 @@ func reviewMarkdown(r review.Report, gates []reviewGate) string {
 		fmt.Fprintln(&w)
 	})
 	affectedRoutes(&w, r.Routes, true)
+	denialRegression(&w, r, true)
 
 	fmt.Fprint(&w, "\n### Policy Changes\n\n")
 	switch {
@@ -302,7 +373,16 @@ func reviewMarkdown(r review.Report, gates []reviewGate) string {
 	if slices.Contains(c.Reasons, "unresolved_route_override") {
 		fmt.Fprintln(&w, "\nSet `--route-templates` on init or shield, or supply `--routes` to review.")
 	}
+	if slices.Contains(c.Reasons, "inspection_semantics_changed") {
+		fmt.Fprintln(&w, "\nCapture fresh shadow traffic with the current inspection rules.")
+	}
 	fmt.Fprintln(&w)
+	gateStatus(&w, gates, true)
+	fmt.Fprintln(&w, "\n_Dry run only. No policy or live state changed._")
+	return w.String()
+}
+
+func gateStatus(w *strings.Builder, gates []reviewGate, markdown bool) {
 	checked := false
 	for _, gate := range gates {
 		if !gate.enabled {
@@ -313,11 +393,13 @@ func reviewMarkdown(r review.Report, gates []reviewGate) string {
 		if gate.failed {
 			status = "Failed"
 		}
-		fmt.Fprintf(&w, "- `%s` · **%s**\n", gate.flag, status)
+		if markdown {
+			fmt.Fprintf(w, "- `%s` · **%s**\n", gate.flag, status)
+		} else {
+			fmt.Fprintf(w, "  %s · %s\n", gate.flag, status)
+		}
 	}
 	if !checked {
-		fmt.Fprintln(&w, "No gates requested.")
+		fmt.Fprintln(w, "No gates requested.")
 	}
-	fmt.Fprintln(&w, "\n_Dry run only. No policy or live state changed._")
-	return w.String()
 }

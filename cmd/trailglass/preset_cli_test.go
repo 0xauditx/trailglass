@@ -352,7 +352,8 @@ func TestLearnPolicyFooter(t *testing.T) {
 		t.Fatal("learn changed byte limits or export policy")
 	}
 	const footer = `
-Routes       1 calibrated, 2 skipped, 1 high-truncation
+Routes       1 calibrated, 2 skipped
+Quality: 1 high-truncation, 0 high-skipping
 Bytes        preserved (wire-volume policy unchanged)
 Block scope  route (unchanged)
 API warning  observe (unchanged)
@@ -362,7 +363,7 @@ Base rules   --rules-dir "base"
 		t.Fatalf("unexpected footer: %s", diag)
 	}
 	out, diag = runCLI(t, 0, "learn", "--from-file", "profile.json", "--allow-truncated")
-	if !json.Valid([]byte(out)) || !strings.Contains(diag, "2 calibrated, 1 skipped, 1 high-truncation") ||
+	if !json.Valid([]byte(out)) || !strings.Contains(diag, "2 calibrated, 1 skipped\nQuality: 1 high-truncation, 0 high-skipping") ||
 		!strings.Contains(diag, "identity (unchanged)") || !strings.Contains(diag, "pow (unchanged)") || !strings.Contains(diag, "embedded defaults") {
 		t.Fatalf("unexpected defaults or truncation counts: %s", diag)
 	}

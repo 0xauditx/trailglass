@@ -79,7 +79,7 @@ func (s *sseScanner) dispatch() {
 	s.valid = true
 	s.dec = json.NewDecoder(bytes.NewReader(frame))
 	s.dec.UseNumber()
-	s.truncated = !s.value(0, &s.records, false)
+	s.truncated = !s.value(0, &s.records, false, "")
 	s.dec = nil
 	s.stopped = s.truncated || s.tokens == maxTokens
 }

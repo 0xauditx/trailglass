@@ -247,6 +247,7 @@ func TestPolicyReviewDifferential(t *testing.T) {
 			extraBytes += b[i].bytes
 		}
 	}
+	checkLiveRegression(t, report, a, b)
 	x, y := report.Baseline, *report.Candidate
 	if x.Records != deliveredA || y.Records != deliveredB || x.Bytes != bytesA || y.Bytes != bytesB ||
 		report.AdditionalRecords != extraRecords || report.AdditionalBytes != extraBytes || extraRecords == 0 || report.NewlyDeniedIdentities == 0 ||
@@ -254,6 +255,67 @@ func TestPolicyReviewDifferential(t *testing.T) {
 		x.Warnings == 0 || x.RouteLimited == 0 || y.CrossRouteDenials != 2 || y.Challenged == 0 || y.IdentityBlocked == 0 ||
 		!slices.ContainsFunc(report.Changes, func(c review.Change) bool { return c.Field == "api_warning" }) {
 		t.Fatalf("incorrect impact %+v / %+v, exposure %d / %d, newly denied %d", x, y, report.AdditionalRecords, report.AdditionalBytes, report.NewlyDeniedIdentities)
+	}
+}
+
+// Derive each pair's deltas from the two real HTTP runs, independently of replay.
+func checkLiveRegression(t *testing.T, report review.Report, base, candidate []delivery) {
+	t.Helper()
+	type pair struct{ route, client string }
+	type delta struct{ denials, identity, cross int }
+	changes := map[pair]delta{}
+	for i, step := range workload {
+		path, _, _ := strings.Cut(step.path, "?")
+		if strings.HasPrefix(path, "/api/special/") {
+			path = "/api/special/"
+		}
+		k := pair{path, step.client}
+		d := changes[k]
+		for j, observed := range []delivery{base[i], candidate[i]} {
+			if observed.result.Action != enforce.ActionBlock {
+				continue
+			}
+			sign := 2*j - 1
+			d.denials += sign
+			if !observed.result.RouteLimited {
+				d.identity += sign
+			}
+			if observed.result.CrossRoute {
+				d.cross += sign
+			}
+		}
+		changes[k] = d
+	}
+	routes := map[string]review.DenialRegression{}
+	for k, d := range changes {
+		v := routes[k.route]
+		v.NetDenials += d.denials
+		v.IncreasedDenials += max(0, d.denials)
+		v.IncreasedIdentityBlocks += max(0, d.identity)
+		v.IncreasedCrossRouteDenials += max(0, d.cross)
+		if max(d.denials, d.identity, d.cross) > 0 {
+			v.RegressedPairs++
+		}
+		routes[k.route] = v
+	}
+	var want review.ReportRegression
+	for _, route := range report.Routes {
+		v, ok := routes[route.RouteTemplate]
+		if !ok || route.DenialRegression == nil || *route.DenialRegression != v {
+			t.Fatalf("%s: replay %+v, enforce %+v", route.RouteTemplate, route.DenialRegression, v)
+		}
+		delete(routes, route.RouteTemplate)
+		want.NetDenials += v.NetDenials
+		want.IncreasedDenials += v.IncreasedDenials
+		want.IncreasedIdentityBlocks += v.IncreasedIdentityBlocks
+		want.IncreasedCrossRouteDenials += v.IncreasedCrossRouteDenials
+		want.RegressedPairs += v.RegressedPairs
+		if v.RegressedPairs > 0 {
+			want.RegressedRoutes++
+		}
+	}
+	if len(routes) != 0 || report.DenialRegression == nil || *report.DenialRegression != want {
+		t.Fatalf("replay %+v, enforce %+v, missing routes %v", report.DenialRegression, want, routes)
 	}
 }
 

@@ -351,14 +351,23 @@ func validateReview(t *testing.T, raw []byte) review.Report {
 			}
 		case "integer":
 			n, ok := v.(float64)
-			if !ok || n < s["minimum"].(float64) || n != float64(int64(n)) {
-				t.Fatal("expected nonnegative integer")
+			minimum, bounded := s["minimum"].(float64)
+			if !ok || bounded && n < minimum || n != float64(int64(n)) {
+				t.Fatal("integer outside schema constraints")
 			}
 		default:
 			t.Fatal("unsupported review schema")
 		}
 	}
 	check(doc, value)
+	if (report.DenialRegression != nil) != (report.Candidate != nil) {
+		t.Fatal("unexpected report regression presence")
+	}
+	for _, route := range report.Routes {
+		if (route.DenialRegression != nil) != (report.Candidate != nil) {
+			t.Fatal("unexpected route regression presence")
+		}
+	}
 	// Keep older 1.0 reports valid, but always emit route fields on new runs.
 	for _, key := range []string{"routes", "newly_denied_route_identities"} {
 		if _, ok := value.(map[string]any)[key]; !ok {
@@ -447,8 +456,9 @@ func TestPolicyReviewSchemaAndGates(t *testing.T) {
 		t.Fatal(r)
 	}
 	runCLI(t, 2, append(args, "--fail-on-new-route-denial")...)
+	runCLI(t, 2, append(args, "--fail-on-denial-regression")...)
 	args = append(args, "--candidate-dir", candidate, "--base-dir", t.TempDir(), "--routes", filepath.Join(dir, "routes.json"))
-	for _, gate := range []string{"--fail-on-block", "--fail-on-challenge", "--fail-on-new-denial", "--fail-on-new-route-denial", "--require-complete"} {
+	for _, gate := range []string{"--fail-on-block", "--fail-on-challenge", "--fail-on-new-denial", "--fail-on-new-route-denial", "--fail-on-denial-regression", "--require-complete"} {
 		out, _ := runCLI(t, 3, append(args, "--json", gate)...)
 		r := validateReview(t, []byte(out))
 		if r.Candidate == nil || r.Candidate.Challenged != 3 || r.Candidate.IdentityBlocked != 1 || r.NewlyDeniedIdentities != 1 || r.Coverage.Complete ||

@@ -174,6 +174,11 @@ func TestDelimitedResponses(t *testing.T) {
 		{"text/csv", "\ufeff Email ,Phone,email\r\n\"a\nb\",b,c\r\n\n,,\n , ,\n1,2,3", 2, 2, 0, false},
 		{"text/csv", "email,id\none,1\ntwo,2\n", 1, 1, 18, true},
 		{"text/csv", "phone\n\"broken", 0, 1, 0, true},
+		{"text/csv; header=present", "\ufeff\n,email\n1,2", 1, 1, 0, false},
+		{"text/csv; header=absent", "\ufeff\n, \nemail,phone\n1,2", 2, 0, 0, false},
+		{`text/csv; HEADER="AbSeNt"; foo=bar`, "\ufeff\"email\",phone\r\n\"a\nb\",2", 2, 0, 0, false},
+		{"text/csv; header=absent", "email\nsecond", 1, 0, 8, true},
+		{"application/ndjson", "{\"email\":1}\n{\"phone\":2}more", 1, 1, 23, true},
 		{"application/x-ndjson", "{\"email\":1,\"items\":[{},{}]}\n\n{\"meta\":{\"PHONE\":2,\"email\":3}}", 2, 2, 0, false},
 		{"application/ndjson", "{\"email\":1}\n{\"phone\":2}\n", 1, 1, 19, true},
 		{"application/x-ndjson", "{}\n[]\n{} {}\n{\"token\":1}\n{", 2, 1, 0, true},
@@ -462,6 +467,9 @@ func TestExactPrefixEOF(t *testing.T) {
 		media, doc string
 	}{
 		{"text/csv", "id\n1"},
+		{"text/csv; header=absent", "\ufeffemail"},
+		{"application/ndjson", "{}"},
+		{"application/x-ndjson", "{}\r"},
 		{"text/event-stream", "data: [1]"},
 		{"text/event-stream", "data: [1]\n"},
 	} {
@@ -497,6 +505,69 @@ func TestExactPrefixEOF(t *testing.T) {
 					t.Fatal(tc, gzip, err, got, want)
 				}
 			}
+		}
+	}
+}
+
+func TestScopedEnvelopes(t *testing.T) {
+	const envelope = `{"value":[{"items":[1,2]},{}],"hits":{"total":{"value":10000},"hits":[{"_source":{"orders":[1,2]}}]}}`
+	for _, tc := range []struct {
+		data string
+		opt  Options
+		want int
+	}{
+		{envelope, Options{}, 3},
+		{`{"hits":{"total":{"value":[1,2,3]},"hits":[{},{}]}}`, Options{}, 2},
+		{`{"@odata.context":"test","value":[{},{}]}`, Options{}, 2},
+		{`{"metadata":{"value":[1,2]}}`, Options{}, 0},
+		{`{"metrics":[{"value":[1,2]}]}`, Options{}, 0},
+		{`{"meta":{"hits":{"hits":[1]}},"other":{"hits":[1]},"hits":[1]}`, Options{}, 0},
+		{`{"items":[{"hits":{"hits":[1,2]},"value":[1]}]}`, Options{}, 1},
+		{envelope, Options{CollectionKeys: []string{"rows"}}, 0},
+		{`{"value":[1],"hits":{"hits":[1]}}`, Options{CollectionKeys: DefaultCollectionKeys()}, 0},
+		{envelope, Options{CollectionKeys: DefaultCollectionKeys(), DefaultCollectionMode: true}, 3},
+		{`{"metadata":{"value":[1,2]}}`, Options{CollectionKeys: []string{"value"}}, 2},
+	} {
+		if got := ScanJSON([]byte(tc.data), tc.opt); got.Truncated || got.RecordCount != tc.want {
+			t.Errorf("%s: %+v, want %d", tc.data, got, tc.want)
+		}
+	}
+}
+
+func TestGzipExactLimit(t *testing.T) {
+	const doc = "[1,2] "
+	wire := compress(t, doc)
+	for _, limit := range []int{len(doc) - 1, len(doc), len(doc) + 1} {
+		budget := int64(len(wire) + limit)
+		l := NewLimiter(budget)
+		opt := Options{MaxBytes: len(wire), MaxDecompressedBytes: limit, Limiter: l}
+		got := forward(t, wire, "gzip", opt)
+		if got.Truncated != (limit < len(doc)) || got.RecordCount != 2 || l.remaining.Load() != budget {
+			t.Fatal(limit, got, l.remaining.Load())
+		}
+	}
+	wire[len(wire)-1] ^= 1
+	if got := forward(t, wire, "gzip", Options{MaxDecompressedBytes: len(doc)}); !got.Truncated {
+		t.Fatal("trailer error missed", got)
+	}
+}
+
+func TestNDJSONEarlyClose(t *testing.T) {
+	const doc = "{}\n{\"email\":1}"
+	for _, limit := range []int{len(doc), len(doc) + 1} {
+		r := response([]byte(doc))
+		r.Header.Set("Content-Type", "application/ndjson")
+		l := NewLimiter(int64(limit))
+		var got Summary
+		WrapBody(r, Options{MaxBytes: limit, Limiter: l}, func(s Summary) { got = s })
+		if _, err := io.ReadFull(r.Body, make([]byte, len(doc))); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !got.Truncated || got.RecordCount != 1 || got.SensitiveKeyHits != 0 || l.remaining.Load() != int64(limit) {
+			t.Fatal(limit, got, l.remaining.Load())
 		}
 	}
 }

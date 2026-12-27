@@ -47,12 +47,14 @@ func (l *Limiter) reserve(n int64) bool {
 var global = NewLimiter(defaultBudget)
 
 type Options struct {
-	MaxBytes             int
-	MaxDecompressedBytes int
-	SensitiveKeys        []string
-	CollectionKeys       []string
-	ContentEncoding      string // for ScanJSON; WrapBody uses the response header
-	Limiter              *Limiter
+	MaxBytes              int
+	MaxDecompressedBytes  int
+	SensitiveKeys         []string
+	CollectionKeys        []string
+	DefaultCollectionMode bool
+	csvHeaderAbsent       bool
+	ContentEncoding       string // for ScanJSON; WrapBody uses the response header
+	Limiter               *Limiter
 }
 
 func (o Options) normalized() Options {
@@ -78,12 +80,12 @@ type Summary struct {
 	SensitiveFieldDensity float64
 }
 
-func mediaType(h http.Header) string {
-	t, _, err := mime.ParseMediaType(h.Get("Content-Type"))
+func mediaType(h http.Header) (string, map[string]string) {
+	t, params, err := mime.ParseMediaType(h.Get("Content-Type"))
 	if err != nil {
-		return ""
+		return "", nil
 	}
-	return t
+	return t, params
 }
 
 func skipReason(resp *http.Response, t string) string {
@@ -115,7 +117,8 @@ func WrapBody(resp *http.Response, opt Options, onDone func(Summary)) {
 	if onDone == nil {
 		return
 	}
-	t := mediaType(resp.Header)
+	t, params := mediaType(resp.Header)
+	opt.csvHeaderAbsent = strings.EqualFold(params["header"], "absent")
 	reason := skipReason(resp, t)
 	switch reason {
 	case "head", "upgrade", "no_body":
@@ -244,7 +247,7 @@ func (b *body) release(truncated bool) {
 	b.charge = 0
 }
 
-// Only clean EOF can complete an unterminated SSE event or CSV row. Keep
+// Only clean EOF can complete a final SSE event, CSV row or NDJSON line. Keep
 // both counts when the last read filled the prefix exactly, never the bytes.
 type prefixResult struct {
 	Summary
@@ -271,7 +274,13 @@ func scanBuffered(data []byte, opt Options, media string, truncated bool) prefix
 		}
 		defer gz.Close()
 		data, err = io.ReadAll(io.LimitReader(gz, int64(opt.MaxDecompressedBytes)))
-		s.Truncated = s.Truncated || err != nil || len(data) == opt.MaxDecompressedBytes
+		s.Truncated = s.Truncated || err != nil
+		if !s.Truncated && len(data) == opt.MaxDecompressedBytes {
+			// LimitReader hides the gzip trailer at the exact boundary.
+			var probe [1]byte
+			n, err := gz.Read(probe[:])
+			s.Truncated = n != 0 || err != io.EOF
+		}
 	default:
 		return prefixResult{Summary: Summary{SkippedReason: "unsupported_encoding"}}
 	}
@@ -286,9 +295,9 @@ func scanBuffered(data []byte, opt Options, media string, truncated bool) prefix
 		if s.Truncated {
 			data = data[:bytes.LastIndexByte(data, '\n')+1]
 		}
-		scanner.scanCSV(data, &s)
+		scanner.scanCSV(data, &s, !opt.csvHeaderAbsent)
 	case "application/x-ndjson", "application/ndjson":
-		scanner.scanNDJSON(data, &s.Summary)
+		scanner.scanNDJSON(data, &s)
 	default:
 		scanner.scanJSON(data, &s.Summary)
 	}
@@ -305,12 +314,11 @@ func (scanner *jsonScanner) summary(s Summary) Summary {
 	return s
 }
 
-func (j *jsonScanner) scanCSV(data []byte, s *prefixResult) {
+func (j *jsonScanner) scanCSV(data []byte, s *prefixResult, header bool) {
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	r := csv.NewReader(bytes.NewReader(data))
 	r.ReuseRecord = true
 	r.FieldsPerRecord = -1
-	header := true
 	for {
 		row, err := r.Read()
 		if err == io.EOF {

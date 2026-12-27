@@ -195,6 +195,7 @@ func TestLiveConsole(t *testing.T) {
 		"Store Circuit", "model.store_stats", "circuit_open", "circuit_trips", "total_latency_ns", "CLOSED", "OPEN",
 		"Exemption ID", "d.exemption_id", "P95 / Max Bytes", "p95_bytes", "max_bytes", "KiB", "MiB", "Truncated",
 		"truncated_responses", "complete_responses", "20%", "Export disabled", "route_overrides",
+		"r.skipped_responses>Math.floor(inspected/4)", ">20% skipped','badge amber'", "fmt(highCount)+' high-truncation, '+fmt(skippingCount)+' high-skipping",
 		"r.truncated_responses > Math.floor(r.complete_responses / 4)", "model.block_ttl_seconds", "model.shared_store", "data.observed_at",
 		"Limited · 429", "Temporarily allowed", "Request too large · 429", "Reduce page size", "No recent observations", "Retry available",
 		"budgetFilters", "allowanceDialog", "pendingAllowance", "allowance_id", "retry_remaining_seconds", "r.can_allow", "model?.active_route_allowances",

@@ -98,7 +98,10 @@ func (e *Edge) observe(resp *http.Response) error {
 	if ticket, ok := resp.Request.Context().Value(responseKey{}).(responseTicket); ok {
 		f := ticket.facts
 		cfg := ticket.admission.Rules().Behaviors().ExfilBudget
-		inspect.WrapBody(resp, inspect.Options{CollectionKeys: cfg.CollectionKeys, SensitiveKeys: cfg.SensitiveKeys, Limiter: e.cfg.InspectLimiter}, func(sum inspect.Summary) {
+		inspect.WrapBody(resp, inspect.Options{
+			CollectionKeys: cfg.CollectionKeys, DefaultCollectionMode: cfg.DefaultCollectionMode,
+			SensitiveKeys: cfg.SensitiveKeys, Limiter: e.cfg.InspectLimiter,
+		}, func(sum inspect.Summary) {
 			f.ObservedAt = time.Now().UTC()
 			f.Status = resp.StatusCode
 			f.BytesObserved = sum.BytesObserved

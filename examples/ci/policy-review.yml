@@ -1,4 +1,4 @@
-# Copy to .github/workflows/ after v6.8.0 is published.
+# Copy to .github/workflows/ after v6.9.0 is published.
 # On the base branch, put one sealed synthetic shadow capture (routes.json
 # and tg-budget-*.ndjson) in testdata/shadow-history/. Keep production data private.
 name: Trailglass policy review
@@ -39,7 +39,7 @@ jobs:
         shell: bash
         working-directory: ${{ runner.temp }}
         run: |
-          version=6.8.0
+          version=6.9.0
           archive="trailglass_${version}_linux_amd64.tar.gz"
           url="https://github.com/0xauditx/trailglass/releases/download/v$version"
           for file in SHA256SUMS "$archive"; do
@@ -51,7 +51,7 @@ jobs:
           printf '%s  %s\n' "$expected" "$archive" | sha256sum --check -
           tar -xzf "$archive" trailglass
 
-      - name: Review new route denials and coverage
+      - name: Review denial regressions and coverage
         shell: bash
         run: |
           test -f base/rules/behaviors.json
@@ -61,5 +61,5 @@ jobs:
             --history base/testdata/shadow-history \
             --base-dir base/rules \
             --candidate-dir candidate/rules \
-            --markdown --fail-on-new-route-denial --require-complete \
+            --markdown --fail-on-denial-regression --require-complete \
             >> "$GITHUB_STEP_SUMMARY"

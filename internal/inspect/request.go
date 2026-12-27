@@ -104,7 +104,7 @@ func InspectRequestWithOptions(r *http.Request, opt RequestOptions, matchOverflo
 	if enc != "" && enc != "identity" && enc != "gzip" {
 		return out
 	}
-	t := mediaType(r.Header)
+	t, _ := mediaType(r.Header)
 	if t != "application/json" && !(graphql && t == "application/graphql") {
 		return out
 	}

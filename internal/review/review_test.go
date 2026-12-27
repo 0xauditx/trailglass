@@ -208,3 +208,43 @@ func TestReviewNewPrefixRequiresMapping(t *testing.T) {
 		t.Fatal("duplicate field accepted")
 	}
 }
+
+func TestPairRegression(t *testing.T) {
+	limited := Outcome{Action: enforce.ActionBlock, RouteLimited: true}
+	blocked := Outcome{Action: enforce.ActionBlock}
+	cross := Outcome{Action: enforce.ActionBlock, CrossRoute: true}
+	challenge := Outcome{Action: enforce.ActionChallenge}
+	for _, tc := range []struct {
+		name          string
+		before, after Outcome
+		want          DenialRegression
+	}{
+		{"429 to 403", limited, blocked, DenialRegression{IncreasedIdentityBlocks: 1, RegressedPairs: 1}},
+		{"403 to 429", blocked, limited, DenialRegression{}},
+		{"wider identity block", blocked, cross, DenialRegression{IncreasedCrossRouteDenials: 1, RegressedPairs: 1}},
+		{"challenge only", Outcome{Action: enforce.ActionAllow}, challenge, DenialRegression{}},
+		{"all dimensions", challenge, cross, DenialRegression{NetDenials: 1, IncreasedDenials: 1, IncreasedIdentityBlocks: 1, IncreasedCrossRouteDenials: 1, RegressedPairs: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, candidate := tally{impact: &Impact{}}, tally{impact: &Impact{}}
+			base.count("a", tc.before)
+			candidate.count("a", tc.after)
+			candidate.count("a", challenge)
+			if got := candidate.regression(&base); got != tc.want || candidate.impact.AffectedIdentities != 1 || candidate.newlyDenied(&base) != tc.want.IncreasedDenials {
+				t.Fatal(got, candidate.impact, candidate.newlyDenied(&base))
+			}
+		})
+	}
+	base, candidate := tally{impact: &Impact{}}, tally{impact: &Impact{}}
+	for _, client := range []string{"a", "b"} {
+		base.count(client, limited)
+		candidate.count(client, limited)
+	}
+	for range 20 {
+		base.count("a", limited)
+		candidate.count("b", limited)
+	}
+	if got := candidate.regression(&base); got != (DenialRegression{IncreasedDenials: 20, RegressedPairs: 1}) || candidate.newlyDenied(&base) != 0 {
+		t.Fatal(got)
+	}
+}

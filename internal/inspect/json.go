@@ -27,13 +27,18 @@ func ScanJSON(data []byte, opt Options) Summary {
 
 func newScanner(opt Options) jsonScanner {
 	if len(opt.CollectionKeys) == 0 {
+		opt.DefaultCollectionMode = true
 		opt.CollectionKeys = DefaultCollectionKeys()
 	}
 	keys := opt.SensitiveKeys
 	if keys == nil {
 		keys = defaultSensitive
 	}
-	j := jsonScanner{sensitive: make(map[string]bool, len(keys)), collections: make(map[string]bool, len(opt.CollectionKeys))}
+	j := jsonScanner{
+		scopedEnvelopes: opt.DefaultCollectionMode,
+		sensitive:       make(map[string]bool, len(keys)),
+		collections:     make(map[string]bool, len(opt.CollectionKeys)),
+	}
 	for _, key := range keys {
 		j.sensitive[strings.ToLower(key)] = false
 	}
@@ -46,15 +51,25 @@ func newScanner(opt Options) jsonScanner {
 func (j *jsonScanner) scanJSON(data []byte, s *Summary) {
 	j.dec = json.NewDecoder(bytes.NewReader(data))
 	j.dec.UseNumber()
-	if !j.value(0, &j.records, false) {
+	if !j.value(0, &j.records, false, "") {
 		s.Truncated = true
 	} else if _, err := j.dec.Token(); err != io.EOF {
 		s.Truncated = true
 	}
 }
 
-func (j *jsonScanner) scanNDJSON(data []byte, s *Summary) {
-	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
+func (j *jsonScanner) scanNDJSON(data []byte, s *prefixResult) {
+	clipped := s.Truncated
+	for len(data) > 0 {
+		line, rest, terminated := bytes.Cut(data, []byte{'\n'})
+		data = rest
+		if !terminated {
+			if clipped {
+				return
+			}
+			before := j.summary(s.Summary)
+			s.beforeEOF = &before
+		}
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
 			continue
@@ -65,7 +80,7 @@ func (j *jsonScanner) scanNDJSON(data []byte, s *Summary) {
 		}
 		j.dec = json.NewDecoder(bytes.NewReader(line))
 		j.dec.UseNumber()
-		if !j.value(0, nil, true) {
+		if !j.value(0, nil, true, "") {
 			s.Truncated = true
 			return
 		}
@@ -74,6 +89,7 @@ func (j *jsonScanner) scanNDJSON(data []byte, s *Summary) {
 }
 
 type jsonScanner struct {
+	scopedEnvelopes                         bool
 	dec                                     *json.Decoder
 	sensitive, collections                  map[string]bool
 	tokens, records, fields, hits, distinct int
@@ -100,7 +116,7 @@ func (j *jsonScanner) field(key string) {
 }
 
 // count receives the number of complete elements if this value is a collection.
-func (j *jsonScanner) value(depth int, count *int, insideRecord bool) bool {
+func (j *jsonScanner) value(depth int, count *int, insideRecord bool, parentKey string) bool {
 	t, ok := j.token()
 	if !ok {
 		return false
@@ -115,7 +131,7 @@ func (j *jsonScanner) value(depth int, count *int, insideRecord bool) bool {
 	switch d {
 	case '[':
 		for j.dec.More() {
-			if !j.value(depth+1, nil, insideRecord || count != nil) {
+			if !j.value(depth+1, nil, insideRecord || count != nil, "") {
 				return false
 			}
 			if count != nil {
@@ -142,11 +158,13 @@ func (j *jsonScanner) value(depth int, count *int, insideRecord bool) bool {
 					target = &edges
 				case key == "nodes":
 					target = &nodes
-				case j.collections[key]:
+				case j.collections[key],
+					j.scopedEnvelopes && depth == 0 && key == "value",
+					j.scopedEnvelopes && depth == 1 && parentKey == "hits" && key == "hits":
 					target = &j.records
 				}
 			}
-			if !j.value(depth+1, target, insideRecord) {
+			if !j.value(depth+1, target, insideRecord, key) {
 				return false
 			}
 		}

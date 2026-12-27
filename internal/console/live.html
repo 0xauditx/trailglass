@@ -762,21 +762,26 @@ async function refreshBudgets(){
 }
 function baselines(list){
  const rows=[];
- let highCount=0;
+ let highCount=0,skippingCount=0;
  for(const r of list||[]){
   const high=r.truncated_responses > Math.floor(r.complete_responses / 4);
+  const inspected=r.complete_responses+r.truncated_responses;
+  const highSkipping=(inspected>0||!r.samples)&&r.skipped_responses>Math.floor(inspected/4);
   if(high)highCount++;
-  const tr=el('tr'),records=el('td'),truncated=el('td');
+  if(highSkipping)skippingCount++;
+  const tr=el('tr'),records=el('td'),truncated=el('td'),skipped=el('td');
+  if(highSkipping)skipped.append(el('span',fmt(r.skipped_responses)+' · >20% skipped','badge amber'));
+  else skipped.append(el('span',fmt(r.skipped_responses),r.skipped_responses?'amber':'muted'));
   records.append([r.p50_records,r.p95_records,r.p99_records].map(fmt).join(' / ')+' / ',el('b',fmt(r.max_records)));
   if(high)truncated.append(el('span',fmt(r.truncated_responses)+' · >20%','badge amber'));
   else truncated.textContent=fmt(r.truncated_responses);
   tr.append(el('td',r.route_template,'route'),el('td',fmt(r.samples)),records,el('td',fmt(r.max_pages)),
-   el('td',bytes(r.p95_bytes)+' / '+bytes(r.max_bytes)),truncated,el('td',fmt(r.skipped_responses),r.skipped_responses?'amber':'muted'));
+   el('td',bytes(r.p95_bytes)+' / '+bytes(r.max_bytes)),truncated,skipped);
   labelCells(tr,'routes');rows.push(tr);
  }
  if(!rows.length)rows.push(emptyRow(list?'Waiting for successful API responses':'Route profile unavailable',7));
  $('routes').replaceChildren(...rows);
- text('baselineWarning',highCount?fmt(highCount)+(highCount===1?' route has':' routes have')+' more than 20% truncation among complete and truncated responses.':'');
+ text('baselineWarning',highCount||skippingCount?'Routes above 20% · '+fmt(highCount)+' high-truncation, '+fmt(skippingCount)+' high-skipping.':'');
 }
 let profileRequest;
 async function loadProfile(){

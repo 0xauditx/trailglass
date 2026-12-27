@@ -21,15 +21,16 @@ import (
 )
 
 const (
-	Version         = "1.0"
-	CaptureHeader   = "capture_header"
-	RequestAdmit    = "request_admit"
-	LedgerReserve   = "ledger_reserve"
-	LedgerSettle    = "ledger_settle"
-	ResponseObserve = "response_observe"
-	Unmapped        = "unmapped"
-	Template        = "route_template"
-	Override        = "route_override"
+	Version           = "1.0"
+	InspectionVersion = "2"
+	CaptureHeader     = "capture_header"
+	RequestAdmit      = "request_admit"
+	LedgerReserve     = "ledger_reserve"
+	LedgerSettle      = "ledger_settle"
+	ResponseObserve   = "response_observe"
+	Unmapped          = "unmapped"
+	Template          = "route_template"
+	Override          = "route_override"
 )
 
 var ErrInvalid = errors.New("invalid budget history")
@@ -37,9 +38,10 @@ var ErrInvalid = errors.New("invalid budget history")
 // Keep inspection keys, exemption predicates and all unrelated detectors
 // out of the capture. A changed counting rule cannot be reapplied to facts.
 type Policy struct {
-	Window     time.Duration `json:"window_ns"`
-	BlockScope string        `json:"block_scope"`
-	APIWarning string        `json:"api_warning"`
+	InspectionVersion string        `json:"inspection_version,omitempty"`
+	Window            time.Duration `json:"window_ns"`
+	BlockScope        string        `json:"block_scope"`
+	APIWarning        string        `json:"api_warning"`
 	rules.Limits
 	MaxInflight       int                   `json:"max_inflight_per_scope"`
 	GraphQLBlock      bool                  `json:"graphql_block_introspection"`
@@ -59,6 +61,11 @@ func Project(s *rules.Snapshot) Policy {
 	b := s.Behaviors()
 	e := b.ExfilBudget
 	slices.Sort(e.CollectionKeys)
+	// An explicit list, even the same eight names, excludes scoped envelopes.
+	collectionHash := digest(e.CollectionKeys)
+	if !e.DefaultCollectionMode {
+		collectionHash = digest(struct{ Explicit []string }{e.CollectionKeys})
+	}
 	if e.RouteOverrides == nil {
 		e.RouteOverrides = []rules.RouteOverride{}
 	}
@@ -72,7 +79,7 @@ func Project(s *rules.Snapshot) Policy {
 	}
 	return Policy{Window: time.Duration(e.Window), BlockScope: e.BlockScope, APIWarning: e.APIWarning, Limits: e.Limits, MaxInflight: e.MaxInflightPerScope,
 		GraphQLBlock: e.GraphQLBlockIntrospection, GraphQLMaxAliases: e.GraphQLMaxAliases, Overrides: e.RouteOverrides,
-		CollectionHash: digest(e.CollectionKeys), ExemptionHash: digest(exemptions)}
+		InspectionVersion: InspectionVersion, CollectionHash: collectionHash, ExemptionHash: digest(exemptions)}
 }
 
 func (p Policy) Budget() rules.ExfilBudget {

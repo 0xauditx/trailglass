@@ -134,6 +134,9 @@
       "items": {
         "$ref": "#/$defs/route_impact"
       }
+    },
+    "denial_regression": {
+      "$ref": "#/$defs/denial_regression"
     }
   },
   "required": [
@@ -247,6 +250,9 @@
         "additional_bytes_permitted": {
           "type": "integer",
           "minimum": 0
+        },
+        "denial_regression": {
+          "$ref": "#/$defs/route_denial_regression"
         }
       },
       "required": [
@@ -258,6 +264,75 @@
         "newly_denied_identities",
         "additional_records_permitted",
         "additional_bytes_permitted"
+      ]
+    },
+    "route_denial_regression": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "net_denials": {
+          "type": "integer"
+        },
+        "increased_denials": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "increased_identity_blocks": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "increased_cross_route_denials": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "regressed_pairs": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "net_denials",
+        "increased_denials",
+        "increased_identity_blocks",
+        "increased_cross_route_denials",
+        "regressed_pairs"
+      ]
+    },
+    "denial_regression": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "net_denials": {
+          "type": "integer"
+        },
+        "increased_denials": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "increased_identity_blocks": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "increased_cross_route_denials": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "regressed_pairs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "regressed_routes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "net_denials",
+        "increased_denials",
+        "increased_identity_blocks",
+        "increased_cross_route_denials",
+        "regressed_pairs",
+        "regressed_routes"
       ]
     }
   }

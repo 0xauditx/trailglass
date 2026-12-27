@@ -96,7 +96,7 @@ trailglass init --preset api \
 trailglass doctor --runtime-config ./tg-deploy/runtime.json
 ```
 
-Calibrate overrides with `trailglass learn`, then run `trailglass policy review --history ./tg-deploy/history --candidate-dir ./review/candidate --fail-on-new-route-denial --require-complete` to verify per-route impact, newly limited credentials and exposure trade-offs before switching to `enforce`.
+Calibrate overrides with `trailglass learn`, then run `trailglass policy review --history ./tg-deploy/history --candidate-dir ./review/candidate --fail-on-denial-regression --require-complete` to catch per-route/per-client denial regressions, scope escalations (`429 → 403`) and exposure trade-offs before switching to `enforce`.
 Once enforcing, operators can filter `Export budgets` by `All`, `Limited` or `Allowed` and grant or revoke a scoped, auditable temporary D10 route allowance directly from a `Limited · 429` row without weakening other routes, GraphQL policy, identity blocks or MCP protections.
 For Kubernetes, start from [examples/helm/values-api.yaml](examples/helm/values-api.yaml). Follow the [rollout and rollback guide](docs/integration.md#safe-shadow-to-enforce-rollout-and-rollback) to stage rules and verify each replica.
 

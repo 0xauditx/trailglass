@@ -156,6 +156,7 @@ type ExfilBudget struct {
 	MaxInflightPerScope       int             `json:"max_inflight_per_scope"`
 	GraphQLBlockIntrospection bool            `json:"graphql_block_introspection"`
 	GraphQLMaxAliases         int             `json:"graphql_max_aliases"`
+	DefaultCollectionMode     bool            `json:"-"`
 	CollectionKeys            []string        `json:"collection_keys,omitempty"`
 	SensitiveKeys             []string        `json:"sensitive_keys"`
 	RouteOverrides            []RouteOverride `json:"route_overrides"`
@@ -214,7 +215,8 @@ func (b *Behaviors) validate() error {
 		return errors.New("too many collection keys")
 	}
 	if len(e.CollectionKeys) == 0 {
-		b.ExfilBudget.CollectionKeys = inspect.DefaultCollectionKeys()
+		e.DefaultCollectionMode = true
+		e.CollectionKeys = inspect.DefaultCollectionKeys()
 	}
 	keys := map[string]bool{}
 	for _, key := range e.CollectionKeys {

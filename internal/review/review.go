@@ -59,6 +59,7 @@ func Run(o Options) (Report, error) {
 	if o.Candidate != nil {
 		x.policies[1] = history.Project(o.Candidate)
 		x.report.Candidate = &Impact{}
+		x.report.DenialRegression = &ReportRegression{}
 		x.sims = append(x.sims, newSimulation(x.report.Candidate))
 	}
 	if err := history.Read(o.History, o.Routes, x.begin, x.visit); err != nil {
@@ -74,6 +75,9 @@ func Run(o Options) (Report, error) {
 		if route.Candidate != nil {
 			route.NewlyDeniedIdentities = route.tallies[1].newlyDenied(&route.tallies[0])
 			x.report.NewlyDeniedRouteIdentities += route.NewlyDeniedIdentities
+			regression := route.tallies[1].regression(&route.tallies[0])
+			route.DenialRegression = &regression
+			x.report.DenialRegression.add(regression)
 		}
 		x.report.Routes = append(x.report.Routes, route.RouteImpact)
 	}
@@ -146,6 +150,9 @@ func (x *replay) begin(h history.Header) {
 	}
 	for i := range x.sims {
 		p := x.policies[i]
+		if p.InspectionVersion != h.D10.InspectionVersion {
+			c.incomplete("inspection_semantics_changed")
+		}
 		if p.CollectionHash != h.D10.CollectionHash {
 			c.incomplete("collection_keys_changed")
 		}

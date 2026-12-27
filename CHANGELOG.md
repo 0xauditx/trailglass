@@ -2,6 +2,20 @@
 
 This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). It highlights user-visible changes and upgrade decisions. Release dates follow the repository’s Git tags.
 
+## v6.9.0 — 2026-12-27
+
+### Added
+
+- **Per-`(route, client)` denial regression CI gate (`--fail-on-denial-regression`)**: Added structured `denial_regression` metrics (`net_denials`, `increased_denials`, `increased_identity_blocks`, `increased_cross_route_denials`, `regressed_pairs`, and `regressed_routes` on `Report`) to `trailglass policy review`, `schemas/policy_review.schema.json`, 80-column text and `--markdown` outputs, and updated `examples/ci/policy-review.yml` to gate PRs on `--fail-on-denial-regression --require-complete`. Fails with exit code `3` whenever any `(route, client)` pair suffers more denials, escalates from route `429` to identity `403`, or gains cross-route denials—immune to cross-route or cross-client net offsetting while allowing `403 → 429` narrowing.
+- **Enterprise export counting accuracy**: Added RFC 4180 `text/csv; header=absent` support (case-insensitive, quoted and multi-parameter via `mime.ParseMediaType` without treating data rows as sensitive header names) and root-scoped Elasticsearch (`$.hits.hits[]`, ignoring `total.value`) and OData / Microsoft Graph (`$.value[]`) envelope counting in default collection-key mode (explicit `collection_keys` overrides cleanly; arbitrary nested `metadata.value[]` arrays never false-positive).
+- **Honest skipped-response calibration guard**: Added an independent `>20% skipped` check (overflow-safe `uint64` arithmetic) and `--allow-skipped` flag to `trailglass learn`, parent-prefix protection so calibrating a broader prefix cannot silently tighten a skipped child route, legacy profile compatibility (`inspection quality unknown`), and matching `>20% skipped` badges and summary counts in the Live Console `Route baselines` table.
+- **Inspection semantics versioning in budget history**: Added `inspection_version: "2"` to `history.Policy` (reading pre-v6.9.0 captures seamlessly as `"1"`) and flagged `inspection_semantics_changed` in `policy review` coverage so `--require-complete` prompts a fresh shadow capture after upgrading inspection semantics.
+
+### Fixed
+
+- Fixed a gzip exact-limit false truncation bug in `internal/inspect/body.go` using a 1-byte EOF probe at `MaxDecompressedBytes` without expanding retained buffers.
+- Fixed NDJSON trailing-line counting in `internal/inspect/json.go` using `prefixResult.beforeEOF` so a trailing JSON object without a terminating newline is only counted on clean EOF, never on clipped prefixes.
+
 ## v6.8.0 — 2026-12-27
 
 ### Added

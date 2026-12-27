@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing/fstest"
 	"text/tabwriter"
@@ -107,6 +108,15 @@ func calibrated(r live.RouteProfile, headroom float64) rules.Limits {
 	}
 }
 
+// Divide first so even two full uint64 counters cannot overflow the sum.
+func highSkipping(r live.RouteProfile) bool {
+	c, t := r.CompleteResponses, r.TruncatedResponses
+	if c == 0 && t == 0 && r.Samples > 0 {
+		return false // legacy profile without inspection quality
+	}
+	return r.SkippedResponses > c/4+t/4+(c%4+t%4)/4
+}
+
 func learnCommand(args []string) error {
 	f := flags("learn")
 	console := f.String("from-console", "", "loopback HTTP console base URL")
@@ -114,6 +124,7 @@ func learnCommand(args []string) error {
 	dir := f.String("rules-dir", "", "base rule pack directory")
 	headroom := f.Float64("headroom", 2, "budget multiplier (1.2..10)")
 	allowTruncated := f.Bool("allow-truncated", false, "allow calibration when more than 20% of inspected responses are truncated")
+	allowSkipped := f.Bool("allow-skipped", false, "allow calibration when more than 20% of responses are skipped")
 	minSamples := f.Int("min-samples", 3, "minimum session windows per route")
 	dest := f.String("output", "", "behaviors.json file to publish atomically (default stdout)")
 	if err := parse(f, args); err != nil {
@@ -148,7 +159,7 @@ func learnCommand(args []string) error {
 		return err
 	}
 	budgetRules := base.Behaviors().ExfilBudget
-	overrides := budgetRules.RouteOverrides
+	overrides := slices.Clone(budgetRules.RouteOverrides)
 	if overrides == nil {
 		overrides = []rules.RouteOverride{}
 	}
@@ -160,26 +171,69 @@ func learnCommand(args []string) error {
 	var summary bytes.Buffer
 	table := tabwriter.NewWriter(&summary, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(table, "ROUTE\tSAMPLES\tCOMPLETE\tTRUNCATED\tSKIPPED\tP95/MAX BYTES\tP99/MAX\tRECORDS CHALLENGE/BLOCK\tPAGES CHALLENGE/BLOCK\tSTATUS")
-	seen := make(map[string]bool)
-	calibratedCount, highTruncationCount := 0, 0
+	type plan struct {
+		skip   bool
+		status string
+	}
+	plans := make(map[string]plan, len(profile.Routes))
+	calibratedCount, highTruncationCount, highSkippingCount := 0, 0, 0
 	for _, r := range profile.Routes {
-		if seen[r.RouteTemplate] || r.Samples < 0 || r.P95Bytes < 0 || r.P95Bytes > r.MaxBytes || r.MaxRecords < 0 || r.P95Records < 0 || r.P99Records < 0 || r.P95Pages < 0 ||
+		if _, seen := plans[r.RouteTemplate]; seen || r.Samples < 0 || r.P95Bytes < 0 || r.P95Bytes > r.MaxBytes || r.MaxRecords < 0 || r.P95Records < 0 || r.P99Records < 0 || r.P95Pages < 0 ||
 			r.P95Pages > r.MaxPages || max(r.P95Records, r.P99Records) > r.MaxRecords || r.MaxRecords > 1_000_000_000 || r.MaxPages > 1_000_000 {
 			return invalid
 		}
-		seen[r.RouteTemplate] = true
-		fmt.Fprintf(table, "%q\t%d\t%d\t%d\t%d\t%d/%d\t%d/%d\t", r.RouteTemplate, r.Samples, r.CompleteResponses, r.TruncatedResponses, r.SkippedResponses, r.P95Bytes, r.MaxBytes, r.P99Records, r.MaxRecords)
-		// Equivalent to truncated / (complete + truncated) > 20%, without overflow.
-		highTruncation := r.TruncatedResponses > r.CompleteResponses/4
-		if highTruncation {
-			highTruncationCount++
+		var notes []string
+		skip := false
+		quality := func(reason, flag string, allowed bool) {
+			note := "WARNING >20% " + reason
+			if allowed {
+				note += ", allowed"
+			} else {
+				note += " (use " + flag + " to override)"
+				skip = true
+			}
+			notes = append(notes, note)
 		}
-		if highTruncation && !*allowTruncated {
-			fmt.Fprintln(table, "-\t-\tWARNING >20% truncated, skipped (use --allow-truncated to override)")
-			continue
+		if r.TruncatedResponses > r.CompleteResponses/4 {
+			highTruncationCount++
+			quality("truncated", "--allow-truncated", *allowTruncated)
+		}
+		if highSkipping(r) {
+			highSkippingCount++
+			quality("skipped", "--allow-skipped", *allowSkipped)
+		}
+		if r.CompleteResponses == 0 && r.TruncatedResponses == 0 && r.Samples > 0 {
+			notes = append(notes, "inspection quality unknown")
 		}
 		if r.Samples < *minSamples || r.MaxRecords == 0 {
-			fmt.Fprintln(table, "-\t-\tinsufficient samples or no records")
+			skip = true
+			notes = append(notes, "insufficient samples or no records")
+		}
+		plans[r.RouteTemplate] = plan{skip, strings.Join(notes, ", ")}
+	}
+	// Preserve both limits and metering for skipped routes. A new override
+	// on the child itself could enable metering, so withhold conflicting
+	// parents down to the longest prefix already protecting the child.
+	for _, child := range profile.Routes {
+		path := child.RouteTemplate
+		if !plans[path].skip {
+			continue
+		}
+		prefix, _ := live.EffectiveLimitsForRoute(path, budgetRules)
+		for n := min(len(path)-1, 1024); n >= max(1, len(prefix)); n-- {
+			parent := path[:n]
+			if p, ok := plans[parent]; ok && !p.skip {
+				p.skip = true
+				p.status = strings.TrimSpace(p.status + fmt.Sprintf(" WARNING prefix unchanged to preserve skipped child %.1024q", path))
+				plans[parent] = p
+			}
+		}
+	}
+	for _, r := range profile.Routes {
+		fmt.Fprintf(table, "%q\t%d\t%d\t%d\t%d\t%d/%d\t%d/%d\t", r.RouteTemplate, r.Samples, r.CompleteResponses, r.TruncatedResponses, r.SkippedResponses, r.P95Bytes, r.MaxBytes, r.P99Records, r.MaxRecords)
+		p := plans[r.RouteTemplate]
+		if p.skip {
+			fmt.Fprintln(table, "-\t-\tskipped, "+p.status)
 			continue
 		}
 		l := calibrated(r, *headroom)
@@ -194,11 +248,7 @@ func learnCommand(args []string) error {
 		} else {
 			overrides = append(overrides, o)
 		}
-		status := "calibrated"
-		if highTruncation {
-			status = "WARNING >20% truncated, allowed"
-		}
-		fmt.Fprintf(table, "%d/%d\t%d/%d\t%s\n", l.ChallengeRecords, l.BlockRecords, l.ChallengePages, l.BlockPages, status)
+		fmt.Fprintf(table, "%d/%d\t%d/%d\t%s\n", l.ChallengeRecords, l.BlockRecords, l.ChallengePages, l.BlockPages, strings.TrimSpace("calibrated "+p.status))
 	}
 	if err := table.Flush(); err != nil {
 		return err
@@ -208,12 +258,13 @@ func learnCommand(args []string) error {
 		source = fmt.Sprintf("--rules-dir %q", *dir)
 	}
 	footer := fmt.Sprintf(`
-Routes       %d calibrated, %d skipped, %d high-truncation
+Routes       %d calibrated, %d skipped
+Quality: %d high-truncation, %d high-skipping
 Bytes        preserved (wire-volume policy unchanged)
 Block scope  %s (unchanged)
 API warning  %s (unchanged)
 Base rules   %s
-`, calibratedCount, len(profile.Routes)-calibratedCount, highTruncationCount, budgetRules.BlockScope, budgetRules.APIWarning, source)
+`, calibratedCount, len(profile.Routes)-calibratedCount, highTruncationCount, highSkippingCount, budgetRules.BlockScope, budgetRules.APIWarning, source)
 	if err := writeColumns(&summary, footer); err != nil {
 		return err
 	}

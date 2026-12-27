@@ -13,30 +13,56 @@ import (
 	"github.com/0xauditx/trailglass/internal/rules"
 )
 
+type DenialRegression struct {
+	NetDenials                 int `json:"net_denials"`
+	IncreasedDenials           int `json:"increased_denials"`
+	IncreasedIdentityBlocks    int `json:"increased_identity_blocks"`
+	IncreasedCrossRouteDenials int `json:"increased_cross_route_denials"`
+	RegressedPairs             int `json:"regressed_pairs"`
+}
+
+type ReportRegression struct {
+	DenialRegression
+	RegressedRoutes int `json:"regressed_routes"`
+}
+
+func (r *ReportRegression) add(route DenialRegression) {
+	r.NetDenials += route.NetDenials
+	r.IncreasedDenials += route.IncreasedDenials
+	r.IncreasedIdentityBlocks += route.IncreasedIdentityBlocks
+	r.IncreasedCrossRouteDenials += route.IncreasedCrossRouteDenials
+	r.RegressedPairs += route.RegressedPairs
+	if route.RegressedPairs > 0 {
+		r.RegressedRoutes++
+	}
+}
+
 type Report struct {
-	Version                    string        `json:"schema_version"`
-	Observed                   Observed      `json:"observed"`
-	Baseline                   Impact        `json:"baseline"`
-	Candidate                  *Impact       `json:"candidate,omitempty"`
-	Changes                    []Change      `json:"policy_changes"`
-	NewlyDeniedIdentities      int           `json:"newly_denied_identities"`
-	NewlyDeniedRouteIdentities int           `json:"newly_denied_route_identities"`
-	Routes                     []RouteImpact `json:"routes"`
-	AdditionalRecords          int64         `json:"additional_records_permitted"`
-	AdditionalBytes            int64         `json:"additional_bytes_permitted"`
-	Coverage                   Coverage      `json:"coverage"`
+	Version                    string            `json:"schema_version"`
+	Observed                   Observed          `json:"observed"`
+	Baseline                   Impact            `json:"baseline"`
+	Candidate                  *Impact           `json:"candidate,omitempty"`
+	DenialRegression           *ReportRegression `json:"denial_regression,omitempty"`
+	Changes                    []Change          `json:"policy_changes"`
+	NewlyDeniedIdentities      int               `json:"newly_denied_identities"`
+	NewlyDeniedRouteIdentities int               `json:"newly_denied_route_identities"`
+	Routes                     []RouteImpact     `json:"routes"`
+	AdditionalRecords          int64             `json:"additional_records_permitted"`
+	AdditionalBytes            int64             `json:"additional_bytes_permitted"`
+	Coverage                   Coverage          `json:"coverage"`
 }
 
 type RouteImpact struct {
-	RouteID               string  `json:"route_id"`
-	RouteTemplate         string  `json:"route_template"`
-	MappingSource         string  `json:"mapping_source"`
-	ObservedRequests      int     `json:"observed_requests"`
-	Baseline              Impact  `json:"baseline"`
-	Candidate             *Impact `json:"candidate,omitempty"`
-	NewlyDeniedIdentities int     `json:"newly_denied_identities"`
-	AdditionalRecords     int64   `json:"additional_records_permitted"`
-	AdditionalBytes       int64   `json:"additional_bytes_permitted"`
+	RouteID               string            `json:"route_id"`
+	RouteTemplate         string            `json:"route_template"`
+	MappingSource         string            `json:"mapping_source"`
+	ObservedRequests      int               `json:"observed_requests"`
+	Baseline              Impact            `json:"baseline"`
+	Candidate             *Impact           `json:"candidate,omitempty"`
+	DenialRegression      *DenialRegression `json:"denial_regression,omitempty"`
+	NewlyDeniedIdentities int               `json:"newly_denied_identities"`
+	AdditionalRecords     int64             `json:"additional_records_permitted"`
+	AdditionalBytes       int64             `json:"additional_bytes_permitted"`
 }
 
 func (m Impact) Denials() int { return m.RouteLimited + m.IdentityBlocked }

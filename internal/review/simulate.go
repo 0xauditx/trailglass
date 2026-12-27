@@ -34,21 +34,43 @@ func newSimulation(impact *Impact) *simulation {
 	return &simulation{total: tally{impact: impact}}
 }
 
-// Each affected client is present once. True means at least one block,
-// even if a later request was only challenged.
+type clientCounts struct {
+	Denials, IdentityBlocks, CrossRouteDenials int
+}
+
+// A challenge alone creates an entry with zero denials.
 type tally struct {
 	impact   *Impact
-	affected map[string]bool
+	affected map[string]clientCounts
 }
 
 func (t *tally) newlyDenied(base *tally) int {
 	n := 0
-	for client, denied := range t.affected {
-		if denied && !base.affected[client] {
+	for client, counts := range t.affected {
+		if base.affected[client].Denials == 0 && counts.Denials > 0 {
 			n++
 		}
 	}
 	return n
+}
+
+// Only clients present in the candidate can contribute positive deltas.
+// The signed total also includes clients who disappeared entirely.
+func (t *tally) regression(base *tally) DenialRegression {
+	r := DenialRegression{NetDenials: t.impact.Denials() - base.impact.Denials()}
+	for client, after := range t.affected {
+		before := base.affected[client]
+		d := max(after.Denials-before.Denials, 0)
+		i := max(after.IdentityBlocks-before.IdentityBlocks, 0)
+		x := max(after.CrossRouteDenials-before.CrossRouteDenials, 0)
+		if d > 0 || i > 0 || x > 0 {
+			r.RegressedPairs++
+			r.IncreasedDenials += d
+			r.IncreasedIdentityBlocks += i
+			r.IncreasedCrossRouteDenials += x
+		}
+	}
+	return r
 }
 
 func (s *simulation) reset(limit int) {
@@ -134,6 +156,7 @@ func (s *simulation) reserve(a *admission, r *history.Request, now time.Time, id
 func (t *tally) count(client string, outcome Outcome) {
 	m := t.impact
 	m.Requests++
+	counts := t.affected[client]
 	switch outcome.Action {
 	case enforce.ActionAllow:
 		m.Allowed++
@@ -143,20 +166,23 @@ func (t *tally) count(client string, outcome Outcome) {
 	case enforce.ActionChallenge:
 		m.Challenged++
 	case enforce.ActionBlock:
+		counts.Denials++
 		if outcome.RouteLimited {
 			m.RouteLimited++
 		} else {
 			m.IdentityBlocked++
+			counts.IdentityBlocks++
 			if outcome.CrossRoute {
 				m.CrossRouteDenials++
+				counts.CrossRouteDenials++
 			}
 		}
 	}
 	if outcome.Action != enforce.ActionAllow {
 		if t.affected == nil {
-			t.affected = make(map[string]bool)
+			t.affected = make(map[string]clientCounts)
 		}
-		t.affected[client] = outcome.Action == enforce.ActionBlock || t.affected[client]
+		t.affected[client] = counts
 		m.AffectedIdentities = len(t.affected)
 	}
 }

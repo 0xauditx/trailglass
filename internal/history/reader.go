@@ -186,6 +186,9 @@ func readHeader(scan *bufio.Scanner) (Header, error) {
 	if decode(scan.Bytes(), &h) != nil || !h.valid() || h.Segment == 0 {
 		return h, ErrInvalid
 	}
+	if h.D10.InspectionVersion == "" {
+		h.D10.InspectionVersion = "1"
+	}
 	return h, nil
 }
 
