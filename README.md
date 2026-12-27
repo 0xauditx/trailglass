@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-banner-dark.svg">
-  <img src="docs/assets/hero-banner.svg" alt="Trailglass — Put a budget on API exports. Ten pages of 50 records exhaust a 500-record budget." width="100%">
+  <img src="docs/assets/hero-banner.svg" alt="Trailglass — Put a budget on API exports. GET /api/customers hits 500/500 and returns 429 Route limited with Retry-After while GET /api/orders returns 200 OK for the same API key." width="100%">
 </picture>
 
 <p align="center">
@@ -30,16 +30,16 @@ Open [http://127.0.0.1:8787/](http://127.0.0.1:8787/) to see per-credential expo
 
 ## Live console preview
 
-![Trailglass operator console with the request simulator and response measurements](docs/assets/war-room.png)
+![Trailglass live operator console showing Route limited 429, pagination counts, isolated decoy rows and runtime metrics](docs/assets/war-room.png)
 
-Track live export budgets, shadow `would_block` decisions and inspection quality.
+Track live export budgets, route-scoped `429` limits, shadow `would_block` decisions and inspection quality.
 
 ## How it works
 
 <a id="architecture"></a>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
-  <img src="docs/assets/architecture.svg" alt="Shield reserves page 10, streams 50 records and settles at 500. Page 11 receives HTTP 403 with zero origin hits." width="100%">
+  <img src="docs/assets/architecture.svg" alt="Page 10 settles at 500/500 records. Page 11 returns 429 Too Many Requests with Retry-After and 0 origin hits, while GET /api/orders returns 200 OK for the same API key." width="100%">
 </picture>
 
 [Shield](docs/architecture.md#d10-admission-and-settlement) inspects a 64 KiB raw prefix, caps gzip expansion at 256 KiB and meters bytes to EOF.
@@ -85,9 +85,19 @@ Method and tool checks require a readable request body.
 
 ## Production rollout
 
-Bootstrap an API-friendly deployment (`shadow`, credential correlation, route-scoped `429` limits and observe-only API warnings) with `trailglass init --preset api --upstream http://127.0.0.1:9000 --out ./tg-deploy`.
-Capture bounded, privacy-safe metering history with `--budget-history-dir`, calibrate overrides with `trailglass learn` and run `trailglass policy review --history ./tg-deploy/history --candidate-dir ./review/candidate` to measure projected denials, cross-route impact and exposure trade-offs before switching to `enforce`.
-Follow the [rollout and rollback guide](docs/integration.md#safe-shadow-to-enforce-rollout-and-rollback) to stage rules and verify each replica.
+Bootstrap an API-friendly deployment (`shadow`, credential correlation, explicit route templates, history capture, route-scoped `429` limits and observe-only API warnings):
+
+```sh
+trailglass init --preset api \
+  --route-templates /api/customers,/api/orders \
+  --budget-history-dir ./tg-deploy/history \
+  --upstream http://127.0.0.1:9000 \
+  --out ./tg-deploy
+trailglass doctor --runtime-config ./tg-deploy/runtime.json
+```
+
+Calibrate overrides with `trailglass learn`, then run `trailglass policy review --history ./tg-deploy/history --candidate-dir ./review/candidate --fail-on-new-route-denial --require-complete` to verify per-route impact, newly limited credentials and exposure trade-offs before switching to `enforce`.
+For Kubernetes, start from [examples/helm/values-api.yaml](examples/helm/values-api.yaml). Follow the [rollout and rollback guide](docs/integration.md#safe-shadow-to-enforce-rollout-and-rollback) to stage rules and verify each replica.
 
 ## Supply chain and distribution
 

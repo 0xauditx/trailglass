@@ -39,6 +39,7 @@ type options struct {
 	duration             time.Duration
 	enforceRecovery      bool
 	budgetWindow         time.Duration
+	admissionTimeout     time.Duration
 	concurrency, streams int
 	storeURL, stateDir   string
 }
@@ -326,7 +327,7 @@ func runCase(o options, s scenario, payload map[string][]byte, recovery *recover
 			}
 			cfg.Keys = &keys
 			cfg.IPResolver = remediate.NewIPResolver(65536)
-			opts.Timeout = 0 // Use the coordinator's default admission timeout.
+			opts.Timeout = o.admissionTimeout // Zero uses the coordinator's 25ms default.
 			opts.FailOpen = config.DefaultRuntime().FailOpen
 			opts.StoreBackend = "file"
 			db, err = store.OpenFile(dir, 65536)

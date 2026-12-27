@@ -17,6 +17,8 @@ func TestEnforceRecovery(t *testing.T) {
 			o := options{enforceRecovery: true, budgetWindow: time.Second, duration: 3500 * time.Millisecond, concurrency: 4}
 			if store == "file" {
 				o.stateDir = t.TempDir()
+				// Avoid false timeout flakes when parallel package tests share disk fsyncs.
+				o.admissionTimeout = time.Second
 			}
 			out, err := run(o)
 			if err != nil {

@@ -147,6 +147,24 @@ With 32 clients and 32 SSE connections (previously failed in Shadow with `degrad
 | Shield Enforce (5 KB gzip JSON, D10 inspect) | 1048 | 30.220 | 36.148 | 39.534 | +30.001 | 19.3 | 43.0 | 0 |
 | Shield Enforce (32 open SSE streams + JSON) | 1049 | 30.220 | 33.716 | 37.992 | +30.001 | 25.1 | 51.2 | 0 |
 
+### Multi-window route enforcement and recovery (`--enforce-recovery`)
+
+To verify sustained route-scoped `429` enforcement, cross-route isolation, peer isolation and automatic window recovery across at least three consecutive budget windows, pass `--enforce-recovery` (with memory, `--state-dir` or `--store-url`):
+
+```sh
+go run ./benchmarks/load-test --enforce-recovery --state-dir "${TMPDIR:-/tmp}" --budget-window 1s --duration 3500ms --concurrency 8
+```
+
+Measured on `darwin/arm64` · Go 1.26.4 · file store · `3.5s` · `8` clients (`block_scope=route`, `api_warning=observe`, 32 records per `1s` window):
+
+| Credential | Route | Requests | HTTP 200 | HTTP 429 | Origin hits |
+|:--|:--|--:|--:|--:|--:|
+| drainer | /api/customers | 139635 | 4 | 139631 | 4 |
+| drainer | /api/orders | 28 | 28 | 0 | 28 |
+| peer | /api/customers | 28 | 28 | 0 | 28 |
+
+`3 full limit-and-recovery cycles · 0 denied requests reached origin · 100% control success` · `ActiveBlocks=0 · Degraded=0 · store_errors=0 · settlement_errors=0 · observation_drops=0`.
+
 ### Redis or Valkey
 
 Set `STORE_URL` to an isolated `redis://` or `rediss://` test database.

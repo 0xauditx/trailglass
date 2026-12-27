@@ -2,6 +2,21 @@
 
 This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). It highlights user-visible changes and upgrade decisions. Release dates follow the repository’s Git tags.
 
+## v6.6.0 — 2026-12-27
+
+### Added
+
+- **Per-route attribution and route-level CI gate in `trailglass policy review`**: Added `routes[]` (per-route baseline vs candidate impact, `newly_denied_identities`, `additional_records_permitted`, `additional_bytes_permitted`), top-level `newly_denied_route_identities`, an 80-column `Affected routes` terminal table and `--fail-on-new-route-denial` (exit code `3` when a candidate limits a credential on a route that was previously unaffected, even if that credential was already limited on another route).
+- **First-run safe API rollout workflow**: Added `--route-templates` and `--budget-history-dir` flags to `trailglass init`, added `budget_history` (directory `0700` / symlink / empty-template warning) and `budget_posture` (effective `block_scope`, `api_warning`, identity chain warnings) checks to `trailglass doctor`, added an actionable remediation hint on `unresolved_route_override` in `policy review`, and verified the full `init → doctor → shield → learn → policy review --require-complete` pipeline end-to-end.
+- **Multi-window route enforcement and recovery load mode (`--enforce-recovery`)** in `benchmarks/load-test`: Verified 3 full limit-and-recovery cycles on the durable file store (`139,631` denied requests stopped with `0` origin hits while `/api/orders` for the same credential and `/api/customers` for a peer credential stayed `28/28` `200 OK` with `ActiveBlocks=0`, `Degraded=0`, `store_errors=0`).
+- **Helm `budgetHistory` support and `examples/helm/values-api.yaml`** production API rollout template, validated with `helm lint` and `TestHelmEnterpriseRuntime`.
+
+### Changed
+
+- Upgraded `trailglass demo --live` to recognize and showcase route-scoped `429` limits (`Retry-After`, `0` origin hits) alongside unaffected cross-route `/api/orders` and peer credential traffic.
+- Sorted active enforced denials (`Route limited · 429`, `Identity blocked · 403`) above passive `Budget reached` rows in `/api/live/budgets` and tightened live console table cell wrapping.
+- Refreshed all three dual-theme editorial SVG pairs (`hero-banner`, `architecture`, `exfil-comparison`), `docs/assets/war-room.png`, `README.md` and root CLI `--help` quick-start examples around the API-safe route-scoped `429` rollout story.
+
 ## v6.5.0 — 2026-12-27
 
 ### Added
