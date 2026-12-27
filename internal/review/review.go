@@ -21,8 +21,14 @@ type Options struct {
 
 type Delivery struct{ Records, Bytes int64 }
 
+type routeStats struct {
+	RouteImpact
+	tallies [2]tally
+}
+
 type pending struct {
 	request          *history.Request
+	route            *routeStats
 	sequence         uint64
 	admissions       [2]admission
 	counted, settled bool
@@ -36,6 +42,7 @@ type replay struct {
 	policies  [2]history.Policy
 	sims      []*simulation
 	pending   map[string]*pending
+	routes    map[string]*routeStats
 	last      uint64
 	elapsed   time.Duration
 	drops     uint64
@@ -43,7 +50,7 @@ type replay struct {
 }
 
 func Run(o Options) (Report, error) {
-	x := replay{opts: o, pending: map[string]*pending{}}
+	x := replay{opts: o, pending: map[string]*pending{}, routes: map[string]*routeStats{}}
 	x.report = Report{Version: "1.0", Coverage: Coverage{Complete: true, Reasons: []string{}}, Changes: []Change{}}
 	x.sims = []*simulation{newSimulation(&x.report.Baseline)}
 	if o.Base != nil {
@@ -60,12 +67,17 @@ func Run(o Options) (Report, error) {
 	x.finishSegment()
 	x.finishPending()
 	if len(x.sims) == 2 {
-		for client := range x.sims[1].denied {
-			if !x.sims[0].denied[client] {
-				x.report.NewlyDeniedIdentities++
-			}
-		}
+		x.report.NewlyDeniedIdentities = x.sims[1].total.newlyDenied(&x.sims[0].total)
 	}
+	x.report.Routes = make([]RouteImpact, 0, len(x.routes))
+	for _, route := range x.routes {
+		if route.Candidate != nil {
+			route.NewlyDeniedIdentities = route.tallies[1].newlyDenied(&route.tallies[0])
+			x.report.NewlyDeniedRouteIdentities += route.NewlyDeniedIdentities
+		}
+		x.report.Routes = append(x.report.Routes, route.RouteImpact)
+	}
+	slices.SortFunc(x.report.Routes, compareRoutes)
 	if x.report.Observed.Requests == 0 {
 		x.report.Coverage.incomplete("no_requests")
 	}
@@ -151,7 +163,10 @@ func (x *replay) begin(h history.Header) {
 func (x *replay) count(p *pending) {
 	var outcomes [2]Outcome
 	for i, s := range x.sims {
-		outcomes[i] = s.count(&p.admissions[i], p.request)
+		a := &p.admissions[i]
+		outcomes[i] = Outcome{Action: a.decision.Action, Warning: a.decision.Warning, RouteLimited: a.denial.Kind != "", CrossRoute: a.cross}
+		s.total.count(p.request.Client, outcomes[i])
+		p.route.tallies[i].count(p.request.Client, outcomes[i])
 	}
 	p.counted = true
 	if x.opts.OnDecision != nil {
@@ -177,7 +192,20 @@ func (x *replay) start(e history.Event, now time.Time) *pending {
 			break
 		}
 	}
-	p := &pending{request: r, sequence: e.Sequence}
+	// Labels can coincide (including "unmapped"). Only the captured ID
+	// identifies the route whose budget was charged.
+	route := x.routes[r.RouteID]
+	if route == nil {
+		route = &routeStats{RouteImpact: RouteImpact{RouteID: r.RouteID, RouteTemplate: r.Route, MappingSource: r.Source}}
+		route.tallies[0].impact = &route.Baseline
+		if x.report.Candidate != nil {
+			route.Candidate = &Impact{}
+			route.tallies[1].impact = route.Candidate
+		}
+		x.routes[r.RouteID] = route
+	}
+	route.ObservedRequests++
+	p := &pending{request: r, sequence: e.Sequence, route: route}
 	for i, s := range x.sims {
 		p.admissions[i] = s.admit(r, x.policies[i].Budget(), x.header.PlanTTL, now)
 	}
@@ -281,7 +309,7 @@ func (x *replay) response(p *pending, now time.Time, v *history.Response) error 
 	o.Bytes += v.Bytes
 	var delivered [2]Delivery
 	for i, s := range x.sims {
-		delivered[i] = s.observe(&p.admissions[i], p.request, now, v)
+		delivered[i] = s.observe(&p.admissions[i], p.request, now, v, p.route.tallies[i].impact)
 	}
 	if x.opts.OnDelivery != nil {
 		x.opts.OnDelivery(p.sequence, delivered[0], delivered[1])
@@ -291,6 +319,8 @@ func (x *replay) response(p *pending, now time.Time, v *history.Response) error 
 	if len(x.sims) == 2 && p.admissions[0].decision.Action != enforce.ActionAllow && p.admissions[1].decision.Action == enforce.ActionAllow {
 		x.report.AdditionalRecords += int64(v.Records)
 		x.report.AdditionalBytes += v.Bytes
+		p.route.AdditionalRecords += int64(v.Records)
+		p.route.AdditionalBytes += v.Bytes
 	}
 	return nil
 }

@@ -256,3 +256,56 @@ func TestPolicyReviewDifferential(t *testing.T) {
 		t.Fatalf("incorrect impact %+v / %+v, exposure %d / %d, newly denied %d", x, y, report.AdditionalRecords, report.AdditionalBytes, report.NewlyDeniedIdentities)
 	}
 }
+
+func TestPolicyReviewSameCredentialRouteChange(t *testing.T) {
+	base := reviewPack(t, "route", "observe", 1, 4)
+	candidate := reviewPack(t, "route", "observe", 1, 2)
+	dir := filepath.Join(t.TempDir(), "history")
+	routes := []string{"/api/customers", "/api/orders"}
+	drive := func(t *testing.T, pack *rules.Snapshot, mode enforce.Mode, customers, orders int) {
+		db := store.NewMemory(32)
+		t.Cleanup(func() { db.Close() })
+		opts := live.Options{Rules: pack, Mode: mode, Budgets: db}
+		if mode == enforce.ModeShadow {
+			h, err := history.Open(history.Options{Dir: dir, Rules: pack, Mode: mode, Templates: routes, PlanTTL: time.Minute})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := h.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			opts.History = h
+		}
+		c := waveCoordinator(t, opts)
+		s, _ := waveProxy(t, c, shield.Config{Rules: pack, Templates: routes, CredentialHeaders: []string{"X-API-Key"}},
+			func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/api/customers" {
+					fmt.Fprint(w, "[1,2,3,4]")
+				} else {
+					fmt.Fprint(w, "[1,2]")
+				}
+			})
+		key := map[string]string{"X-API-Key": "synthetic-K"}
+		expectHTTP(t, s, "GET", routes[0], "", key, 200)
+		expectHTTP(t, s, "GET", routes[0], "", key, customers)
+		expectHTTP(t, s, "GET", routes[1], "", key, 200)
+		expectHTTP(t, s, "GET", routes[1], "", key, orders)
+	}
+	t.Run("baseline", func(t *testing.T) { drive(t, base, enforce.ModeEnforce, 429, 200) })
+	t.Run("candidate", func(t *testing.T) { drive(t, candidate, enforce.ModeEnforce, 429, 429) })
+	t.Run("shadow", func(t *testing.T) { drive(t, base, enforce.ModeShadow, 200, 200) })
+	report, err := review.Run(review.Options{History: dir, Candidate: candidate})
+	if err != nil || !report.Coverage.Complete || report.NewlyDeniedIdentities != 0 ||
+		report.NewlyDeniedRouteIdentities != 1 || len(report.Routes) != 2 {
+		t.Fatal(report, err)
+	}
+	orders, customers := report.Routes[0], report.Routes[1]
+	if orders.RouteTemplate != routes[1] || orders.Baseline.RouteLimited != 0 || orders.Candidate.RouteLimited != 1 ||
+		orders.NewlyDeniedIdentities != 1 || customers.RouteTemplate != routes[0] || customers.Baseline.RouteLimited != 1 ||
+		customers.Candidate.RouteLimited != 1 || customers.NewlyDeniedIdentities != 0 {
+		t.Fatal(report.Routes)
+	}
+}

@@ -37,6 +37,8 @@ const (
 
 type options struct {
 	duration             time.Duration
+	enforceRecovery      bool
+	budgetWindow         time.Duration
 	concurrency, streams int
 	storeURL, stateDir   string
 }
@@ -68,6 +70,7 @@ type report struct {
 	CPUs, GOMAXPROCS, Concurrency, SSEConnections, JSONBytes, GzipBytes int
 	Duration                                                            string
 	Results                                                             []result
+	Recovery                                                            *recoveryReport `json:",omitempty"`
 }
 
 func payloads() (map[string][]byte, error) {
@@ -280,7 +283,7 @@ type backend interface {
 	store.NonceStore
 }
 
-func runCase(o options, s scenario, payload map[string][]byte) (r result, err error) {
+func runCase(o options, s scenario, payload map[string][]byte, recovery *recoveryReport) (r result, err error) {
 	r.Name = s.name
 	var dir string
 	if o.stateDir != "" {
@@ -291,7 +294,11 @@ func runCase(o options, s scenario, payload map[string][]byte) (r result, err er
 		defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
 	}
 	release := make(chan struct{})
-	up := server(origin(payload, release), o.duration)
+	handler := origin(payload, release)
+	if recovery != nil {
+		handler = recovery.origin(payload["identity"])
+	}
+	up := server(handler, o.duration)
 	defer up.Close()
 	base := up.URL
 	var coord *live.Coordinator
@@ -302,6 +309,15 @@ func runCase(o options, s scenario, payload map[string][]byte) (r result, err er
 		var db backend
 		cfg := shield.Config{Tenant: "load", SessionCookie: "sid"}
 		opts := live.Options{Mode: s.mode, Timeout: time.Second}
+		if recovery != nil {
+			opts.Rules, err = recoveryRules(o.budgetWindow)
+			if err != nil {
+				return r, err
+			}
+			cfg.Rules = opts.Rules
+			cfg.SessionCookie = ""
+			cfg.CredentialHeaders = []string{"X-API-Key"}
+		}
 		switch {
 		case dir != "":
 			keys, e := store.LoadOrCreateKeys(filepath.Join(dir, "keys.json"))
@@ -355,6 +371,13 @@ func runCase(o options, s scenario, payload map[string][]byte) (r result, err er
 	tr := &http.Transport{DisableCompression: true, MaxIdleConnsPerHost: o.concurrency, ResponseHeaderTimeout: requestTimeout, IdleConnTimeout: 30 * time.Second}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: requestTimeout}
+	if recovery != nil {
+		if err = recovery.traffic(o, client, base, payload["identity"]); err != nil {
+			return r, err
+		}
+		proxy.Close()
+		return r, recovery.verify(coord.Snapshot())
+	}
 	streamClient := &http.Client{Transport: tr, Timeout: o.duration + 2*requestTimeout}
 	ctx, cancel := context.WithTimeout(context.Background(), o.duration+2*requestTimeout)
 	defer cancel()
@@ -416,6 +439,12 @@ func run(o options) (report, error) {
 	if o.stateDir != "" && o.storeURL != "" {
 		return report{}, errors.New("--state-dir and --store-url are mutually exclusive")
 	}
+	if o.enforceRecovery {
+		o.streams = 0
+		if o.concurrency < 3 || o.budgetWindow < time.Second || o.budgetWindow > 24*time.Hour || o.duration <= 3*o.budgetWindow {
+			return report{}, errors.New("recovery requires at least 3 clients, a budget window of at least 1s and duration longer than 3 windows")
+		}
+	}
 	if o.duration <= 0 || o.duration > 24*time.Hour || o.concurrency < 1 || o.concurrency > 512 || o.streams < 0 || o.streams > 512-o.concurrency {
 		return report{}, errors.New("duration must be positive and at most 24h; require concurrency >= 1, sse-conns >= 0 and at most 512 combined connections")
 	}
@@ -429,6 +458,11 @@ func run(o options) (report, error) {
 	} else if o.storeURL != "" {
 		out.Store = "Redis/Valkey"
 	}
+	if o.enforceRecovery {
+		out.Recovery = newRecoveryReport(o.budgetWindow)
+		_, err := runCase(o, scenario{mode: enforce.ModeEnforce}, body, out.Recovery)
+		return out, err
+	}
 	for _, s := range []scenario{
 		{"Direct Origin (5 KB JSON)", "", "identity", 0},
 		{"Shield Shadow (5 KB JSON, D10 inspect)", enforce.ModeShadow, "identity", 0},
@@ -436,7 +470,7 @@ func run(o options) (report, error) {
 		{"Shield Enforce (5 KB gzip JSON, D10 inspect)", enforce.ModeEnforce, "gzip", 0},
 		{fmt.Sprintf("Shield Enforce (%d open SSE streams + JSON)", o.streams), enforce.ModeEnforce, "identity", o.streams},
 	} {
-		r, err := runCase(o, s, body)
+		r, err := runCase(o, s, body, nil)
 		if err != nil {
 			return out, fmt.Errorf("%s: %w", s.name, err)
 		}
@@ -451,22 +485,35 @@ func run(o options) (report, error) {
 func main() {
 	var o options
 	flag.DurationVar(&o.duration, "duration", 3*time.Second, "duration per case")
+	flag.BoolVar(&o.enforceRecovery, "enforce-recovery", false, "verify sustained route limits, isolation and recovery (default duration 3.5 windows)")
+	flag.DurationVar(&o.budgetWindow, "budget-window", time.Second, "enforcement recovery window (minimum 1s)")
 	flag.IntVar(&o.concurrency, "concurrency", 32, "concurrent JSON clients")
 	flag.IntVar(&o.streams, "sse-conns", 64, "open MCP streams during the final case")
 	flag.StringVar(&o.storeURL, "store-url", "", "isolated redis:// or rediss:// store (default in-memory)")
 	flag.StringVar(&o.stateDir, "state-dir", "", "parent directory for temporary file stores (exclusive with --store-url)")
 	path := flag.String("json-out", "", "optional report path")
 	flag.Parse()
+	if o.enforceRecovery {
+		explicitDuration := false
+		flag.Visit(func(f *flag.Flag) { explicitDuration = explicitDuration || f.Name == "duration" })
+		if !explicitDuration {
+			o.duration = 3*o.budgetWindow + o.budgetWindow/2
+		}
+	}
 	out, err := run(o)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Printf("%s/%s · %d logical CPUs · %s · GOMAXPROCS=%d · %s · %s/case · %d clients · JSON %d B / gzip %d B\n\n", out.OS, out.Arch, out.CPUs, out.GoVersion, out.GOMAXPROCS, out.Store, out.Duration, out.Concurrency, out.JSONBytes, out.GzipBytes)
-	fmt.Println("| Scenario | RPS | p50 ms | p95 ms | p99 ms | Δ p50 ms | Heap MiB | Sys MiB | Budget skips |")
-	fmt.Println("|:--|--:|--:|--:|--:|--:|--:|--:|--:|")
-	for _, r := range out.Results {
-		fmt.Printf("| %s | %.0f | %.3f | %.3f | %.3f | %+.3f | %.1f | %.1f | %d |\n", r.Name, r.RPS, r.P50, r.P95, r.P99, r.Delta, r.Heap, r.Sys, r.Skips)
+	if out.Recovery != nil {
+		out.printRecovery()
+	} else {
+		fmt.Printf("%s/%s · %d logical CPUs · %s · GOMAXPROCS=%d · %s · %s/case · %d clients · JSON %d B / gzip %d B\n\n", out.OS, out.Arch, out.CPUs, out.GoVersion, out.GOMAXPROCS, out.Store, out.Duration, out.Concurrency, out.JSONBytes, out.GzipBytes)
+		fmt.Println("| Scenario | RPS | p50 ms | p95 ms | p99 ms | Δ p50 ms | Heap MiB | Sys MiB | Budget skips |")
+		fmt.Println("|:--|--:|--:|--:|--:|--:|--:|--:|--:|")
+		for _, r := range out.Results {
+			fmt.Printf("| %s | %.0f | %.3f | %.3f | %.3f | %+.3f | %.1f | %.1f | %d |\n", r.Name, r.RPS, r.P50, r.P95, r.P99, r.Delta, r.Heap, r.Sys, r.Skips)
+		}
 	}
 	if *path != "" {
 		data, err := json.MarshalIndent(out, "", "  ")

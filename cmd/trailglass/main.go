@@ -82,9 +82,15 @@ Quick start
     --console-listen 127.0.0.1:8787
 
   trailglass demo --live
-  trailglass init --out ./trial --upstream http://127.0.0.1:9000 \
-    --credential-headers default
+
+  trailglass init --preset api --route-templates /api/customers,/api/orders \
+    --budget-history-dir ./trial/history --out ./trial \
+    --upstream http://127.0.0.1:9000
+  # The API preset includes --credential-headers default.
   trailglass doctor --runtime-config ./trial/runtime.json
+  trailglass shield --runtime-config ./trial/runtime.json
+  # Stop Shield after collecting shadow traffic, then review it.
+  trailglass policy review --history ./trial/history
 
 Run "trailglass <command> --help" for command flags.
 `

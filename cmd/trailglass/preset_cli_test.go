@@ -1,12 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -15,9 +20,129 @@ import (
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/config"
+	"github.com/0xauditx/trailglass/internal/review"
 	"github.com/0xauditx/trailglass/internal/rules"
 	embedded "github.com/0xauditx/trailglass/rules"
 )
+
+func TestAPIPresetShadowLearnReview(t *testing.T) {
+	t.Chdir(t.TempDir())
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.WriteHeader(http.StatusOK)
+		case "/api/customers", "/api/orders":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, "[1,2,3]")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer origin.Close()
+	const runtime = "trial/runtime.json"
+	runCLI(t, 0, "init", "--preset", "api", "--route-templates", "/api/customers,/api/orders",
+		"--budget-history-dir", "./trial/history", "--out", "./trial", "--upstream", origin.URL)
+	r, _, err := runtimeFlags("shield", []string{"--runtime-config", runtime})
+	if err != nil || r.Mode != "shadow" || r.BudgetHistoryDir != filepath.Join(filepath.Dir(r.RulesDir), "history") ||
+		!slices.Equal(r.RouteTemplates, []string{"/api/customers", "/api/orders"}) {
+		t.Fatal("incorrect shadow configuration", err)
+	}
+	checkMode(t, r.BudgetHistoryDir, os.ModeDir|0700)
+	out, _ := runCLI(t, 0, "doctor", "--runtime-config", runtime)
+	for _, want := range []string{"PASS  budget_history", "PASS  budget_posture", "block_scope=route", "api_warning=observe", "credential → fingerprint_net"} {
+		if !strings.Contains(out, want) || strings.Contains(out, "WARN") {
+			t.Fatal(out)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCLIEntryPoint$", "--", "shield",
+		"--runtime-config", runtime, "--listen", "127.0.0.1:0", "--console-listen", "127.0.0.1:0")
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			cancel()
+			cmd.Wait()
+		}
+	}()
+	var proxy, console string
+	scanner := bufio.NewScanner(stderr)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) < 2 {
+			continue
+		}
+		switch fields[0] {
+		case "Proxy":
+			proxy = fields[1]
+		case "Console":
+			console = fields[1]
+		}
+		if proxy != "" && console != "" {
+			break
+		}
+	}
+	if scanner.Err() != nil || proxy == "" || console == "" {
+		t.Fatal("Shield failed to start", scanner.Err())
+	}
+	client := directClient()
+	defer client.CloseIdleConnections()
+	for i, route := range r.RouteTemplates {
+		for _, id := range []string{"one", "two", "three", "K"} {
+			// K exceeds the original 500-record limit on customers. Only
+			// the learned orders limit is below K's second request size.
+			url := proxy + route
+			if id == "K" {
+				url += []string{"?limit=501", "?limit=20"}[i]
+			}
+			req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer synthetic-"+id)
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			if err = errors.Join(err, resp.Body.Close()); err != nil || resp.StatusCode != 200 || string(body) != "[1,2,3]" {
+				t.Fatal("shadow delivery failed", resp.StatusCode, err)
+			}
+		}
+	}
+	candidate := t.TempDir()
+	runCLI(t, 0, "learn", "--from-console", console, "--rules-dir", r.RulesDir, "--output", filepath.Join(candidate, "behaviors.json"))
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	pack, err := rules.Load(candidate)
+	if err != nil || len(pack.Behaviors().ExfilBudget.RouteOverrides) != 2 {
+		t.Fatal("expected two learned routes", err)
+	}
+	args := []string{"policy", "review", "--history", "./trial/history", "--candidate-dir", candidate, "--require-complete", "--json"}
+	out, _ = runCLI(t, 0, append(args, "--fail-on-new-denial")...)
+	var report review.Report
+	if err := json.Unmarshal([]byte(out), &report); err != nil || !report.Coverage.Complete || report.Coverage.Unmapped != 0 || report.Observed.Requests != 8 ||
+		report.Observed.Records != 24 || report.Candidate == nil || report.Candidate.Allowed != 6 || len(report.Routes) != 2 ||
+		report.NewlyDeniedIdentities != 0 || report.NewlyDeniedRouteIdentities != 1 ||
+		report.Routes[0].RouteTemplate != "/api/orders" || report.Routes[0].NewlyDeniedIdentities != 1 {
+		t.Fatal(report, err)
+	}
+	gated, _ := runCLI(t, 3, append(args, "--fail-on-new-route-denial")...)
+	if gated != out {
+		t.Fatal("route gate changed the report")
+	}
+}
 
 func embeddedPolicy(t *testing.T) map[string]any {
 	t.Helper()

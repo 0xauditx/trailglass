@@ -24,15 +24,31 @@ type block struct {
 }
 
 type simulation struct {
-	impact           *Impact
-	windows          *state.Cache[*budget.RouteWindow]
-	ledger           *store.ReplayLedger
-	blocks           map[string]block
-	affected, denied map[string]bool
+	total   tally
+	windows *state.Cache[*budget.RouteWindow]
+	ledger  *store.ReplayLedger
+	blocks  map[string]block
 }
 
 func newSimulation(impact *Impact) *simulation {
-	return &simulation{impact: impact, affected: map[string]bool{}, denied: map[string]bool{}}
+	return &simulation{total: tally{impact: impact}}
+}
+
+// Each affected client is present once. True means at least one block,
+// even if a later request was only challenged.
+type tally struct {
+	impact   *Impact
+	affected map[string]bool
+}
+
+func (t *tally) newlyDenied(base *tally) int {
+	n := 0
+	for client, denied := range t.affected {
+		if denied && !base.affected[client] {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *simulation) reset(limit int) {
@@ -111,9 +127,8 @@ func (s *simulation) reserve(a *admission, r *history.Request, now time.Time, id
 	return nil
 }
 
-func (s *simulation) count(a *admission, r *history.Request) Outcome {
-	outcome := Outcome{Action: a.decision.Action, Warning: a.decision.Warning, RouteLimited: a.denial.Kind != "", CrossRoute: a.cross}
-	m := s.impact
+func (t *tally) count(client string, outcome Outcome) {
+	m := t.impact
 	m.Requests++
 	switch outcome.Action {
 	case enforce.ActionAllow:
@@ -124,7 +139,6 @@ func (s *simulation) count(a *admission, r *history.Request) Outcome {
 	case enforce.ActionChallenge:
 		m.Challenged++
 	case enforce.ActionBlock:
-		s.denied[r.Client] = true
 		if outcome.RouteLimited {
 			m.RouteLimited++
 		} else {
@@ -135,10 +149,12 @@ func (s *simulation) count(a *admission, r *history.Request) Outcome {
 		}
 	}
 	if outcome.Action != enforce.ActionAllow {
-		s.affected[r.Client] = true
-		m.AffectedIdentities = len(s.affected)
+		if t.affected == nil {
+			t.affected = make(map[string]bool)
+		}
+		t.affected[client] = outcome.Action == enforce.ActionBlock || t.affected[client]
+		m.AffectedIdentities = len(t.affected)
 	}
-	return outcome
 }
 
 func (s *simulation) settle(a *admission, now time.Time, records int) error {
@@ -150,20 +166,23 @@ func (s *simulation) settle(a *admission, now time.Time, records int) error {
 	return err
 }
 
-func (s *simulation) observe(a *admission, r *history.Request, now time.Time, v *history.Response) Delivery {
+func (s *simulation) observe(a *admission, r *history.Request, now time.Time, v *history.Response, route *Impact) Delivery {
 	if a.decision.Action != enforce.ActionAllow || v.Status == 0 {
 		return Delivery{}
 	}
 	delivered := Delivery{int64(v.Records), v.Bytes}
-	s.impact.Records += int64(v.Records)
-	s.impact.Bytes += v.Bytes
+	s.total.impact.Records += delivered.Records
+	s.total.impact.Bytes += delivered.Bytes
+	route.Records += delivered.Records
+	route.Bytes += delivered.Bytes
 	if r.Exempt || v.Records == 0 && v.Bytes == 0 && a.settled == 0 {
 		return delivered
 	}
 	reason, _ := s.evaluate(a, r, now, budget.Facts{}, v.Records, v.Bytes)
 	ttl, reached := budget.Response(a.policy, reason, v.Status, a.ttl)
 	if reached {
-		s.impact.BudgetReached++
+		s.total.impact.BudgetReached++
+		route.BudgetReached++
 	}
 	if ttl > 0 && !now.Before(s.blocks[r.Client].until) {
 		s.blocks[r.Client] = block{r.RouteID, now.Add(ttl)}
