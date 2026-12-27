@@ -107,6 +107,7 @@ func origin(payload map[string][]byte, release <-chan struct{}) http.Handler {
 		w.Write(payload[enc])
 	})
 	mux.HandleFunc("POST /mcp", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "text/event-stream")
 		if _, err := io.WriteString(w, prefix); err != nil {
 			return
@@ -115,7 +116,8 @@ func origin(payload map[string][]byte, release <-chan struct{}) http.Handler {
 		select {
 		case <-r.Context().Done():
 		case <-release:
-			io.WriteString(w, tail)
+			_, _ = io.WriteString(w, tail)
+			w.(http.Flusher).Flush()
 		}
 	})
 	return mux

@@ -2,6 +2,25 @@
 
 This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). It highlights user-visible changes and upgrade decisions. Release dates follow the repository’s Git tags.
 
+## v6.5.0 — 2026-12-27
+
+### Added
+
+- **Pre-Enforce Policy Review (`trailglass policy review`)** backed by an opt-in, bounded, privacy-safe metering history capture (`--budget-history-dir` / `--budget-history-max-bytes` on `shield`, default disabled with zero extra allocations on the hot path). Captures ordered D10 request/reserve/settle/observe facts with independent HMAC-SHA256 route and identity IDs and an auto-generated `routes.json` manifest (explicit `route_templates`, matched `route_overrides` prefixes or `unmapped`—never raw paths, headers, cookies, IPs or bodies).
+- Shared deterministic D10 evaluator (`internal/budget`) and deterministic fixed-window replay ledger (`internal/store/replay.go`) reused by both live `Shield` and offline `internal/review`, verified with request-for-request differential parity testing (`TestPolicyReviewDifferential`) across baseline enforce, candidate enforce and shadow capture replay.
+- Machine-readable `schemas/policy_review.schema.json` contract, calm 80-column human report (Observed traffic, Baseline vs Candidate enforce impact, semantic policy diff, newly blocked identities, additional records/bytes permitted and coverage completeness), and CI gate flags (`--fail-on-block`, `--fail-on-challenge`, `--fail-on-new-denial`, `--require-complete` returning exit code `3`).
+- `trailglass init --preset api` generating an API-friendly `shadow` deployment with `credential_headers: ["Authorization", "X-API-Key"]`, empty `session_cookie`, `block_scope: "route"` and `api_warning: "observe"` (explicit flags override preset defaults; existing `init` without `--preset` unchanged).
+- `trailglass rules test --runtime-config FILE` for offline single-request verification using runtime `route_templates`, `graphql_paths`, `mcp_paths`, decoys and identity scope prediction (zero secrets echoed, zero Redis/state side effects).
+
+### Changed
+
+- Enhanced `trailglass learn` stderr output with a concise 80-column footer showing calibrated, skipped and high-truncation counts plus active `block_scope`, `api_warning`, preserved byte policy and base rule source.
+- Exported `trailglass_live_budget_history_drops_total` on Shield's `/metrics` listeners when history capture is configured.
+
+### Fixed
+
+- Drained the `POST /mcp` request body and flushed the final SSE chunk in `benchmarks/load-test/main.go` to eliminate a Linux loopback `closeAfterReply` TCP reset flake in `TestLoadSmoke`.
+
 ## v6.4.1 — 2026-12-27
 
 ### Fixed

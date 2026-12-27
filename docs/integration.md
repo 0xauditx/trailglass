@@ -107,12 +107,30 @@ Follow the [rollout procedure](#safe-shadow-to-enforce-rollout-and-rollback) for
 Stop the demo or quickstart proxy to free ports 8080 and 8787. Start with one Shield process and an isolated origin. Check the generated identity settings, trusted proxies and decoy routes against that origin before routing real traffic. Keep external actions disabled.
 
 ```sh
-trailglass init --upstream http://127.0.0.1:9000 --mode shadow --credential-headers default --out ./tg-deploy
+trailglass init --preset api --upstream http://127.0.0.1:9000 --out ./tg-deploy
 trailglass doctor --runtime-config ./tg-deploy/runtime.json
-trailglass shield --runtime-config ./tg-deploy/runtime.json
+trailglass shield --runtime-config ./tg-deploy/runtime.json --budget-history-dir ./tg-deploy/history
 ```
 
-With `--credential-headers default`, Shield checks `Authorization` first, then `X-API-Key`. It derives a keyed reference from the first usable value. If Shield finds a session, it takes precedence over the credential for export budgets. The generated configuration selects the `sid` cookie by default. Match the header order and session settings to the way the origin authenticates requests.
+`--preset api` defaults to `mode: "shadow"`, `credential_headers: ["Authorization", "X-API-Key"]`, empty `session_cookie` (so incidental cookies do not shadow API credentials), and writes `rules/behaviors.json` with `block_scope: "route"` and `api_warning: "observe"`. Explicit CLI flags always override preset defaults. Without `--preset`, `init` keeps the legacy defaults (`session_cookie: "sid"`, `block_scope: "identity"`, `api_warning: "pow"`).
+
+### Review policy impact before enforcing
+
+With `--budget-history-dir DIR` enabled on `shield` (default off; bounded 4,096-event async writer, 64 MiB rotated segments up to `--budget-history-max-bytes`, default 1 GiB, `0700`/`0600`, `O_NOFOLLOW`), Trailglass records anonymized D10 metering facts and an auto-generated `routes.json` manifest (explicit `route_templates`, matched `route_overrides` prefixes or `unmapped` with independent HMAC `route_id`s—never raw paths, headers, cookies, IPs or bodies). After stopping Shield cleanly to seal the active segment, compare baseline vs candidate rules offline:
+
+```sh
+trailglass policy review \
+  --history ./tg-deploy/history \
+  --candidate-dir "$review/candidate" \
+  --fail-on-new-denial \
+  --require-complete
+```
+
+`policy review` replays baseline and candidate policies independently from raw metering facts using the shared D10 evaluator (`internal/budget`) and reports projected warnings, challenges, route limits (`429`), identity blocks (`403`), cross-route denials, newly blocked identities, additional records/bytes permitted and coverage completeness. Pass `--json` for output conforming to [policy_review.schema.json](../schemas/policy_review.schema.json), or `--fail-on-block`, `--fail-on-challenge`, `--fail-on-new-denial` and `--require-complete` for CI exit code `3`. You can also dry-test individual requests with your runtime's custom `route_templates` and identity settings offline:
+
+```sh
+trailglass rules test --runtime-config ./tg-deploy/runtime.json --path /api/customers --header "X-API-Key: sample" --json
+```
 
 ### Stage, review and publish rules
 
@@ -158,14 +176,14 @@ Mode changes are local to a process. Repeat on each replica and reconcile any ex
 
 ## Supply chain and artifact verification
 
-The [installer](../scripts/install.sh) checks the selected Linux or macOS archive against `SHA256SUMS` before extraction. For manual verification, choose a published [release](https://github.com/0xauditx/trailglass/releases) and use an authenticated GitHub CLI in an empty directory. The Linux amd64 example below uses v6.4.1 once published. Keep the version consistent across filenames and tags.
+The [installer](../scripts/install.sh) checks the selected Linux or macOS archive against `SHA256SUMS` before extraction. For manual verification, choose a published [release](https://github.com/0xauditx/trailglass/releases) and use an authenticated GitHub CLI in an empty directory. The Linux amd64 example below uses v6.5.0 once published. Keep the version consistent across filenames and tags.
 
 ```sh
 set -eu
-gh release view v6.4.1 --repo 0xauditx/trailglass --json assets --jq '.assets[].name'
-archive=trailglass_6.4.1_linux_amd64.tar.gz
-sbom=trailglass_6.4.1.spdx.json
-gh release download v6.4.1 --repo 0xauditx/trailglass -p "$archive" -p "$sbom" -p SHA256SUMS
+gh release view v6.5.0 --repo 0xauditx/trailglass --json assets --jq '.assets[].name'
+archive=trailglass_6.5.0_linux_amd64.tar.gz
+sbom=trailglass_6.5.0.spdx.json
+gh release download v6.5.0 --repo 0xauditx/trailglass -p "$archive" -p "$sbom" -p SHA256SUMS
 gh attestation verify SHA256SUMS --repo 0xauditx/trailglass
 for asset in "$archive" "$sbom"; do
   expected=$(awk -v file="$asset" '$2 == file {print $1}' SHA256SUMS)
@@ -182,8 +200,8 @@ For container deployments, verify the GHCR image separately and inspect the OCI 
 
 ```sh
 set -eu
-gh attestation verify oci://ghcr.io/0xauditx/trailglass:6.4.1 --repo 0xauditx/trailglass
-helm show values oci://ghcr.io/0xauditx/charts/trailglass --version 6.4.1
+gh attestation verify oci://ghcr.io/0xauditx/trailglass:6.5.0 --repo 0xauditx/trailglass
+helm show values oci://ghcr.io/0xauditx/charts/trailglass --version 6.5.0
 ```
 
 Compare the signing workflow and source revision with the intended release. Retain its **SPDX SBOM** (software bill of materials) with the verified digests for inventory and dependency review. Stop if any required asset or attestation is missing or mismatched. The SBOM checksum is covered by the attested manifest. The archive and image attestations cover their respective artifacts only. Review the chart and rendered manifests separately.
@@ -192,12 +210,12 @@ Compare the signing workflow and source revision with the intended release. Reta
 
 ### Kubernetes with Helm
 
-Inspect the [chart](../charts/trailglass/Chart.yaml) and [values](../charts/trailglass/values.yaml). Set `image.repository`, `image.tag` and `upstream` explicitly. The chart version and image tag are independent. For a digest pin, set `image.tag` to `6.4.1@sha256:<verified_digest>` and check the rendered image reference. The default two replicas run in shadow. Before switching multiple replicas to challenge or enforce, provide `keys.existingSecret` with key `keys.json` and a shared store such as `store.existingSecret` with key `store_url`. Use an existing Secret for authenticated stores.
+Inspect the [chart](../charts/trailglass/Chart.yaml) and [values](../charts/trailglass/values.yaml). Set `image.repository`, `image.tag` and `upstream` explicitly. The chart version and image tag are independent. For a digest pin, set `image.tag` to `6.5.0@sha256:<verified_digest>` and check the rendered image reference. The default two replicas run in shadow. Before switching multiple replicas to challenge or enforce, provide `keys.existingSecret` with key `keys.json` and a shared store such as `store.existingSecret` with key `store_url`. Use an existing Secret for authenticated stores.
 
 For a pinned OCI chart, review the upstream and secret references in your values file, then select the intended namespace in your Kubernetes context before installing.
 
 ```sh
-helm install trailglass oci://ghcr.io/0xauditx/charts/trailglass --version 6.4.1 -f values-production.yaml
+helm install trailglass oci://ghcr.io/0xauditx/charts/trailglass --version 6.5.0 -f values-production.yaml
 ```
 
 For a source checkout, render with `helm template trailglass ./charts/trailglass -f values-production.yaml` using your reviewed values file. Deploy with `helm upgrade --install trailglass ./charts/trailglass -f values-production.yaml`. Pod state uses `emptyDir`. The init container copies supplied keys and `rules.customPacks` at startup. Roll pods after changing those inputs.
@@ -506,11 +524,12 @@ The console previews selected active plans at the current watermark. Nginx outpu
 
 | Command | Purpose |
 |---|---|
-| `init` | Create a private deployment directory (`runtime.json`, `0600` `keys.json`, editable `rules/`) |
+| `init` | Create a private deployment directory (`runtime.json`, `0600` `keys.json`, editable `rules/`; pass `--preset api` for route-scoped `429` + `observe` API defaults) |
 | `doctor` | Pre-flight validator for config, rules, `0600` keys, Redis/Valkey ACL, TLS expiry and upstream decoy route probes |
-| `rules list` / `rules test` | Print active rule pack hash/limits or dry-test HTTP/JA4 metadata offline |
+| `rules list` / `rules test` | Print active rule pack hash/limits or dry-test HTTP/JA4 metadata offline (supports `--runtime-config` for custom route templates and identity scope) |
 | `learn` | Generate validated D10 route overrides from a shadow profile using the deployed `--rules-dir` |
-| `shield` | Inline HTTP/TLS reverse proxy (`--tls-cert`/`--tls-key` with `SIGHUP` hot-reload, `--audit-log FILE\|-`, `--console-listen`) |
+| `policy review` | Replay captured `--budget-history-dir` metering facts offline to compare baseline vs candidate enforce impact, newly blocked identities, exposure trade-off and CI gates |
+| `shield` | Inline HTTP/TLS reverse proxy (`--tls-cert`/`--tls-key` with `SIGHUP` hot-reload, `--audit-log FILE\|-`, `--budget-history-dir DIR`, `--console-listen`) |
 | `authorize` | Authorize gateway requests and accept response facts from a separate `/v1/observe` reporter |
 | `remediate` | Async Cloudflare Rules Lists, Nginx `geo`/`map`, CAEP session revocation and Slack/Feishu/webhook dispatcher (`--dry-run` default) |
 | `eval` | Run local TLS verification suite (`--compare` for Shadow vs Challenge-Only vs Enforce, `--json`, `--output FILE`) |

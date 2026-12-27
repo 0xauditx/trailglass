@@ -246,12 +246,7 @@ func ruleIdentityScope(req *http.Request, cfg shield.Config) enforce.Scope {
 
 func ruleLimits(rawPath string, templates []string, budget rules.ExfilBudget) (rules.Limits, string) {
 	route, _ := live.NormalizePathTemplate(rawPath, templates...)
-	limits, prefix := budget.Limits, ""
-	for _, o := range budget.RouteOverrides {
-		if len(o.PathPrefix) > len(prefix) && strings.HasPrefix(route, o.PathPrefix) {
-			limits, prefix = o.Limits, o.PathPrefix
-		}
-	}
+	prefix, limits := live.EffectiveLimitsForRoute(route, budget)
 	return limits, prefix
 }
 

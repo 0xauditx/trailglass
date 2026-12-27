@@ -85,8 +85,8 @@ Method and tool checks require a readable request body.
 
 ## Production rollout
 
-Start with one canary in `shadow`. Review legitimate exports, skipped inspections and proposed blocks.
-Test client behavior in `challenge` before switching to `enforce`.
+Bootstrap an API-friendly deployment (`shadow`, credential correlation, route-scoped `429` limits and observe-only API warnings) with `trailglass init --preset api --upstream http://127.0.0.1:9000 --out ./tg-deploy`.
+Capture bounded, privacy-safe metering history with `--budget-history-dir`, calibrate overrides with `trailglass learn` and run `trailglass policy review --history ./tg-deploy/history --candidate-dir ./review/candidate` to measure projected denials, cross-route impact and exposure trade-offs before switching to `enforce`.
 Follow the [rollout and rollback guide](docs/integration.md#safe-shadow-to-enforce-rollout-and-rollback) to stage rules and verify each replica.
 
 ## Supply chain and distribution
@@ -103,7 +103,8 @@ The [passive replay guide](docs/integration.md#optional-passive-telemetry-and-re
 ## Configuration and monitoring
 
 - [OpenAPI](schemas/openapi.yaml) · [Runtime configuration](schemas/runtime_config.schema.json) · [Behavior rules](schemas/behaviors.schema.json)
-- [Decision audit schema](schemas/decision_audit.schema.json) · [Grafana dashboard](deploy/grafana/trailglass-dashboard.json) · [Prometheus alerts](deploy/prometheus/alerts.yml)
+- [Decision audit schema](schemas/decision_audit.schema.json) · [Policy review schema](schemas/policy_review.schema.json)
+- [Grafana dashboard](deploy/grafana/trailglass-dashboard.json) · [Prometheus alerts](deploy/prometheus/alerts.yml)
 
 ## Reference
 
