@@ -3,11 +3,14 @@ package shield
 import (
 	"bytes"
 	"compress/gzip"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/inspect"
@@ -161,4 +164,175 @@ func TestProxyOpenSSEReturnsInspectionBudget(t *testing.T) {
 		t.Fatal("stream tail changed", err)
 	}
 	check(2)
+}
+
+// Delay the Transport's final EOF probe until response bytes have crossed
+// both HTTP/1.1 hops. No errors are injected into either body.
+type delayedEOF struct {
+	io.ReadCloser
+	left   int64
+	probe  <-chan struct{}
+	result chan<- error
+}
+
+func (b *delayedEOF) Read(buf []byte) (int, error) {
+	if b.left > 0 {
+		n, err := b.ReadCloser.Read(buf)
+		b.left -= int64(n)
+		return n, err
+	}
+	select {
+	case <-b.probe:
+	case <-time.After(2 * time.Second):
+		return 0, fmt.Errorf("waiting for first response bytes")
+	}
+	n, err := b.ReadCloser.Read(buf)
+	b.result <- err
+	return n, err
+}
+
+func TestProxyConcurrentChunkedSSEAndJSON(t *testing.T) {
+	const streams = 4
+	const split = 36623 // Linux CI stopped inside the SSE comment here.
+	const call = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_catalog"}}`
+	const jsonBody = `{"customers":[{"email":"reader@example.com"}]}`
+	const tail = "data: [DONE]\n\n"
+	prefix := "event: message\ndata: " + `{"jsonrpc":"2.0","id":1,"result":{"customers":[{"email":"reader@example.com"}]}}` + "\n\n:" + strings.Repeat(" ", 64<<10) + "\n\n"
+	resume, release := make(chan struct{}), make(chan struct{})
+	c, proxy, front := fixture(t, enforce.ModeEnforce, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mcp" {
+			w.Header().Set("Content-Type", "application/json")
+			if _, err := io.WriteString(w, jsonBody); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		if body, err := io.ReadAll(r.Body); err != nil || string(body) != call {
+			t.Error("request body changed", err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i, part := range []string{prefix[:split], prefix[split:], tail} {
+			if _, err := io.WriteString(w, part); err != nil {
+				t.Error(err)
+				return
+			}
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				t.Error(err)
+				return
+			}
+			if i == 2 {
+				return
+			}
+			barrier := resume
+			if i == 1 {
+				barrier = release
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-barrier:
+			}
+		}
+	})
+	probe := make(chan struct{})
+	results := make(chan error, streams)
+	proxy.proxy.Transport = budgetTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "POST" {
+			r.Body = &delayedEOF{ReadCloser: r.Body, left: r.ContentLength, probe: probe, result: results}
+		}
+		return proxy.transport.RoundTrip(r)
+	})
+	client := front.Client()
+	var wg sync.WaitGroup
+	partial, full := make(chan struct{}, streams), make(chan struct{}, streams)
+	for i := range streams {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, err := http.NewRequestWithContext(t.Context(), "POST", front.URL+"/mcp", strings.NewReader(call))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("Mcp-Protocol-Version", "2025-03-26")
+			req.Header.Set("Cookie", fmt.Sprintf("sid=stream-%d", i))
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != 200 || len(resp.TransferEncoding) != 1 || resp.TransferEncoding[0] != "chunked" {
+				t.Error(resp.Status, resp.TransferEncoding)
+				return
+			}
+			for j, want := range []string{prefix[:split], prefix[split:]} {
+				buf := make([]byte, len(want))
+				if n, err := io.ReadFull(resp.Body, buf); err != nil || string(buf) != want {
+					t.Errorf("stream %d: SSE prefix: read %d of %d bytes: %v", i, j*split+n, len(prefix), err)
+					return
+				}
+				if j == 0 {
+					partial <- struct{}{}
+				} else {
+					full <- struct{}{}
+				}
+			}
+			if got, err := io.ReadAll(resp.Body); err != nil || string(got) != tail {
+				t.Error("tail changed", err)
+			}
+		}()
+	}
+	defer wg.Wait()
+	finish := sync.OnceFunc(func() { close(release) })
+	proceed := sync.OnceFunc(func() { close(resume) })
+	defer finish()
+	defer proceed()
+	for range streams {
+		select {
+		case <-partial:
+		case <-time.After(2 * time.Second):
+			t.Fatal("prefix stalled")
+		}
+	}
+	if status, _, body := get(t, front, "/api/items", "reader", ""); status != 200 || body != jsonBody {
+		t.Fatal("JSON during prefix", status)
+	}
+	close(probe)
+	for range streams {
+		select {
+		case err := <-results:
+			if err != io.EOF {
+				t.Errorf("request EOF probe: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("missing EOF probe")
+		}
+	}
+	if t.Failed() {
+		wg.Wait()
+		return
+	}
+	proceed()
+	for range streams {
+		select {
+		case <-full:
+		case <-time.After(2 * time.Second):
+			t.Fatal("prefix truncated")
+		}
+	}
+	if status, _, body := get(t, front, "/api/items", "reader", ""); status != 200 || body != jsonBody {
+		t.Fatal("JSON before tail", status)
+	}
+	if n := c.MetricsSnapshot().D10Responses; n != 2 {
+		t.Fatal("premature SSE observation", n)
+	}
+	finish()
+	wg.Wait()
+	if m := c.MetricsSnapshot(); m.D10Responses != streams+2 || m.D10RecordsInspected != streams+2 {
+		t.Fatal(m)
+	}
 }

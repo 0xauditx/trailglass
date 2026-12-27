@@ -171,7 +171,18 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := context.WithValue(r.Context(), responseKey{}, responseTicket{f.Response(), a})
-	p.proxy.ServeHTTP(w, r.WithContext(ctx))
+	r = r.WithContext(ctx)
+	// The HTTP/1 Transport probes for EOF after sending Content-Length.
+	// A fast origin may already be streaming its response. Prevent net/http
+	// from draining and closing the inbound body under that final read,
+	// which would abort the upstream connection (golang/go#83619).
+	if r.ProtoMajor == 1 && r.ContentLength > 0 {
+		if err := http.NewResponseController(w).EnableFullDuplex(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			p.proxy.ErrorHandler(w, r, err)
+			return
+		}
+	}
+	p.proxy.ServeHTTP(w, r)
 }
 
 // Explicit weights take precedence over the wildcard. The transport has
