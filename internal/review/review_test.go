@@ -1,0 +1,140 @@
+package review
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/0xauditx/trailglass/internal/budget"
+	"github.com/0xauditx/trailglass/internal/enforce"
+	"github.com/0xauditx/trailglass/internal/history"
+	"github.com/0xauditx/trailglass/internal/rules"
+	embedded "github.com/0xauditx/trailglass/rules"
+)
+
+func capture(t *testing.T, fn func(*history.Writer, *rules.Snapshot)) string {
+	t.Helper()
+	pack, err := rules.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "history")
+	w, err := history.Open(history.Options{Dir: dir, Rules: pack, Mode: enforce.ModeShadow, PlanTTL: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := w.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	fn(w, pack)
+	return dir
+}
+
+func TestReviewUnmappedIndependentAndRawFacts(t *testing.T) {
+	dir := capture(t, func(w *history.Writer, pack *rules.Snapshot) {
+		client := enforce.Target{Tenant: "t", Scope: enforce.Session, Ref: "client"}
+		for i, route := range []string{"/api/one", "/api/two", "/api/one", "/api/two"} {
+			id := strconv.Itoa(i)
+			// Deliberately mislabel the recorded outcome. Only fact-based simulation
+			// should decide whether to charge the corresponding response.
+			d := enforce.DecisionRecord{Mode: enforce.ModeShadow, Action: enforce.ActionAllow, Outcome: "would_route_limit"}
+			if i == 0 {
+				d.Action = enforce.ActionBlock
+			}
+			f := budget.Facts{Method: "GET", API: true, Eligible: true, PoWPassed: i == 3}
+			w.Admit(id, client, route, f, false, true, pack, d)
+			w.Reserve(id, false, d)
+			n := 250
+			if i == 2 {
+				n = 1000
+			}
+			w.Settle(id, n, false)
+			w.Observe(id, history.Response{Records: n, Bytes: int64(n), Status: 200})
+		}
+	})
+	report, err := Run(Options{History: dir})
+	if err != nil || !report.Coverage.Complete || report.Coverage.Unmapped != 4 || report.Baseline.Allowed != 3 ||
+		report.Baseline.Challenged != 1 || report.Baseline.Records != 750 || report.Observed.Records != 1750 {
+		t.Fatal(report, err)
+	}
+}
+
+func TestReviewIncompleteCoverage(t *testing.T) {
+	for _, reason := range []string{"missing_responses", "dropped_events", "partial_inspection"} {
+		t.Run(reason, func(t *testing.T) {
+			dir := capture(t, func(w *history.Writer, pack *rules.Snapshot) {
+				w.Admit("id", enforce.Target{Tenant: "t", Scope: enforce.Session, Ref: "s"}, "/items", budget.Facts{Method: "GET"}, false, false, pack, enforce.DecisionRecord{Mode: enforce.ModeShadow, Action: enforce.ActionAllow})
+				if reason == "dropped_events" {
+					w.Drop()
+				}
+				if reason != "missing_responses" {
+					w.Observe("id", history.Response{Status: 200, Truncated: reason == "partial_inspection"})
+				}
+			})
+			report, err := Run(Options{History: dir})
+			if err != nil || report.Coverage.Complete || !slices.Equal(report.Coverage.Reasons, []string{reason}) {
+				t.Fatal(report, err)
+			}
+		})
+	}
+}
+
+func TestReviewNewPrefixRequiresMapping(t *testing.T) {
+	dir := capture(t, func(w *history.Writer, pack *rules.Snapshot) {
+		w.Admit("id", enforce.Target{Tenant: "t", Scope: enforce.Session, Ref: "s"}, "/api/private", budget.Facts{Method: "GET", PageSize: 4}, false, false, pack, enforce.DecisionRecord{Mode: enforce.ModeShadow, Action: enforce.ActionAllow})
+		w.Observe("id", history.Response{Status: 200, Records: 4})
+	})
+	b, err := embedded.Builtin.ReadFile("behaviors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rulesDir := t.TempDir()
+	raw := strings.NewReplacer(`"route_overrides": []`, `"route_overrides":[{"path_prefix":"/api/","challenge_records":1,"block_records":2,"challenge_pages":5,"block_pages":6}]`,
+		`"d10_exfil_budget": {`, `"d10_exfil_budget":{"block_scope":"route",`).Replace(string(b))
+	if err = os.WriteFile(filepath.Join(rulesDir, "behaviors.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pack, err := rules.Load(rulesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := Options{History: dir, Candidate: pack}
+	r, err := Run(o)
+	if err != nil || r.Coverage.Complete || !slices.Contains(r.Coverage.Reasons, "unresolved_route_override") {
+		t.Fatal(r, err)
+	}
+	b, err = os.ReadFile(filepath.Join(dir, "routes.json"))
+	var m history.Manifest
+	if err != nil || json.Unmarshal(b, &m) != nil || len(m.Routes) != 1 {
+		t.Fatal("missing manifest")
+	}
+	for key := range m.Routes {
+		m.Routes[key] = history.Mapping{Route: "/api/{name}", Source: history.Template}
+	}
+	o.Routes = filepath.Join(t.TempDir(), "routes.json")
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(o.Routes, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, err = Run(o)
+	if err != nil || !r.Coverage.Complete || r.Candidate.RouteLimited != 1 || r.Candidate.Records != 0 {
+		t.Fatal(r, err)
+	}
+	if err = os.WriteFile(o.Routes, []byte(`{"schema_version":"1.0","routes":{},"routes":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Run(o); !errors.Is(err, history.ErrInvalid) {
+		t.Fatal("duplicate field accepted")
+	}
+}

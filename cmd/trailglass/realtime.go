@@ -24,6 +24,7 @@ import (
 	"github.com/0xauditx/trailglass/internal/console"
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/gateway"
+	"github.com/0xauditx/trailglass/internal/history"
 	"github.com/0xauditx/trailglass/internal/live"
 	"github.com/0xauditx/trailglass/internal/remediate"
 	"github.com/0xauditx/trailglass/internal/rules"
@@ -37,6 +38,8 @@ func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, 
 	listen := "127.0.0.1:8790"
 	if command == "shield" {
 		listen = "127.0.0.1:8080"
+		f.StringVar(&r.BudgetHistoryDir, "budget-history-dir", "", "private directory for opt-in D10 history")
+		f.Int64Var(&r.BudgetHistoryMaxBytes, "budget-history-max-bytes", r.BudgetHistoryMaxBytes, "history retention in bytes (64 MiB to 1 TiB)")
 		f.BoolVar(&r.NormalizeAcceptEncoding, "normalize-accept-encoding", r.NormalizeAcceptEncoding, "negotiate inspectable gzip or identity responses")
 		f.StringVar(&r.Upstream, "upstream", "", "HTTP(S) origin")
 		f.StringVar(&r.UpstreamCAFile, "upstream-ca-file", "", "PEM root CA bundle for the HTTPS origin")
@@ -124,7 +127,7 @@ func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, 
 			return r, "", err
 		}
 	}
-	if !r.ValidStoreSource() || !r.ValidUpstreamTLS() || !r.ValidShutdown() {
+	if !r.ValidStoreSource() || !r.ValidUpstreamTLS() || !r.ValidShutdown() || !r.ValidHistory() || command != "shield" && r.BudgetHistoryDir != "" {
 		return r, "", invalid
 	}
 	return r, *networkKey, nil
@@ -265,6 +268,17 @@ func realtime(command string, args []string) (err error) {
 		Rules: snap, SyncedBlocks: synced, Budgets: db, StoreBackend: backend,
 		NetworkRemediation: r.NetworkRemediation,
 	}
+	if r.BudgetHistoryDir != "" {
+		opts.History, err = history.Open(history.Options{Dir: r.BudgetHistoryDir, MaxBytes: r.BudgetHistoryMaxBytes, Templates: r.RouteTemplates,
+			Rules: snap, Mode: opts.Mode, RouteCapacity: live.RouteCapacity(engineConfig), PlanTTL: engineConfig.PlanTTL.Std()})
+		if errors.Is(err, history.ErrInvalid) {
+			return invalid
+		}
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, opts.History.Close()) }()
+	}
 	var audit *auditlog.Logger
 	if r.AuditLog != "" {
 		audit, err = auditlog.Open(r.AuditLog)
@@ -359,6 +373,10 @@ func realtime(command string, args []string) (err error) {
 		publish = server.SetRules
 		mainServer = server.HTTP
 	}
+	if opts.History != nil {
+		addHistoryMetrics(metrics, opts.History)
+		addHistoryMetrics(review, opts.History)
+	}
 	return serveRealtime(ctx, mainServer, review, metrics, r, startup, func() {
 		if audit != nil && audit.Reopen() != nil {
 			fmt.Fprintln(os.Stderr, "trailglass: audit log reopen failed")
@@ -366,6 +384,21 @@ func realtime(command string, args []string) (err error) {
 		next, err := rules.Load(r.RulesDir)
 		if err != nil || !publish(next) || !c.SetRules(next) {
 			fmt.Fprintln(os.Stderr, "trailglass: rule reload rejected, previous rules retained")
+		}
+	})
+}
+
+// Append only to Prometheus responses on the two Shield listeners.
+// Keep the console's access checks, status codes and all other paths intact.
+func addHistoryMetrics(server *http.Server, h *history.Writer) {
+	if server == nil {
+		return
+	}
+	next := server.Handler
+	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r)
+		if r.URL.Path == "/metrics" && r.Method == http.MethodGet && strings.Contains(w.Header().Get("Content-Type"), "version=0.0.4") {
+			fmt.Fprintf(w, "# TYPE trailglass_live_budget_history_drops_total counter\ntrailglass_live_budget_history_drops_total %d\n", h.Dropped())
 		}
 	})
 }

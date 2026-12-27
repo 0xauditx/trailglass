@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/0xauditx/trailglass/schemas/policy_review.schema.json",
+  "title": "Trailglass D10 pre-enforcement policy review",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "observed": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "responses": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "records": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "requests",
+        "responses",
+        "records",
+        "bytes"
+      ]
+    },
+    "baseline": {
+      "$ref": "#/$defs/impact"
+    },
+    "candidate": {
+      "$ref": "#/$defs/impact"
+    },
+    "policy_changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path_prefix": {
+            "type": "string",
+            "minLength": 1
+          },
+          "before": {
+            "type": "string",
+            "minLength": 1
+          },
+          "after": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "field",
+          "before",
+          "after"
+        ]
+      }
+    },
+    "newly_denied_identities": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "additional_records_permitted": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "additional_bytes_permitted": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "dropped_events": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unmapped_requests": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing_responses": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reasons": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "complete",
+        "dropped_events",
+        "unmapped_requests",
+        "missing_responses",
+        "reasons"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "observed",
+    "baseline",
+    "policy_changes",
+    "newly_denied_identities",
+    "additional_records_permitted",
+    "additional_bytes_permitted",
+    "coverage"
+  ],
+  "$defs": {
+    "impact": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "allowed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "warnings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "challenged": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "route_limited": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "identity_blocked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cross_route_denials": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "budget_reached": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "affected_identities": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "records_permitted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_permitted": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "requests",
+        "allowed",
+        "warnings",
+        "challenged",
+        "route_limited",
+        "identity_blocked",
+        "cross_route_denials",
+        "budget_reached",
+        "affected_identities",
+        "records_permitted",
+        "bytes_permitted"
+      ]
+    }
+  }
+}

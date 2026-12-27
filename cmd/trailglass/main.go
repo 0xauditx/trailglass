@@ -64,6 +64,7 @@ Inline Protection & Operations
   remediate           Process decisions through remediation adapters
 
 Verification & Diagnostics
+  policy review       Preview export budget enforcement from local history
   demo                Run a replay demo or try live protection with --live
   eval                Evaluate detection scenarios and verify expectations
   bench               Benchmark the engine with synthetic traffic
@@ -126,6 +127,8 @@ func run(args []string) error {
 			return rulesCommand(args[1:], os.Stdout)
 		case "learn":
 			return learnCommand(args[1:])
+		case "policy":
+			return policyCommand(args[1:])
 		case "version":
 			if len(args) != 1 {
 				return invalid

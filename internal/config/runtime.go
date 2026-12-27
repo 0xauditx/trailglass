@@ -9,6 +9,12 @@ import (
 	"unicode/utf8"
 )
 
+const (
+	HistorySegmentBytes = 64 << 20
+	DefaultHistoryBytes = 1 << 30
+	MaxHistoryBytes     = 1 << 40
+)
+
 // RuntimeConfig is shared by shield and authorize. Listener defaults depend
 // on the selected command. File options contain paths, never key material.
 type RuntimeConfig struct {
@@ -28,6 +34,8 @@ type RuntimeConfig struct {
 	TLSCert                 string   `json:"tls_cert"`
 	TLSKey                  string   `json:"tls_key"`
 	StateDir                string   `json:"state_dir"`
+	BudgetHistoryDir        string   `json:"budget_history_dir,omitempty"`
+	BudgetHistoryMaxBytes   int64    `json:"budget_history_max_bytes,omitempty"`
 	AuditLog                string   `json:"audit_log,omitempty"`
 	StoreURL                string   `json:"store_url"`
 	StoreURLFile            string   `json:"store_url_file,omitempty"`
@@ -59,7 +67,11 @@ type RuntimeConfig struct {
 }
 
 func DefaultRuntime() RuntimeConfig {
-	return RuntimeConfig{Tenant: "local", Mode: "shadow", NormalizeAcceptEncoding: true, FailOpen: true, PoWDifficulty: 16, Adapter: "envoy", ShutdownTimeoutSeconds: 5}
+	return RuntimeConfig{BudgetHistoryMaxBytes: DefaultHistoryBytes, Tenant: "local", Mode: "shadow", NormalizeAcceptEncoding: true, FailOpen: true, PoWDifficulty: 16, Adapter: "envoy", ShutdownTimeoutSeconds: 5}
+}
+
+func (r RuntimeConfig) ValidHistory() bool {
+	return r.BudgetHistoryDir != "-" && r.BudgetHistoryMaxBytes >= HistorySegmentBytes && r.BudgetHistoryMaxBytes <= MaxHistoryBytes
 }
 
 func (r RuntimeConfig) ValidShutdown() bool {
@@ -85,20 +97,26 @@ func (r RuntimeConfig) ValidStoreSource() bool {
 		strings.HasPrefix(strings.ToLower(r.StoreURL), "rediss://")
 }
 
+// ValidJSONFields rejects duplicate, null or case-ambiguous object fields
+// before typed decoding. Only lower-case snake_case and digest keys are valid.
+func ValidJSONFields(data []byte) bool {
+	return utf8.Valid(data) && unique(json.NewDecoder(bytes.NewReader(data)), 0)
+}
+
 func LoadRuntime(r io.Reader) (RuntimeConfig, error) {
 	const limit = 1 << 20
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return RuntimeConfig{}, err
 	}
-	if len(data) > limit || !utf8.Valid(data) || !unique(json.NewDecoder(bytes.NewReader(data)), 0) {
+	if len(data) > limit || !ValidJSONFields(data) {
 		return RuntimeConfig{}, ErrInvalid
 	}
 	cfg := DefaultRuntime()
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
 	if d.Decode(&cfg) != nil || len(bytes.Trim(data[d.InputOffset():], " \n\r\t")) > 0 ||
-		!cfg.ValidStoreSource() || !cfg.ValidUpstreamTLS() || !cfg.ValidShutdown() {
+		!cfg.ValidStoreSource() || !cfg.ValidUpstreamTLS() || !cfg.ValidShutdown() || !cfg.ValidHistory() {
 		return RuntimeConfig{}, ErrInvalid
 	}
 	cfg.CredentialHeaders, err = NormalizeCredentialHeaders(cfg.CredentialHeaders)

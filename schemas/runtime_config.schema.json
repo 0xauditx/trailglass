@@ -30,6 +30,8 @@
     "tls_cert": { "type": "string" },
     "tls_key": { "type": "string" },
     "state_dir": { "type": "string" },
+    "budget_history_dir": { "$ref": "#/$defs/file", "default": "", "description": "Private Shield metering history directory. Empty disables capture." },
+    "budget_history_max_bytes": { "type": "integer", "minimum": 67108864, "maximum": 1099511627776, "default": 1073741824 },
     "audit_log": { "type": "string", "description": "Decision NDJSON file, - for stdout, or empty to disable." },
     "store_url": { "type": "string", "pattern": "^$|^[rR][eE][dD][iI][sS][sS]?://", "description": "Redis URL. Prefer store_url_file for credentials." },
     "store_url_file": { "$ref": "#/$defs/file", "description": "Redis URL file of at most 4096 bytes. TLS options require rediss." },
