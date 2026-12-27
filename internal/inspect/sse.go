@@ -77,9 +77,9 @@ func (s *sseScanner) dispatch() {
 		return
 	}
 	s.valid = true
-	s.dec = json.NewDecoder(bytes.NewReader(frame))
-	s.dec.UseNumber()
-	s.truncated = !s.value(0, &s.records, false, "")
+	var result Summary
+	s.scanJSON(frame, &result)
+	s.truncated = result.Truncated
 	s.dec = nil
 	s.stopped = s.truncated || s.tokens == maxTokens
 }
@@ -94,12 +94,25 @@ func (s *sseScanner) snapshot() Summary {
 
 func (s *sseScanner) result(truncated bool) prefixResult {
 	before := s.snapshot()
-	if truncated || len(s.buf) == 0 {
+	if len(s.buf) == 0 {
 		before.Truncated = before.Truncated || truncated
 		return prefixResult{Summary: before}
 	}
 	if len(s.buf) > s.lineStart {
 		s.endLine()
+	}
+	// An unfinished MCP frame can already contain complete business rows.
+	// A complete event missing only its delimiter still requires clean EOF.
+	frame := bytes.TrimSpace(s.buf)
+	if m := inspectEnvelopeResult(frame); m != nil && !json.Valid(frame) {
+		var result Summary
+		s.decodeJSON(bytes.NewReader(frame), &result, m)
+		s.valid, s.truncated, s.dec = true, true, nil
+		return prefixResult{Summary: s.snapshot()}
+	}
+	if truncated {
+		before.Truncated = true
+		return prefixResult{Summary: before}
 	}
 	s.dispatch()
 	return prefixResult{Summary: s.snapshot(), beforeEOF: &before}

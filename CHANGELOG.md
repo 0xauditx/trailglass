@@ -2,6 +2,24 @@
 
 This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). It highlights user-visible changes and upgrade decisions. Release dates follow the repository’s Git tags.
 
+## v6.10.0 — 2026-12-27
+
+### Added
+
+- **MCP Export Accounting (`internal/inspect/mcp.go`)**: Added JSON-RPC 2.0 gated response inspection for standard MCP 2025-06 payloads across direct JSON, gzip JSON and Streamable HTTP SSE (`text/event-stream`):
+  - Counts business records inside `result.structuredContent` (standalone business JSON root honoring `collection_keys`, `$.value[]`, `$.hits.hits[]` and GraphQL `edges`/`nodes`), serialized JSON `result.content[].text`, embedded `type: "resource"` blocks and `result.contents[]` (`application/json`, `application/*+json`, NDJSON and `text/csv` including `header=absent`).
+  - Enforces wire-order-independent structured-first precedence when both `structuredContent` and `content[].text` are returned, preventing double-counting.
+  - Shares the parent scanner's bounded prefix (64 KiB raw / 256 KiB gzip), global memory limiter (16 MiB), token cap (16,384) and depth cap (32), recovering complete records from mid-string clipped prefixes while signaling `Truncated: true` honestly to `profile`, `learn` and `policy review`.
+  - Leaves non-JSON-RPC REST APIs containing `content`/`contents` keys and non-data blocks (plain prose, images, audio, base64 blobs) untouched.
+- **Shared-store MCP export reservation eligibility**: Added explicit `mcp_export` / `mcp_non_export` signals (`internal/budget/decision.go`, `internal/live/behavior.go`) so `POST /mcp` `tools/call` and `resources/read` participate in shared Redis/Valkey/File budget reservation and settlement while control calls (`initialize`, `ping`, `tools/list`, `resources/list`, notifications) do not consume export reservations.
+- **Bumped `history.InspectionVersion` to `"3"`**: Legacy `"1"` and `"2"` captures remain readable and flag `inspection_semantics_changed` under `--require-complete`.
+- **Expanded external real-client lab & differential parity tests**: Added MCP 2025-06 SSE (`read_structured` and `read_text`) verification to `benchmarks/real-world-lab/run_lab.py` (12/12 PASS) and extended `TestPolicyReviewDifferential`, route-429 isolation, temporary route-allowance + D11 independence, and shared-store MCP settlement tests.
+
+### Fixed
+
+- Isolated the strict `1ms` p99 gate in `TestDecideLatency` to non-race builds (`internal/integration/latency_norace_test.go`, `latency_race_test.go`) while keeping the full 10,000-call functional check under `-race`, eliminating noisy-VM `-race` CI jitter.
+- Updated `docs/integration.md` to document `POST`/`DELETE /api/operator/route-allowances`, the 256-row `?filter=allowed` cap, `--credential-headers` in the `authorize` example, and accurate body-off Nginx/Traefik MCP inspection limits.
+
 ## v6.9.0 — 2026-12-27
 
 ### Added

@@ -1,4 +1,4 @@
-# Copy to .github/workflows/ after v6.9.0 is published.
+# Copy to .github/workflows/ to gate policy PRs with Trailglass policy review.
 # On the base branch, put one sealed synthetic shadow capture (routes.json
 # and tg-budget-*.ndjson) in testdata/shadow-history/. Keep production data private.
 name: Trailglass policy review
@@ -39,7 +39,7 @@ jobs:
         shell: bash
         working-directory: ${{ runner.temp }}
         run: |
-          version=6.9.0
+          version=6.10.0
           archive="trailglass_${version}_linux_amd64.tar.gz"
           url="https://github.com/0xauditx/trailglass/releases/download/v$version"
           for file in SHA256SUMS "$archive"; do

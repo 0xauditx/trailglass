@@ -202,14 +202,14 @@ Mode changes are local to a process. Repeat on each replica and reconcile any ex
 
 ## Supply chain and artifact verification
 
-The [installer](../scripts/install.sh) checks the selected Linux or macOS archive against `SHA256SUMS` before extraction. For manual verification, choose a published [release](https://github.com/0xauditx/trailglass/releases) and use an authenticated GitHub CLI in an empty directory. The Linux amd64 example below uses v6.9.0. Keep the version consistent across filenames and tags.
+The [installer](../scripts/install.sh) checks the selected Linux or macOS archive against `SHA256SUMS` before extraction. For manual verification, choose a published [release](https://github.com/0xauditx/trailglass/releases) and use an authenticated GitHub CLI in an empty directory. The Linux amd64 example below uses v6.10.0. Keep the version consistent across filenames and tags.
 
 ```sh
 set -eu
-gh release view v6.9.0 --repo 0xauditx/trailglass --json assets --jq '.assets[].name'
-archive=trailglass_6.9.0_linux_amd64.tar.gz
-sbom=trailglass_6.9.0.spdx.json
-gh release download v6.9.0 --repo 0xauditx/trailglass -p "$archive" -p "$sbom" -p SHA256SUMS
+gh release view v6.10.0 --repo 0xauditx/trailglass --json assets --jq '.assets[].name'
+archive=trailglass_6.10.0_linux_amd64.tar.gz
+sbom=trailglass_6.10.0.spdx.json
+gh release download v6.10.0 --repo 0xauditx/trailglass -p "$archive" -p "$sbom" -p SHA256SUMS
 gh attestation verify SHA256SUMS --repo 0xauditx/trailglass
 for asset in "$archive" "$sbom"; do
   expected=$(awk -v file="$asset" '$2 == file {print $1}' SHA256SUMS)
@@ -226,8 +226,8 @@ For container deployments, verify the GHCR image separately and inspect the OCI 
 
 ```sh
 set -eu
-gh attestation verify oci://ghcr.io/0xauditx/trailglass:6.9.0 --repo 0xauditx/trailglass
-helm show values oci://ghcr.io/0xauditx/charts/trailglass --version 6.9.0
+gh attestation verify oci://ghcr.io/0xauditx/trailglass:6.10.0 --repo 0xauditx/trailglass
+helm show values oci://ghcr.io/0xauditx/charts/trailglass --version 6.10.0
 ```
 
 Compare the signing workflow and source revision with the intended release. Retain its **SPDX SBOM** (software bill of materials) with the verified digests for inventory and dependency review. Stop if any required asset or attestation is missing or mismatched. The SBOM checksum is covered by the attested manifest. The archive and image attestations cover their respective artifacts only. Review the chart and rendered manifests separately.
@@ -236,12 +236,12 @@ Compare the signing workflow and source revision with the intended release. Reta
 
 ### Kubernetes with Helm
 
-Inspect the [chart](../charts/trailglass/Chart.yaml), [values](../charts/trailglass/values.yaml) and the API rollout starter [examples/helm/values-api.yaml](../examples/helm/values-api.yaml) (preconfigured with `shadow`, `credentialHeaders`, `routeTemplates`, optional `budgetHistory`, `block_scope: "route"` and `api_warning: "observe"`). Set `image.repository`, `image.tag` and `upstream` explicitly. The chart version and image tag are independent. For a digest pin, set `image.tag` to `6.9.0@sha256:<verified_digest>` and check the rendered image reference. The default two replicas run in shadow. Before switching multiple replicas to challenge or enforce, provide `keys.existingSecret` with key `keys.json` and a shared store such as `store.existingSecret` with key `store_url`. Use an existing Secret for authenticated stores.
+Inspect the [chart](../charts/trailglass/Chart.yaml), [values](../charts/trailglass/values.yaml) and the API rollout starter [examples/helm/values-api.yaml](../examples/helm/values-api.yaml) (preconfigured with `shadow`, `credentialHeaders`, `routeTemplates`, optional `budgetHistory`, `block_scope: "route"` and `api_warning: "observe"`). Set `image.repository`, `image.tag` and `upstream` explicitly. The chart version and image tag are independent. For a digest pin, set `image.tag` to `6.10.0@sha256:<verified_digest>` and check the rendered image reference. The default two replicas run in shadow. Before switching multiple replicas to challenge or enforce, provide `keys.existingSecret` with key `keys.json` and a shared store such as `store.existingSecret` with key `store_url`. Use an existing Secret for authenticated stores.
 
 For a pinned OCI chart, review the upstream and secret references in your values file, then select the intended namespace in your Kubernetes context before installing.
 
 ```sh
-helm install trailglass oci://ghcr.io/0xauditx/charts/trailglass --version 6.9.0 -f examples/helm/values-api.yaml
+helm install trailglass oci://ghcr.io/0xauditx/charts/trailglass --version 6.10.0 -f examples/helm/values-api.yaml
 ```
 
 For a source checkout, render with `helm template trailglass ./charts/trailglass -f values-production.yaml` using your reviewed values file. Deploy with `helm upgrade --install trailglass ./charts/trailglass -f values-production.yaml`. Pod state uses `emptyDir`. The init container copies supplied keys and `rules.customPacks` at startup. Roll pods after changing those inputs.
@@ -276,12 +276,15 @@ Open the numeric loopback URL. The local operator token is printed once to stder
 | Route | Contract |
 |---|---|
 | `GET /api/live/snapshot` | Current mode, revision, per-detector hit counts (`detector_hits`), D10 skip counts, latency histogram, decision and evidence history, blocks, recent operator records and adapter receipts. The original `/v1/snapshot` path remains available |
-| `GET /api/live/budgets` | Up to 64 client and route rows observed on this instance, with window totals, limits, last outcome, retry guidance, `observed_at` and dropped updates |
+| `GET /api/live/budgets` | Default views return up to 64 client and route rows observed on this instance, with window totals, limits, last outcome, retry guidance, `observed_at` and dropped updates |
+| `GET /api/live/budgets?filter=allowed` | Up to 256 active route allowances on this instance |
 | `GET /api/live/profile` | Live D10 per-route baseline percentiles excluding D10-exempt traffic (`P50`/`P95`/`P99`/`Max` records, max pages and skipped responses) consumed by `trailglass learn` and the War-Room exporter |
 | `GET /api/live/events` | SSE refresh notifications. Read a new snapshot on each update. Maximum 32 subscribers |
 | `POST /api/operator/mode` | JSON containing `revision` and `mode` set to `shadow`, `challenge` or `enforce` |
 | `POST /api/operator/blocks` | `revision`, `scope`, `target_ref`, `ttl_seconds` (1–86400) and an opaque `reason` code |
 | `DELETE /api/operator/blocks` | `revision`, `scope` and `target_ref`. Removes the local block and requests cancellation and reversible cleanup |
+| `POST /api/operator/route-allowances` | Send `revision`, `rules_hash`, `client_ref`, `route_template`, `ttl_seconds` (60–86400) and an opaque `reason` code. Pauses D10 export limits for one eligible client and route on this instance. D11 stays active |
+| `DELETE /api/operator/route-allowances` | Send `revision` and `allowance_id` to revoke the allowance |
 | `POST /api/operator/allowlist` | Same fields as block creation, reason optional. Temporarily exempts a target from sweep, toolchain and budget checks. Remove existing blocks separately |
 | `GET /metrics`, `GET /healthz`, `GET /readyz` | Low-cardinality Prometheus metrics (`trailglass_live_detector_hits_total`, `trailglass_live_d10_records_inspected_total`, `trailglass_live_d10_responses_skipped_total`, `trailglass_live_upstream_errors_total`, `trailglass_live_decide_duration_seconds_bucket`, `trailglass_live_audit_log_drops_total`), liveness (`/healthz`), and drain-aware readiness (`/readyz` returns `503 draining` immediately on `SIGTERM` during `--drain-delay`). Import [deploy/grafana/trailglass-dashboard.json](../deploy/grafana/trailglass-dashboard.json) and [deploy/prometheus/alerts.yml](../deploy/prometheus/alerts.yml) |
 
@@ -296,8 +299,10 @@ Every mutation requires `X-Trailglass-Operator`, a matching `Origin` and, when s
 | `trailglass shield` | Inline reverse proxy with native TLS JA4 fingerprinting and optional simulated writes | Streaming records and bytes for JSON, CSV, NDJSON and JSON-framed SSE, including gzip | Route traffic through Shield. No origin code changes. Terminate client TLS here for original JA4. |
 | [Go HTTP middleware](../examples/middleware-go/gateway.go) | Inline authorization before the handler | Streaming JSON/gzip record and byte inspection with asynchronous `/v1/observe` | Integrate the wrapper into the Go application and monitor dropped reports. |
 | [Envoy ext_authz + Lua](../examples/envoy/ext_authz_observe.yaml) | Request authorization through [ext_authz](../examples/envoy/ext_authz.yaml) | **Byte-only** asynchronous `/v1/observe` with status | Set `challenge_bytes` and `block_bytes` for Envoy-only D10. Record counts need a custom filter or application instrumentation. |
-| [Nginx auth_request](../examples/nginx/auth_request.conf) | D05–D09 request signals, D11 header/path signals and active blocks | No built-in response observation | Add external `/v1/observe` instrumentation for response-aware D10. |
-| [Traefik ForwardAuth](../examples/traefik/forward_auth.yaml) | D05–D09 request signals, D11 header/path signals and active blocks | No built-in response observation | Add external `/v1/observe` instrumentation for response-aware D10. |
+| [Nginx auth_request](../examples/nginx/auth_request.conf) | D05–D09 request signals and active blocks | No built-in response observation | Add external `/v1/observe` instrumentation for response-aware D10. |
+| [Traefik ForwardAuth](../examples/traefik/forward_auth.yaml) | D05–D09 request signals and active blocks | No built-in response observation | Add external `/v1/observe` instrumentation for response-aware D10. |
+
+The Nginx and Traefik examples disable request body forwarding. Authorize cannot inspect MCP JSON-RPC methods or tool names in these configurations, so D11 body checks and MCP export reservations require an integration that sends the request body.
 
 The pending request map is local to each `authorize` process, even with shared Redis. D05 denial counts and D08 error counts also require response status. See [response observation](#response-observation) for callback routing and [inspection limits](limitations.md) for supported formats.
 
@@ -306,8 +311,10 @@ The pending request map is local to each `authorize` process, even with shared R
 ```sh
 trailglass authorize --listen 127.0.0.1:8790 --adapter envoy \
   --trusted-proxies 127.0.0.1/32 --token-file gateway.token \
-  --mode shadow --decoy-paths default
+  --credential-headers default --mode shadow --decoy-paths default
 ```
+
+Use `--credential-headers default` for Authorization and X-API-Key. For a single header, use `--credential-headers X-API-Key`. The singular `--credential-header` flag is unsupported.
 
 Render the credential placeholder only into a protected deployment copy. Use one of [Envoy HTTP ext_authz](../examples/envoy/ext_authz.yaml), [Nginx auth_request](../examples/nginx/auth_request.conf) or [Traefik ForwardAuth](../examples/traefik/forward_auth.yaml). Each example targets the matching suffix below `/v1/authorize`. All three share the same private service protocol. The gateway must overwrite original path, method, protocol and client address metadata and remove client-supplied internal headers. Keep `X-Trailglass-Auth: Bearer <GATEWAY_TOKEN>` on the authorization hop only. This preserves client Authorization for honey-key detection. A dedicated header takes precedence even if invalid. The original Authorization-only gateway credential is still supported.
 

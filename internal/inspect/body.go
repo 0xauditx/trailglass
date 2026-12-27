@@ -101,10 +101,14 @@ func skipReason(resp *http.Response, t string) string {
 	case "text/csv", "application/x-ndjson", "application/ndjson", "text/event-stream":
 		return ""
 	}
-	if t != "application/json" && !(strings.HasPrefix(t, "application/") && strings.HasSuffix(t, "+json") && len(t) > len("application/+json")) {
+	if !isJSON(t) {
 		return "non_json"
 	}
 	return ""
+}
+
+func isJSON(t string) bool {
+	return t == "application/json" || strings.HasPrefix(t, "application/") && strings.HasSuffix(t, "+json") && len(t) > len("application/+json")
 }
 
 func encoding(h http.Header) string {

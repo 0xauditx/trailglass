@@ -109,13 +109,24 @@ class Handler(BaseHTTPRequestHandler):
             if post and url.path == "/mcp":
                 if compressed and query == {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}:
                     return self.reply({"jsonrpc": "2.0", "id": 1, "result": {"tools": []}}, compress=True)
-                if compressed and query == {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "read_catalog"}}:
-                    sse = ("event: message\n"
-                           'data: {"jsonrpc":"2.0","id":2,"result":{"items":['
-                           '{"id":1,"email":"demo1@example.invalid"},'
-                           '{"id":2,"email":"demo2@example.invalid"},'
-                           '{"id":3,"email":"demo3@example.invalid"}]}}\n\n'
-                           "data: [DONE]\n\n").encode()
+                calls = {2: "read_catalog", 3: "read_structured", 4: "read_text"}
+                for request_id, name in calls.items():
+                    if not compressed or query != {"jsonrpc": "2.0", "id": request_id,
+                                                   "method": "tools/call", "params": {"name": name}}:
+                        continue
+                    rows = [{"id": i, "email": f"demo{i}@example.invalid"} for i in range(1, 4)]
+                    result = {"items": rows}
+                    if request_id != 2:
+                        if self.headers.get("Mcp-Protocol-Version") != "2025-06-18":
+                            return self.reply({"error": "Missing protocol version"}, 400)
+                        payload = {"value": rows}
+                        text = json.dumps(payload, separators=(",", ":"))
+                        result = {"content": [{"type": "text", "text": text}]}
+                        if name == "read_structured":
+                            result["structuredContent"] = payload
+                    envelope = {"jsonrpc": "2.0", "id": request_id, "result": result}
+                    frame = json.dumps(envelope, separators=(",", ":"))
+                    sse = f"event: message\ndata: {frame}\n\ndata: [DONE]\n\n".encode()
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                     self.send_header("Content-Encoding", "gzip")
@@ -123,7 +134,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header("Content-Length", str(len(gz)))
                     self.end_headers()
                     self.wfile.write(gz)
-                    self.server.records += 3
+                    self.server.records += len(rows)
                     return
                 return self.reply({"error": "Unsupported operation"}, 400)
             if not post:

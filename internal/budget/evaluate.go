@@ -19,6 +19,8 @@ type Facts struct {
 	GraphQLIntrospection bool   `json:"graphql_introspection"`
 	GraphQLAliases       int    `json:"graphql_aliases"`
 	API                  bool   `json:"api"`
+	MCPExport            bool   `json:"mcp_export,omitempty"`
+	MCPNonExport         bool   `json:"mcp_non_export,omitempty"`
 }
 
 type BudgetKind string

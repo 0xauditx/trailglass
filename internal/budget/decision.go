@@ -31,6 +31,11 @@ func (d Decision) CheckLedger(denial BudgetDenial) bool {
 }
 
 func (r Facts) Metered(prefix string) bool {
+	// Route overrides can also match MCP control messages. Only exports
+	// should acquire a lease, including when replaying a changed override.
+	if r.MCPExport || r.MCPNonExport {
+		return r.Method == "POST" && r.MCPExport
+	}
 	return (r.Method == "GET" || r.Method == "POST") && (r.API || prefix != "")
 }
 

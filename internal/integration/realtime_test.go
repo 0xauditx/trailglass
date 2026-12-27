@@ -473,6 +473,11 @@ func measure(t testing.TB, c *live.Coordinator, ctx context.Context) time.Durati
 }
 func TestDecideLatency(t *testing.T) {
 	c := coordinator(t)
+	if enforceDecideLatency {
+		for range 500 {
+			measure(t, c, t.Context())
+		}
+	}
 	times := make([]time.Duration, 10000)
 	for i := range times {
 		times[i] = measure(t, c, t.Context())
@@ -480,7 +485,7 @@ func TestDecideLatency(t *testing.T) {
 	slices.Sort(times)
 	p99 := times[9899]
 	t.Logf("local Decide p99 = %s (n=%d)", p99, len(times))
-	if p99 > time.Millisecond {
+	if enforceDecideLatency && p99 > time.Millisecond {
 		t.Fatal("local Decide p99 exceeds 1 ms")
 	}
 }

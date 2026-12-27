@@ -221,3 +221,9 @@ func TestRedisJournalDiscontinuity(t *testing.T) {
 	m.mu.Unlock()
 	check(3, nil) // flushed database
 }
+
+// MockRedisClient shares the package's RESP fixture with external store tests.
+func MockRedisClient(t *testing.T) *Redis {
+	t.Helper()
+	return startRedis(t).client(t)
+}

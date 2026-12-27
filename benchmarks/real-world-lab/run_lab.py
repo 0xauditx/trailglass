@@ -270,6 +270,8 @@ def verify_enterprise(port, metrics, origin):
         for path, body, expected in steps:
             if body:
                 headers.update({"Content-Type": "application/json", "Content-Encoding": "gzip"})
+            if path == "/mcp":
+                headers.update({"Mcp-Protocol-Version": "2025-06-18", "Accept": "application/json, text/event-stream"})
             status, ms, data = request(port, tool, path, headers, body)
             ok = status == expected and (status != 200 or data == expected_body)
             samples.append(dict(status=status, expected=expected, ok=ok, ms=ms))
@@ -314,6 +316,18 @@ def verify_enterprise(port, metrics, origin):
     verify("Streamable HTTP MCP SSE", "python3", "mcp-sse",
            [("/mcp", sse_call, 200), ("/mcp", sse_call, 200), ("/mcp", sse_call, 403)],
            sse_body, records=6, detector="d10_exfil_blocks")
+    # Each export delivers three rows. The structured result also carries
+    # the 2025-06 compatibility mirror and must still need two deliveries.
+    payload = {"value": [{"id": i, "email": f"demo{i}@example.invalid"} for i in range(1, 4)]}
+    for request_id, name in [(3, "read_structured"), (4, "read_text")]:
+        call = json.dumps(dict(rpc, id=request_id, method="tools/call", params={"name": name}))
+        result = {"content": [{"type": "text", "text": json.dumps(payload, separators=(",", ":"))}]}
+        if name == "read_structured":
+            result["structuredContent"] = payload
+        frame = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result}, separators=(",", ":"))
+        verify(f"MCP 2025-06 SSE · {name}", "python3", name,
+               [("/mcp", call, code) for code in (200, 200, 403)],
+               f"event: message\ndata: {frame}\n\ndata: [DONE]\n\n", records=6, detector="d10_exfil_blocks")
     verify("GET GraphQL · normal / aliases", "curl", "gql-get",
            [("/graphql?" + urlencode({"query": query}), "", code)
             for query, code in [(DASHBOARD_QUERY, 200), (aliases, 403)]], dashboard, detector="D10")

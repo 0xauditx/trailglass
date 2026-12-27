@@ -1,6 +1,8 @@
 package budget
 
 import (
+	"bytes"
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -326,5 +328,23 @@ func TestAfterReserve(t *testing.T) {
 	}
 	if denial.Kind != BudgetRecords || denial.RetryAfter != 4*time.Second {
 		t.Fatal(denial)
+	}
+}
+
+func TestMCPMeteringFacts(t *testing.T) {
+	for _, f := range []Facts{
+		{Method: "POST"},
+		{Method: "POST", MCPExport: true},
+		{Method: "POST", MCPNonExport: true},
+	} {
+		wire, err := json.Marshal(f)
+		if err != nil || bytes.Contains(wire, []byte(`"mcp_export"`)) != f.MCPExport {
+			t.Fatal("unexpected export flag", string(wire), err)
+		}
+		var replay Facts
+		if err := json.Unmarshal(wire, &replay); err != nil || replay != f ||
+			replay.Metered("") != f.MCPExport || replay.Metered("/mcp") == f.MCPNonExport {
+			t.Fatal("route override changed eligibility", replay, err)
+		}
 	}
 }

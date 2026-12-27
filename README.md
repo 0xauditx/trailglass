@@ -77,9 +77,9 @@ Shield and the Go middleware count records and bytes. The Envoy Lua example repo
 Nginx and Traefik need a separate response reporter.
 See the [full gateway matrix](docs/integration.md#gateway-capability-matrix) and [callback routing](docs/integration.md#response-observation).
 
-## MCP tool budgets
+## MCP tool & export budgets
 
-Set limits on tool calls and flag sensitive tools in [behaviors.json](rules/behaviors.json).
+D11 limits tool-call rates and flags sensitive tools in [behaviors.json](rules/behaviors.json), while D10 meters business records returned inside MCP `result.structuredContent`, serialized JSON `result.content[].text` and `result.contents[]` (JSON, NDJSON and CSV) over JSON, gzip and Streamable HTTP SSE without double-counting dual structured + text payloads.
 [Test a JSON-RPC request offline](docs/integration.md#mcp-and-json-rpc-20-rules) before deploying.
 Method and tool checks require a readable request body.
 

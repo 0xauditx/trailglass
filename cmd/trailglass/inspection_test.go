@@ -314,7 +314,7 @@ func TestShieldCollectionMode(t *testing.T) {
 		if keys == nil {
 			defaultHash = h.CollectionHash
 		}
-		if h.InspectionVersion != "2" || (h.CollectionHash == defaultHash) != (len(keys) == 0) {
+		if h.InspectionVersion != "3" || (h.CollectionHash == defaultHash) != (len(keys) == 0) {
 			t.Fatal("collection mode not reflected in history")
 		}
 		c, err := live.New(live.Options{Rules: pack, Timeout: time.Second})

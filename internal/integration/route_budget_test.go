@@ -236,3 +236,77 @@ func TestConcurrentExportsDoNotBlockPendingUsage(t *testing.T) {
 		t.Fatal("pending lease treated as delivered", first.Counters, final.Counters, blocks.Load())
 	}
 }
+
+const catalogCall = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_catalog"}}`
+
+func TestMCPRouteBudgetAndAllowance(t *testing.T) {
+	pack := overridePack(t, "behaviors.json", `"d10_exfil_budget": {`, `"d10_exfil_budget": {"block_scope":"route","api_warning":"observe",`)
+	db := store.NewMemory(32)
+	t.Cleanup(func() { db.Close() })
+	c := waveCoordinator(t, live.Options{Rules: pack, Mode: enforce.ModeEnforce, Budgets: db})
+	c.EnableBudgetView()
+	var hits atomic.Int32
+	rows := "[" + strings.Repeat("{},", 499) + "{}]"
+	event := "event: message\ndata: " + `{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"value":` + rows + `},"content":[{"type":"text","text":"` + rows + `"}]}}` + "\n\n"
+	s, _ := waveProxy(t, c, shield.Config{Rules: pack, CredentialHeaders: []string{"X-API-Key"}, Templates: []string{"/mcp", "/api/orders"}}, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/api/orders" {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, "[]")
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, event)
+	})
+	call := func(key, body string, want int) http.Header {
+		t.Helper()
+		r, err := http.NewRequestWithContext(t.Context(), "POST", s.URL+"/mcp", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		r.Header.Set("Mcp-Protocol-Version", "2025-06-18")
+		r.Header.Set("X-API-Key", key)
+		resp, err := s.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != want || want == 200 && string(data) != event {
+			t.Fatal(resp.StatusCode, want, err)
+		}
+		return resp.Header
+	}
+	call("a", catalogCall, 200)
+	if h := call("a", strings.Replace(catalogCall, "read_catalog", "read_orders", 1), 429); h.Get("Retry-After") == "" || h.Get("X-Trailglass-Budget-Unit") != "records" || hits.Load() != 1 {
+		t.Fatal("denial did not isolate the HTTP route", h, hits.Load())
+	}
+	if c.Snapshot().Counters["d10_records_inspected"] != 500 {
+		t.Fatal("incorrect export total")
+	}
+	b := c.Budgets()
+	if len(b.Rows) != 1 || !b.Rows[0].CanAllow || b.Rows[0].RecordsObserved != 500 {
+		t.Fatal(b)
+	}
+	call("b", catalogCall, 200)
+	expectHTTP(t, s, "GET", "/api/orders", "", map[string]string{"X-API-Key": "a"}, 200)
+	a, err := c.CreateRouteAllowance("local", b.RulesHash, b.Rows[0].ClientRef, "/mcp", "incident_review", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call("a", catalogCall, 200)
+	batch := "[" + strings.Repeat(catalogCall+",", 20) + catalogCall + "]"
+	call("a", batch, 403)
+	if hits.Load() != 4 || c.Snapshot().DetectorHits["D11"] != 1 {
+		t.Fatal("D11 did not remain active", hits.Load())
+	}
+	if _, err := c.RevokeRouteAllowance("local", a.AllowanceID); err != nil {
+		t.Fatal(err)
+	}
+	call("a", catalogCall, 429)
+	if m := c.MetricsSnapshot(); m.D10SettlementErrors != 0 || m.Degraded != 0 || m.RouteAllowanceHits != 2 || hits.Load() != 4 {
+		t.Fatal(m)
+	}
+}

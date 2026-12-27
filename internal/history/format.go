@@ -22,7 +22,7 @@ import (
 
 const (
 	Version           = "1.0"
-	InspectionVersion = "2"
+	InspectionVersion = "3"
 	CaptureHeader     = "capture_header"
 	RequestAdmit      = "request_admit"
 	LedgerReserve     = "ledger_reserve"

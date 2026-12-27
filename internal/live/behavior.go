@@ -188,11 +188,18 @@ func limitsFor(route string, e rules.ExfilBudget) rules.Limits {
 }
 
 func (r RequestFacts) budgetFacts() budget.Facts {
-	return budget.Facts{Method: r.Method, PaginationStep: r.PaginationStep, PageSize: r.PageSize, BrowserNavigation: r.BrowserNavigation,
-		Eligible: r.IsChallengeEligible, PoWPassed: r.PoWPassed, GraphQLIntrospection: r.GraphQLIntrospection, GraphQLAliases: r.GraphQLAliases}
+	export := r.MCPDetected && (r.MCPToolCalls > 0 || r.MCPResourceReads > 0)
+	return budget.Facts{
+		Method: r.Method, PaginationStep: r.PaginationStep, PageSize: r.PageSize, BrowserNavigation: r.BrowserNavigation,
+		Eligible: r.IsChallengeEligible, PoWPassed: r.PoWPassed, GraphQLIntrospection: r.GraphQLIntrospection, GraphQLAliases: r.GraphQLAliases,
+		MCPExport: export, MCPNonExport: r.MCPDetected && !export,
+	}
 }
 
 func (r RequestFacts) apiRoute() bool {
+	if r.MCPDetected {
+		return false // MCP eligibility is recorded separately from REST and GraphQL.
+	}
 	return strings.HasPrefix(r.RouteGroup, "api_") || strings.HasPrefix(r.RouteTemplate, "/api/") || strings.Contains(strings.ToLower(r.RouteTemplate), "graphql") || r.PaginationStep != "" || r.GraphQLRoute
 }
 

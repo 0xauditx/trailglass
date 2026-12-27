@@ -77,6 +77,8 @@ var workload = []trafficStep{
 	{"browser", "/api/items", 1},
 	{"job", "/api/exempt?limit=500", 10},
 	{"job", "/api/exempt?limit=500", 10},
+	{"catalog", "/mcp", 4},
+	{"catalog", "/mcp", 1},   // route budget reached on the previous tool response
 	{"ttl", "/api/items", 6}, // identity block installed on response
 	{"ttl", "/api/other", 1},
 	{"ttl", "/api/exempt", 1}, // active restrictions precede exemptions
@@ -106,10 +108,15 @@ func driveReview(t *testing.T, pack *rules.Snapshot, mode enforce.Mode, dir stri
 		}
 		n, _ := strconv.Atoi(r.Header.Get("X-Count"))
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, "["+strings.Repeat("0,", n-1)+"0]")
+		rows := "[" + strings.Repeat("0,", n-1) + "0]"
+		if r.URL.Path == "/mcp" {
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":%q}]}}`, rows)
+			return
+		}
+		fmt.Fprint(w, rows)
 	}))
 	defer origin.Close()
-	templates := []string{"/api/items", "/api/pages", "/api/other", "/api/exempt"}
+	templates := []string{"/mcp", "/api/items", "/api/pages", "/api/other", "/api/exempt"}
 	db := store.NewMemory(128)
 	defer db.Close()
 	cfg := config.Default()
@@ -140,7 +147,13 @@ func driveReview(t *testing.T, pack *rules.Snapshot, mode enforce.Mode, dir stri
 	do := func(step trafficStep) *httptest.ResponseRecorder {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 		defer cancel()
-		r := httptest.NewRequestWithContext(ctx, "GET", step.path, nil)
+		var r *http.Request
+		if step.path == "/mcp" {
+			r = httptest.NewRequestWithContext(ctx, "POST", step.path, strings.NewReader(catalogCall))
+			r.Header.Set("Content-Type", "application/json")
+		} else {
+			r = httptest.NewRequestWithContext(ctx, "GET", step.path, nil)
+		}
 		r.Header.Set("Authorization", "Bearer synthetic-"+step.client)
 		r.Header.Set("X-Count", strconv.Itoa(step.records))
 		if step.client == "browser" {
@@ -159,7 +172,17 @@ func driveReview(t *testing.T, pack *rules.Snapshot, mode enforce.Mode, dir stri
 			d.result.Action = enforce.ActionAllow
 			d.result.Warning = c.MetricsSnapshot().D10APIWarnings > prior
 			var rows []int
-			if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil || len(rows) != step.records {
+			data := w.Body.Bytes()
+			if step.path == "/mcp" {
+				var envelope struct {
+					Result struct{ Content []struct{ Text string } }
+				}
+				if err := json.Unmarshal(data, &envelope); err != nil || len(envelope.Result.Content) != 1 {
+					t.Fatal("missing tool response", err)
+				}
+				data = []byte(envelope.Result.Content[0].Text)
+			}
+			if err := json.Unmarshal(data, &rows); err != nil || len(rows) != step.records {
 				t.Fatal(i, "unexpected delivery")
 			}
 			d.records, d.bytes = int64(len(rows)), int64(w.Body.Len())
@@ -212,6 +235,29 @@ func TestPolicyReviewDifferential(t *testing.T) {
 	b, candidateReached := driveReview(t, candidate, enforce.ModeEnforce, "")
 	dir := filepath.Join(t.TempDir(), "history")
 	driveReview(t, base, enforce.ModeShadow, dir)
+	// Local totals alone could also deny the second call. Check the actual
+	// shared lease and settlement in the shadow capture before replay.
+	var firstTool string
+	var reserved, settled bool
+	if err := history.Read(dir, "", func(history.Header) {}, func(e history.Event) error {
+		if e.Request != nil && e.Request.Route == "/mcp" && firstTool == "" {
+			if !e.Request.MCPExport || e.Request.Method != "POST" {
+				return fmt.Errorf("missing MCP export facts")
+			}
+			firstTool = e.RequestID
+		}
+		if e.RequestID == firstTool {
+			switch e.Type {
+			case history.LedgerReserve:
+				reserved = e.Reserved
+			case history.LedgerSettle:
+				settled = e.Reserved && e.Records == 4
+			}
+		}
+		return nil
+	}); err != nil || !reserved || !settled {
+		t.Fatal("missing shadow tool reservation or settlement", err)
+	}
 	var gotA, gotB []review.Outcome
 	indices := map[uint64]int{}
 	deliveries := 0

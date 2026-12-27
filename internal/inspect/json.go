@@ -49,9 +49,13 @@ func newScanner(opt Options) jsonScanner {
 }
 
 func (j *jsonScanner) scanJSON(data []byte, s *Summary) {
-	j.dec = json.NewDecoder(bytes.NewReader(data))
+	j.decodeJSON(bytes.NewReader(data), s, inspectEnvelopeResult(data))
+}
+
+func (j *jsonScanner) decodeJSON(data io.Reader, s *Summary, m *mcpEnvelope) {
+	j.dec = json.NewDecoder(data)
 	j.dec.UseNumber()
-	if !j.value(0, &j.records, false, "") {
+	if !j.walk(j.baseDepth, &j.records, false, "", m) {
 		s.Truncated = true
 	} else if _, err := j.dec.Token(); err != io.EOF {
 		s.Truncated = true
@@ -80,7 +84,7 @@ func (j *jsonScanner) scanNDJSON(data []byte, s *prefixResult) {
 		}
 		j.dec = json.NewDecoder(bytes.NewReader(line))
 		j.dec.UseNumber()
-		if !j.value(0, nil, true, "") {
+		if !j.value(j.baseDepth, nil, true, "") {
 			s.Truncated = true
 			return
 		}
@@ -90,6 +94,7 @@ func (j *jsonScanner) scanNDJSON(data []byte, s *prefixResult) {
 
 type jsonScanner struct {
 	scopedEnvelopes                         bool
+	baseDepth                               int
 	dec                                     *json.Decoder
 	sensitive, collections                  map[string]bool
 	tokens, records, fields, hits, distinct int
@@ -117,6 +122,10 @@ func (j *jsonScanner) field(key string) {
 
 // count receives the number of complete elements if this value is a collection.
 func (j *jsonScanner) value(depth int, count *int, insideRecord bool, parentKey string) bool {
+	return j.walk(depth, count, insideRecord, parentKey, nil)
+}
+
+func (j *jsonScanner) walk(depth int, count *int, insideRecord bool, parentKey string, m *mcpEnvelope) bool {
 	t, ok := j.token()
 	if !ok {
 		return false
@@ -149,6 +158,13 @@ func (j *jsonScanner) value(depth int, count *int, insideRecord bool, parentKey 
 			if !ok || !isString {
 				return false
 			}
+			if m != nil {
+				j.field(strings.ToLower(key))
+				if !m.member(j, depth, key) {
+					return false
+				}
+				continue
+			}
 			key = strings.ToLower(key)
 			j.field(key)
 			var target *int
@@ -159,8 +175,8 @@ func (j *jsonScanner) value(depth int, count *int, insideRecord bool, parentKey 
 				case key == "nodes":
 					target = &nodes
 				case j.collections[key],
-					j.scopedEnvelopes && depth == 0 && key == "value",
-					j.scopedEnvelopes && depth == 1 && parentKey == "hits" && key == "hits":
+					j.scopedEnvelopes && depth == j.baseDepth && key == "value",
+					j.scopedEnvelopes && depth == j.baseDepth+1 && parentKey == "hits" && key == "hits":
 					target = &j.records
 				}
 			}

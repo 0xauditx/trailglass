@@ -281,17 +281,20 @@ func TestRegressionGateOffsetsAndInspectionVersions(t *testing.T) {
 		t.Fatal(err, len(files))
 	}
 	data, err := os.ReadFile(files[0])
-	if err != nil || !strings.Contains(string(data), `"inspection_version":"2",`) {
-		t.Fatal("missing v2 header", err)
+	const current = `"inspection_version":"3",`
+	if err != nil || !strings.Contains(string(data), current) {
+		t.Fatal("missing v3 header", err)
 	}
-	legacy := strings.Replace(string(data), `"inspection_version":"2",`, "", 1)
-	if err := os.WriteFile(files[0], []byte(legacy), 0600); err != nil {
-		t.Fatal(err)
-	}
-	out, _ = runCLI(t, 3, append(same, "--json")...)
-	old := validateReview(t, []byte(out))
-	if old.Baseline != fresh.Baseline || old.Observed != fresh.Observed || old.Coverage.Complete || strings.Join(old.Coverage.Reasons, ",") != "inspection_semantics_changed" {
-		t.Fatal(old)
+	for _, header := range []string{"", `"inspection_version":"1",`, `"inspection_version":"2",`} {
+		legacy := strings.Replace(string(data), current, header, 1)
+		if err := os.WriteFile(files[0], []byte(legacy), 0600); err != nil {
+			t.Fatal(err)
+		}
+		out, _ = runCLI(t, 3, append(same, "--json")...)
+		old := validateReview(t, []byte(out))
+		if old.Baseline != fresh.Baseline || old.Observed != fresh.Observed || old.Coverage.Complete || strings.Join(old.Coverage.Reasons, ",") != "inspection_semantics_changed" {
+			t.Fatal(header, old)
+		}
 	}
 	for _, format := range [][]string{nil, {"--markdown"}} {
 		out, _ = runCLI(t, 3, append(same, format...)...)
