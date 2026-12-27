@@ -1,4 +1,4 @@
-# Copy to .github/workflows/ after v6.7.0 is published.
+# Copy to .github/workflows/ after v6.8.0 is published.
 # On the base branch, put one sealed synthetic shadow capture (routes.json
 # and tg-budget-*.ndjson) in testdata/shadow-history/. Keep production data private.
 name: Trailglass policy review
@@ -16,7 +16,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Read baseline policy and sealed history from the base commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           path: base
@@ -27,7 +27,7 @@ jobs:
             /testdata/shadow-history/
 
       - name: Read only the candidate policy from the PR
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           path: candidate
@@ -39,7 +39,7 @@ jobs:
         shell: bash
         working-directory: ${{ runner.temp }}
         run: |
-          version=6.7.0
+          version=6.8.0
           archive="trailglass_${version}_linux_amd64.tar.gz"
           url="https://github.com/0xauditx/trailglass/releases/download/v$version"
           for file in SHA256SUMS "$archive"; do
