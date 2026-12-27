@@ -519,8 +519,8 @@ func formatShieldStartup(w io.Writer, release string, r config.RuntimeConfig, e 
 	}
 	field("Bytes", bytes)
 	field("Window", time.Duration(e.Window).String())
-	field("block_scope", cmp.Or(e.BlockScope, "identity"))
-	field("api_warning", cmp.Or(e.APIWarning, "pow"))
+	field("Block scope", cmp.Or(e.BlockScope, "identity"))
+	field("API warning", cmp.Or(e.APIWarning, "pow"))
 	if n := len(e.RouteOverrides); n > 0 {
 		field("Route overrides", fmt.Sprint(n))
 	}

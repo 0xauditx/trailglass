@@ -60,7 +60,7 @@ func TestShieldStartup(t *testing.T) {
 		r.Mode = tc.mode
 		var out strings.Builder
 		var consoleAddr string
-		want := []string{"Trailglass 6.3.0", tc.line, "Proxy", "Upstream", "https://origin.example:9000", "Identity", "Network fingerprint", "Default budget", "Records", "Challenge at 250 · Block at 500", "Bytes", "Window", "1m0s"}
+		want := []string{"Trailglass 6.4.0", tc.line, "Proxy", "Upstream", "https://origin.example:9000", "Identity", "Network fingerprint", "Default budget", "Records", "Challenge at 250 · Block at 500", "Bytes", "Window", "1m0s", "Block scope", "identity", "API warning", "pow"}
 		omit := []string{"private"}
 		if r.Mode == "shadow" {
 			want = append(want, "http://127.0.0.1:8081", hint, "Metered, no limit")
@@ -74,7 +74,7 @@ func TestShieldStartup(t *testing.T) {
 			want = append(want, "https://127.0.0.1:8081", "Console", "http://127.0.0.1:8788", "Authorization, X-API-Key", "Challenge at 1024 · Block at 2048", "Route overrides")
 			omit = append(omit, hint, "Metered, no limit")
 		}
-		if err := formatShieldStartup(&out, "6.3.0", r, e, "127.0.0.1:8081", consoleAddr); err != nil {
+		if err := formatShieldStartup(&out, "6.4.0", r, e, "127.0.0.1:8081", consoleAddr); err != nil {
 			t.Fatal(err)
 		}
 		checkColumns(t, out.String())

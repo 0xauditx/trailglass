@@ -75,24 +75,24 @@ func pageStart(nonce, heading string) string {
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>` + heading + ` · Trailglass</title>
 <style nonce="` + nonce + `">
-:root{color-scheme:dark;--bg:#080e15;--panel:#101b27;--line:#293b4b;--ink:#f2f7fc;--muted:#b0c1d1;--accent:#58e4bf}
+:root{color-scheme:dark;--bg:#0E1116;--panel:#14181E;--line:#2B313B;--ink:#F2F4F6;--muted:#A5ADB8;--accent:#2DD4BF;--accent-ink:#071A16}
 @media (prefers-color-scheme: light){
- :root{color-scheme:light;--bg:#f1f6f8;--panel:#fff;--line:#d6e3e8;--ink:#102132;--muted:#465d70;--accent:#00745e}
+ :root{color-scheme:light;--bg:#FAFAF9;--panel:#FFFFFF;--line:#E4E4E7;--ink:#18181B;--muted:#52525B;--accent:#087F68;--accent-ink:#FFFFFF}
 }
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:1rem;background:var(--bg);color:var(--ink);font:1rem/1.55 system-ui,sans-serif}
-main{width:min(100%,29rem);min-width:0;text-align:center;padding:clamp(1.25rem,6vw,2.75rem);border:1px solid var(--line);border-radius:1.25rem;background:var(--panel);box-shadow:0 18px 60px #0002}
-header{color:var(--accent);font-size:.78rem;font-weight:700;letter-spacing:.16em;text-transform:uppercase}
-svg{display:block;margin:0 auto .7rem}
-h1{font-size:clamp(1.4rem,5vw,1.75rem);line-height:1.2;letter-spacing:-.03em;margin:1.5rem 0 .75rem}
-p{margin:.75rem 0 0;color:var(--muted)}
-code{display:block;overflow-wrap:anywhere;background:var(--bg);padding:.75rem;margin-top:1rem;border-radius:.5rem}
-progress{display:block;width:100%;height:.5rem;margin:1.75rem 0 .75rem;accent-color:var(--accent)}
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:1rem;background:var(--bg);color:var(--ink);font:1rem/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(100%,28rem);min-width:0;text-align:center;padding:clamp(1.5rem,6vw,2.5rem);border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+header{display:inline-flex;align-items:center;gap:.55rem;color:var(--ink);font-size:.95rem;font-weight:650;letter-spacing:-.03em}
+svg{display:block;color:var(--accent)}
+h1{font-size:clamp(1.35rem,5vw,1.65rem);line-height:1.25;letter-spacing:-.035em;font-weight:650;margin:1.5rem 0 .65rem}
+p{margin:.7rem 0 0;color:var(--muted);font-size:.9375rem}
+code{display:block;overflow-wrap:anywhere;background:var(--bg);border:1px solid var(--line);padding:.7rem .85rem;margin-top:1rem;border-radius:6px;font:500 .875rem/1.45 ui-monospace,SFMono-Regular,Consolas,monospace}
+progress{display:block;width:100%;height:.4rem;margin:1.65rem 0 .75rem;accent-color:var(--accent)}
 [role=status]{font-size:.875rem;font-variant-numeric:tabular-nums}
-button{margin-top:1.25rem;border:0;border-radius:.6rem;background:var(--accent);color:var(--bg);padding:.7rem 1.25rem;font:inherit;font-weight:650;cursor:pointer}
+button{margin-top:1.25rem;border:0;border-radius:6px;background:var(--accent);color:var(--accent-ink);padding:.68rem 1.2rem;font:inherit;font-size:.9375rem;font-weight:600;cursor:pointer}
 </style></head><body><main>
-<header><svg aria-hidden="true" width="48" height="52" viewBox="0 0 48 52" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
-<path d="M24 3 44 11v12q0 16-20 26Q4 39 4 23V11Z" fill="currentColor" fill-opacity=".09"/>
-<path d="M15 18h18M24 18v16"/></svg>Trailglass</header>
+<header><svg aria-hidden="true" width="34" height="26" viewBox="0 0 34 26" fill="none" stroke="currentColor" stroke-width="2">
+<rect x="1" y="5" width="32" height="16" rx="4"/>
+<path d="M6 10v6m5-6v6m5-6v6m6-14v22" stroke-linecap="round"/></svg>Trailglass</header>
 <h1>` + heading + `</h1>`
 }

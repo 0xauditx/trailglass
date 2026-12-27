@@ -79,7 +79,7 @@ go run ./benchmarks/load-test --duration 3s --concurrency 32 --sse-conns 64
 | Shield Enforce (5 KB gzip JSON, D10 inspect) | 15,632 | 1.755 | 4.473 | 6.212 | +1.536 | 108.7 | 174.3 | 0 |
 | Shield Enforce (64 open SSE streams + JSON) | 18,205 | 1.468 | 3.815 | 5.297 | +1.248 | 128.1 | 174.3 | 0 |
 
-Pass `--store-url` pointing at a disposable Redis or Valkey instance to include live RESP2 round-trip latency in your own sizing baseline. See [benchmarks/load-test/README.md](../benchmarks/load-test/README.md) for methodology and limits.
+Pass `--state-dir` to measure single-node durable file-store throughput with Synchronous Group Commit (on the same host, 32 clients + 32 SSE streams sustained **1,048–1,080 RPS** with p99 `35.8–44.5 ms` and `0` degraded decisions, compared with `1,558` degraded errors in v6.3.0 before group commit). Pass `--store-url` pointing at a disposable Redis or Valkey instance to include live RESP2 round-trip latency in your own sizing baseline. See [benchmarks/load-test/README.md](../benchmarks/load-test/README.md) for methodology, before/after tables and limits.
 
 ## HTTP demo and historical microbenchmarks
 
@@ -90,6 +90,7 @@ The loopback demo drives a real shield, a counted HTTP origin, a temporary Nginx
 ```sh
 go test -count=1 -run=TestDecideLatency -v -bench=BenchmarkShieldDecide ./internal/integration
 go test -count=1 -run='^$' -bench=BenchmarkVerifyPoW ./internal/enforce
+go test -count=1 -run='^$' -bench=BenchmarkMetricsSnapshot -benchmem ./internal/live
 ```
 
 | In-process measurement | Observed |
@@ -97,6 +98,7 @@ go test -count=1 -run='^$' -bench=BenchmarkVerifyPoW ./internal/enforce
 | Coordinator decision, 319,681 benchmark iterations | 3.422 µs/op |
 | Separate nearest-rank p99 over 10,000 decisions | 19.209 µs |
 | Successful verification of a 16-bit proof, 1,000,000 iterations | 1.049 µs/op |
+| Prometheus `MetricsSnapshot` (empty / 8,192 audit records) | 37.25 / 36.92 ns/op · 0 allocs/op |
 
 The decision benchmark uses one tenant, one session and one repeated object on the allow path. It includes the timing probe. The verifier includes removal of the spent nonce for the next iteration. These measurements exclude solving time, HTTP transit, TLS negotiation and remote adapters. The integration test checks a 1 ms p99 limit. Results vary under load and race instrumentation.
 

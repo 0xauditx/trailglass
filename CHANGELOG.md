@@ -2,6 +2,20 @@
 
 This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). It highlights user-visible changes and upgrade decisions. Release dates follow the repository’s Git tags.
 
+## v6.4.0 — 2026-12-27
+
+### Added
+
+- Route-scoped D10 export budgets (`block_scope: "route" | "identity"`, default `"identity"`) and non-browser API warning mode (`api_warning: "observe" | "pow"`, default `"pow"`) in `d10_exfil_budget` (`rules/behaviors.json`, `schemas/behaviors.schema.json`, `schemas/openapi.yaml` 6.4.0). Exhausting a route-scoped budget returns HTTP `429 Too Many Requests` with `Retry-After`, `X-Trailglass-Budget-Scope: route`, `X-Trailglass-Budget-Unit` and structured JSON (`export_budget_exhausted`, `export_concurrency_limit`, `export_request_too_large`) without blocking other routes or other credentials, and recovers automatically when the budget window resets.
+- Synchronous Group Commit (`batchLimit = 64`) in the single-node file store (`internal/store/file.go`), preserving `fsync`-before-ack crash durability while scaling 32 concurrent HTTP clients + 32 open SSE streams from `1,558` degraded store-timeout errors in v6.3.0 to **1,048–1,080 RPS with zero degraded decisions**.
+- Realistic `--state-dir` single-node file-store mode and before/after tables in `benchmarks/load-test/`.
+
+### Changed
+
+- Replaced the `context.WithValue` output-pointer and dot-delimited lease string between `internal/live`, `internal/shield` and `internal/gateway` with a strongly-typed `Admission` struct (`internal/live/admission.go`), and extended `store.BudgetGrant` (including the Redis/Valkey Lua `budgetScript`) with `Reason` and `RetryAfter` in the same atomic round trip.
+- Decoupled both `/metrics` endpoints from tenant shard locks and audit ring cloning via lock-free atomic counters and `MetricsSnapshot()` (`36.9–37.3 ns/op · 0 B/op · 0 allocs/op` even at 8,192 audit records).
+- Unified the browser challenge and block pages (`internal/enforce/blockpage.go`) with the v6.3+ monochrome editorial palette and horizontal budget-gauge emblem across light and dark modes.
+
 ## v6.3.0 — 2026-12-27
 
 ### Added

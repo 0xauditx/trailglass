@@ -50,6 +50,15 @@ Keep tenant, key material, rules and identity extraction consistent across repli
 | D10 · Export budget | Pagination, records, bytes and GraphQL query signals | Requests already in flight can exceed a threshold together. |
 | D11 · MCP | Discovery bursts, batch size, tool calls, resource reads and prompt retrieval | Method and tool checks require a readable request body. |
 
+### Route-scoped export budgets and API warnings
+
+In `d10_exfil_budget` (`rules/behaviors.json`), two optional fields tune D10 behavior for production REST and MCP clients without changing default compatibility:
+
+- **`block_scope`**: `"identity"` (default) or `"route"`. In `"route"` mode, exhausting a D10 export budget returns HTTP `429 Too Many Requests` with `Retry-After`, `X-Trailglass-Budget-Scope: route`, `X-Trailglass-Budget-Unit`, and JSON (`export_budget_exhausted`, `export_concurrency_limit`, or `export_request_too_large`) only for that route and client until the budget window resets. Other routes for the same credential and other credentials on the same route remain unaffected, and no persistent identity block is created. Through Nginx `auth_request`, `authorize` maps the refusal to `403` while preserving the budget headers. High-confidence intrusion signals (D05 object sweep, D06 Honey-Key, D08 path sweep and GraphQL alias/depth blocks) continue enforcing at the identity scope.
+- **`api_warning`**: `"pow"` (default) or `"observe"`. In `"observe"` mode, crossing the D10 challenge threshold records a warning without issuing a Proof-of-Work challenge to non-browser API or MCP clients; exceeding the hard block limit still enforces normally.
+
+For authenticated machine-to-machine APIs, pair `"block_scope": "route"` with `"api_warning": "observe"` in [behaviors.json](../rules/behaviors.json).
+
 ### MCP and JSON-RPC 2.0 rules
 
 Configure tool budgets and sensitive or blocked tool names in [rules/behaviors.json](../rules/behaviors.json). Test the checkout’s rules against a synthetic request before deployment.
@@ -141,14 +150,14 @@ Mode changes are local to a process. Repeat on each replica and reconcile any ex
 
 ## Supply chain and artifact verification
 
-The [installer](../scripts/install.sh) checks the selected Linux or macOS archive against `SHA256SUMS` before extraction. For manual verification, choose a published [release](https://github.com/0xauditx/trailglass/releases) and use an authenticated GitHub CLI in an empty directory. The Linux amd64 example below uses v6.3.0 once published. Keep the version consistent across filenames and tags.
+The [installer](../scripts/install.sh) checks the selected Linux or macOS archive against `SHA256SUMS` before extraction. For manual verification, choose a published [release](https://github.com/0xauditx/trailglass/releases) and use an authenticated GitHub CLI in an empty directory. The Linux amd64 example below uses v6.4.0 once published. Keep the version consistent across filenames and tags.
 
 ```sh
 set -eu
-gh release view v6.3.0 --repo 0xauditx/trailglass --json assets --jq '.assets[].name'
-archive=trailglass_6.3.0_linux_amd64.tar.gz
-sbom=trailglass_6.3.0.spdx.json
-gh release download v6.3.0 --repo 0xauditx/trailglass -p "$archive" -p "$sbom" -p SHA256SUMS
+gh release view v6.4.0 --repo 0xauditx/trailglass --json assets --jq '.assets[].name'
+archive=trailglass_6.4.0_linux_amd64.tar.gz
+sbom=trailglass_6.4.0.spdx.json
+gh release download v6.4.0 --repo 0xauditx/trailglass -p "$archive" -p "$sbom" -p SHA256SUMS
 gh attestation verify SHA256SUMS --repo 0xauditx/trailglass
 for asset in "$archive" "$sbom"; do
   expected=$(awk -v file="$asset" '$2 == file {print $1}' SHA256SUMS)
@@ -165,8 +174,8 @@ For container deployments, verify the GHCR image separately and inspect the OCI 
 
 ```sh
 set -eu
-gh attestation verify oci://ghcr.io/0xauditx/trailglass:6.3.0 --repo 0xauditx/trailglass
-helm show values oci://ghcr.io/0xauditx/charts/trailglass --version 6.3.0
+gh attestation verify oci://ghcr.io/0xauditx/trailglass:6.4.0 --repo 0xauditx/trailglass
+helm show values oci://ghcr.io/0xauditx/charts/trailglass --version 6.4.0
 ```
 
 Compare the signing workflow and source revision with the intended release. Retain its **SPDX SBOM** (software bill of materials) with the verified digests for inventory and dependency review. Stop if any required asset or attestation is missing or mismatched. The SBOM checksum is covered by the attested manifest. The archive and image attestations cover their respective artifacts only. Review the chart and rendered manifests separately.
@@ -175,12 +184,12 @@ Compare the signing workflow and source revision with the intended release. Reta
 
 ### Kubernetes with Helm
 
-Inspect the [chart](../charts/trailglass/Chart.yaml) and [values](../charts/trailglass/values.yaml). Set `image.repository`, `image.tag` and `upstream` explicitly. The chart version and image tag are independent. For a digest pin, set `image.tag` to `6.3.0@sha256:<verified_digest>` and check the rendered image reference. The default two replicas run in shadow. Before switching multiple replicas to challenge or enforce, provide `keys.existingSecret` with key `keys.json` and a shared store such as `store.existingSecret` with key `store_url`. Use an existing Secret for authenticated stores.
+Inspect the [chart](../charts/trailglass/Chart.yaml) and [values](../charts/trailglass/values.yaml). Set `image.repository`, `image.tag` and `upstream` explicitly. The chart version and image tag are independent. For a digest pin, set `image.tag` to `6.4.0@sha256:<verified_digest>` and check the rendered image reference. The default two replicas run in shadow. Before switching multiple replicas to challenge or enforce, provide `keys.existingSecret` with key `keys.json` and a shared store such as `store.existingSecret` with key `store_url`. Use an existing Secret for authenticated stores.
 
 For a pinned OCI chart, review the upstream and secret references in your values file, then select the intended namespace in your Kubernetes context before installing.
 
 ```sh
-helm install trailglass oci://ghcr.io/0xauditx/charts/trailglass --version 6.3.0 -f values-production.yaml
+helm install trailglass oci://ghcr.io/0xauditx/charts/trailglass --version 6.4.0 -f values-production.yaml
 ```
 
 For a source checkout, render with `helm template trailglass ./charts/trailglass -f values-production.yaml` using your reviewed values file. Deploy with `helm upgrade --install trailglass ./charts/trailglass -f values-production.yaml`. Pod state uses `emptyDir`. The init container copies supplied keys and `rules.customPacks` at startup. Roll pods after changing those inputs.
