@@ -96,3 +96,9 @@ jobs:
           [[ $(admin_cli ACL SETUSER integration on ">$password" '~*' '+@all') == OK ]]
           export TRAILGLASS_REDIS_TEST_URL="redis://integration:$password@127.0.0.1:6379/0"
           go test -race -v -count=1 -run TestRealRedis ./internal/store
+          go run ./benchmarks/load-test \
+            --enforce-recovery \
+            --store-url "$TRAILGLASS_REDIS_TEST_URL" \
+            --budget-window 1s \
+            --duration 3500ms \
+            --concurrency 4

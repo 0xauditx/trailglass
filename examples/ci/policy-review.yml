@@ -1,0 +1,65 @@
+# Copy to .github/workflows/ after v6.7.0 is published.
+# On the base branch, put one sealed synthetic shadow capture (routes.json
+# and tg-budget-*.ndjson) in testdata/shadow-history/. Keep production data private.
+name: Trailglass policy review
+"on":
+  pull_request:
+    paths:
+      - rules/behaviors.json
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read baseline policy and sealed history from the base commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /rules/behaviors.json
+            /testdata/shadow-history/
+
+      - name: Read only the candidate policy from the PR
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /rules/behaviors.json
+
+      - name: Verify and extract the pinned Trailglass release
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          version=6.7.0
+          archive="trailglass_${version}_linux_amd64.tar.gz"
+          url="https://github.com/0xauditx/trailglass/releases/download/v$version"
+          for file in SHA256SUMS "$archive"; do
+            curl --fail --silent --show-error --location --proto '=https' \
+              --connect-timeout 10 --max-time 90 --output "$file" "$url/$file"
+          done
+          expected=$(awk -v file="$archive" '$2 == file {print $1}' SHA256SUMS)
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$expected" "$archive" | sha256sum --check -
+          tar -xzf "$archive" trailglass
+
+      - name: Review new route denials and coverage
+        shell: bash
+        run: |
+          test -f base/rules/behaviors.json
+          test -f candidate/rules/behaviors.json
+          # Direct redirection keeps the complete summary and the CLI exit code (3 on gate failure).
+          exec "$RUNNER_TEMP/trailglass" policy review \
+            --history base/testdata/shadow-history \
+            --base-dir base/rules \
+            --candidate-dir candidate/rules \
+            --markdown --fail-on-new-route-denial --require-complete \
+            >> "$GITHUB_STEP_SUMMARY"

@@ -335,6 +335,7 @@ func runCase(o options, s scenario, payload map[string][]byte, recovery *recover
 				return r, err
 			}
 		case o.storeURL != "":
+			opts.StoreBackend = "redis"
 			db, err = store.OpenRedisWithOptions(ctx, o.storeURL, store.RedisOptions{PoolSize: min(o.concurrency, 128)})
 			if err != nil {
 				return r, errors.New("cannot open Redis test store")

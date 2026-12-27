@@ -2,6 +2,24 @@
 
 This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). It highlights user-visible changes and upgrade decisions. Release dates follow the repository’s Git tags.
 
+## v6.7.0 — 2026-12-27
+
+### Added
+
+- **GitHub-Flavored Markdown policy review & PR workflow**: Added `--markdown` (mutually exclusive with `--json`) to `trailglass policy review` with safe route-template escaping and gate verdicts, plus a least-privilege `examples/ci/policy-review.yml` pull-request workflow that verifies a pinned release, isolates base history from PR changes, writes the Markdown review to `$GITHUB_STEP_SUMMARY` and preserves exit code `3` on gate failure.
+- **Full Day-2 Grafana & Prometheus observability alignment**: Expanded `deploy/grafana/trailglass-dashboard.json` (14 panels) to visualize `would_block`, `would_challenge`, `d10_api_warnings`, `d10_budget_reached`, `d10_route_denials`, `d10_identity_blocks` and `budget_history_drops`, and added an automated metric drift test (`cmd/trailglass/metrics_test.go`) validating all 31 referenced `trailglass_live_*` metrics against Shield's real `/metrics` output.
+- **Live Redis 7 & Valkey 8 multi-window recovery CI**: Added `benchmarks/load-test --enforce-recovery --store-url` to the `.github/workflows/ci.yml` Valkey 8 and Redis 7 ACL matrix so every push verifies 3 full limit-and-recovery cycles, cross-route isolation and peer isolation against real shared stores.
+- **100% direct unit test coverage for `internal/budget`** (`internal/budget/decision_test.go`).
+
+### Changed
+
+- Split `deploy/prometheus/alerts.yml` D10 alerting into `TrailglassD10IdentityBlock` (`severity: critical`), `TrailglassD10RouteDenialBurst` (`>= 20` route-scoped `429`s in 5m, `severity: warning`) and `TrailglassBudgetHistoryDrops` (`severity: warning`) so a single working route-scoped `429` no longer pages critical.
+
+### Fixed
+
+- Fixed the shadow-learn-seal-review step sequence in `docs/integration.md` (run `learn` against the live console before stopping Shield to seal history for `policy review`) and documented single-instance sealed-history boundaries for multi-replica Kubernetes deployments.
+- Fixed `benchmarks/load-test` to set `opts.StoreBackend = "redis"` when `--store-url` is supplied.
+
 ## v6.6.0 — 2026-12-27
 
 ### Added

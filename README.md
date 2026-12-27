@@ -113,7 +113,7 @@ The [passive replay guide](docs/integration.md#optional-passive-telemetry-and-re
 ## Configuration and monitoring
 
 - [OpenAPI](schemas/openapi.yaml) · [Runtime configuration](schemas/runtime_config.schema.json) · [Behavior rules](schemas/behaviors.schema.json)
-- [Decision audit schema](schemas/decision_audit.schema.json) · [Policy review schema](schemas/policy_review.schema.json)
+- [Decision audit schema](schemas/decision_audit.schema.json) · [Policy review schema](schemas/policy_review.schema.json) · [PR review workflow](examples/ci/policy-review.yml)
 - [Grafana dashboard](deploy/grafana/trailglass-dashboard.json) · [Prometheus alerts](deploy/prometheus/alerts.yml)
 
 ## Reference

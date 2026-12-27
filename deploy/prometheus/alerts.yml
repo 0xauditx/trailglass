@@ -11,13 +11,29 @@ groups:
           summary: 'Sustained block burst on {{ $labels.instance }}'
           description: 'More than 20 requests/s blocked. Compare detector rates with recent policy changes and the decision log.'
 
-      - alert: TrailglassD10ExfiltrationCircuitBreakerFired
-        expr: increase(trailglass_live_d10_exfil_blocks_total[5m]) > 0
+      - alert: TrailglassD10IdentityBlock
+        expr: increase(trailglass_live_d10_identity_blocks_total[5m]) > 0
         labels:
           severity: critical
         annotations:
-          summary: 'D10 enforced an exfiltration budget on {{ $labels.instance }}'
-          description: 'Compare trailglass_live_d10_route_denials_total (429) and trailglass_live_d10_identity_blocks_total (identity restrictions). Successful deliveries reaching the limit count separately in trailglass_live_d10_budget_reached_total.'
+          summary: 'D10 blocked an identity on {{ $labels.instance }}'
+          description: 'An identity restriction can affect multiple routes (403). Review the decision log and recent budget changes.'
+
+      - alert: TrailglassD10RouteDenialBurst
+        expr: increase(trailglass_live_d10_route_denials_total[5m]) >= 20
+        labels:
+          severity: warning
+        annotations:
+          summary: 'D10 route denial burst on {{ $labels.instance }}'
+          description: 'At least 20 route-scoped denials (429) in five minutes. Check export limits and whether clients respect Retry-After.'
+
+      - alert: TrailglassBudgetHistoryDrops
+        expr: increase(trailglass_live_budget_history_drops_total[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Budget history loss on {{ $labels.instance }}'
+          description: 'Dropped events leave gaps in policy review. Check disk space and writer throughput before collecting a new shadow sample.'
 
       - alert: TrailglassCoordinatorDegraded
         expr: |
