@@ -109,12 +109,15 @@ func TestShieldDeploymentMetrics(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"would_block", "would_challenge", "d10_api_warnings", "d10_budget_reached", "d10_route_denials", "d10_identity_blocks", "budget_history_drops"} {
+	for _, name := range []string{"would_block", "would_challenge", "d10_api_warnings", "d10_budget_reached", "d10_route_denials", "d10_identity_blocks", "budget_history_drops", "route_allowance_hits"} {
 		if !plotted["trailglass_live_"+name+"_total"] {
 			t.Errorf("dashboard missing %s", name)
 		}
 	}
 
+	if !plotted["trailglass_live_active_route_allowances"] {
+		t.Error("dashboard missing active route allowances")
+	}
 	alerts, err := os.ReadFile("../../deploy/prometheus/alerts.yml")
 	if err != nil {
 		t.Fatal(err)

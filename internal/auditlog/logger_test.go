@@ -201,3 +201,12 @@ func TestWriteFailure(t *testing.T) {
 		t.Fatal("unreported write failure")
 	}
 }
+
+func TestRouteAllowanceProjection(t *testing.T) {
+	for _, id := range []string{"ra_incident", "", "192.0.2.1"} {
+		d := project(enforce.DecisionRecord{RouteAllowanceID: id, ExemptionID: "ci_export"})
+		if d.ExemptionID != "ci_export" || (d.RouteAllowanceID != "") != (id == "ra_incident") {
+			t.Fatal("invalid allowance projection")
+		}
+	}
+}

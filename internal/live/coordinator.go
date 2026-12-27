@@ -21,15 +21,16 @@ import (
 )
 
 type job struct {
-	profile  chan map[string]profileCounts
-	req      *RequestFacts
-	resp     *ResponseFacts
-	pack     *rules.Snapshot
-	settled  int64
-	mode     enforce.Mode
-	reply    chan Admission
-	snapshot chan engine.Snapshot
-	ctx      context.Context
+	routeAllowanceID string
+	profile          chan map[string]profileCounts
+	req              *RequestFacts
+	resp             *ResponseFacts
+	pack             *rules.Snapshot
+	settled          int64
+	mode             enforce.Mode
+	reply            chan Admission
+	snapshot         chan engine.Snapshot
+	ctx              context.Context
 }
 
 var detectorIDs = enforce.LiveDetectorIDs()
@@ -67,6 +68,8 @@ func (a *decisionAudit) Add(d Decision) {
 }
 
 type Coordinator struct {
+	allowances                                                routeAllowances
+	routeAllowanceHits                                        atomic.Uint64
 	responses, recordsInspected, sensitiveHits, budgetReached atomic.Uint64
 	settlementErrors, exemptionHits, revocations              atomic.Uint64
 	ledger                                                    store.BudgetLedger
@@ -191,6 +194,9 @@ func (c *Coordinator) SetRules(s *rules.Snapshot) bool {
 	if s == nil || s.Hash() == "" {
 		return false
 	}
+	// Serialize publication with the rules-hash check at allowance creation.
+	c.allowances.mu.Lock()
+	defer c.allowances.mu.Unlock()
 	if old := c.rules.Swap(s); old != nil && old.Hash() != s.Hash() {
 		// A reload and rollback can occur between two reads of the view.
 		if v := c.view.Load(); v != nil {
@@ -254,7 +260,7 @@ func (w *worker) run() {
 			// Finish already admitted observations before the store is closed.
 			for range len(w.jobs) {
 				if j := <-w.jobs; j.resp != nil {
-					w.observe(*j.resp, j.pack, j.mode, j.settled, time.Now().UTC())
+					w.observe(*j.resp, j.pack, j.mode, j.settled, j.routeAllowanceID, time.Now().UTC())
 				}
 			}
 			return
@@ -273,7 +279,7 @@ func (w *worker) run() {
 			case j.snapshot != nil:
 				j.snapshot <- w.engine.Snapshot()
 			case j.resp != nil:
-				w.observe(*j.resp, j.pack, j.mode, j.settled, now)
+				w.observe(*j.resp, j.pack, j.mode, j.settled, j.routeAllowanceID, now)
 			case j.ctx.Err() == nil:
 				j.reply <- w.decide(*j.req, now)
 			}
@@ -328,7 +334,7 @@ func (c *Coordinator) ObserveAdmission(a Admission, r ResponseFacts) {
 		r.RequestID = rand.Text()
 	}
 	select {
-	case c.shard(r.Tenant) <- job{resp: &r, pack: a.pack, mode: a.Mode, settled: settled}:
+	case c.shard(r.Tenant) <- job{resp: &r, pack: a.pack, mode: a.Mode, settled: settled, routeAllowanceID: a.routeAllowanceID}:
 		return
 	case <-c.stop:
 	default:
@@ -405,7 +411,7 @@ func (c *Coordinator) exempt(r RequestFacts) bool {
 func (c *Coordinator) base(r RequestFacts) Decision {
 	target := r.target()
 	d := Decision{
-		TenantRef: r.Tenant, Mode: c.mode(), PolicyVersion: c.opt.Engine.PolicyVersion,
+		TenantRef: r.Tenant, Mode: c.mode(), RouteAllowanceID: r.routeAllowanceID, PolicyVersion: c.opt.Engine.PolicyVersion,
 		DecisionID: "d_" + rand.Text(), Scope: target.Scope, TargetRef: target.Ref,
 		DecidedAt: time.Now().UTC(), JA4: r.JA4,
 	}
@@ -523,13 +529,18 @@ func (c *Coordinator) Admit(ctx context.Context, r RequestFacts) Admission {
 	if c.opt.History != nil && r.RequestID == "" {
 		r.RequestID = rand.Text()
 	}
+	r.routeAllowanceID = c.routeAllowanceID(&r)
+	if r.routeAllowanceID != "" {
+		c.routeAllowanceHits.Add(1)
+	}
 	a := c.dispatch(ctx, r)
+	a.routeAllowanceID = r.routeAllowanceID
 	a.pack, a.Mode = r.pack, a.Decision.Mode
 	d := &a.Decision
 	// A local denial may coincide with a longer shared window. The same
 	// single ledger operation then checks availability without taking a slot.
 	checkShared := (budget.Decision{Action: d.Action}).CheckLedger(a.Budget)
-	if checkShared && c.ledger.BudgetStore != nil && !r.exempts("D10") && !d.Degraded && r.WorkloadClass != "authorized_batch" && !c.exempt(r) {
+	if a.routeAllowanceID == "" && checkShared && c.ledger.BudgetStore != nil && !r.exempts("D10") && !d.Degraded && r.WorkloadClass != "authorized_batch" && !c.exempt(r) {
 		c.reserve(ctx, r, &a)
 	}
 
@@ -632,6 +643,8 @@ func (c *Coordinator) Snapshot() LiveSnapshot {
 	m.populate(&s)
 	s.RPS = c.requestRate(false)
 	s.ActiveBlocks = c.blocks.List()
+	s.RouteAllowanceScope = "instance_local"
+	s.ActiveRouteAllowances = c.RouteAllowances("")
 	for _, b := range s.ActiveBlocks {
 		s.BlastRadiusSummary[string(b.Scope)]++
 	}

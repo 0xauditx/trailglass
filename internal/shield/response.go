@@ -21,7 +21,7 @@ func (e *Edge) Authorize(w http.ResponseWriter, r *http.Request, challengeStatus
 // response arriving after a reload still uses the same policy.
 func (e *Edge) AuthorizeWithRules(w http.ResponseWriter, r *http.Request, challengeStatus int, external bool) (live.RequestFacts, bool, *rules.Snapshot) {
 	f, allowed, a := e.AuthorizeAdmission(w, r, challengeStatus, external)
-	if a.HasLease() {
+	if a.HasLease() || a.Decision.RouteAllowanceID != "" {
 		d := a.LegacyDecision()
 		f.ReservedCost, f.BudgetRouteKey, f.BudgetWindow = d.ReservedCost, d.BudgetRouteKey, d.BudgetWindow
 	}

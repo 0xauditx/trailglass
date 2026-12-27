@@ -114,6 +114,9 @@ func TestDecisionAuditSchema(t *testing.T) {
 	}
 	doc := readSchema(t, "decision_audit.schema.json")
 	checkSchemaFields(t, doc, fields)
+	if !slices.Contains(fields, "route_allowance_id") || slices.Contains(required, "route_allowance_id") {
+		t.Fatal("expected optional route allowance ID")
+	}
 	slices.Sort(required)
 	slices.Sort(doc.Required)
 	if !slices.Equal(doc.Required, required) {
@@ -146,19 +149,20 @@ func TestLiveOpenAPI(t *testing.T) {
 		t.Fatal("expected OpenAPI 3.1.0 with paths and components")
 	}
 	for path, methods := range map[string][]string{
-		"/v1/authorize/{adapter}":  {"get", "post"},
-		"/v1/observe":              {"post"},
-		"/__trailglass/pow/verify": {"post"},
-		"/metrics":                 {"get"},
-		"/healthz":                 {"get"},
-		"/readyz":                  {"get"},
-		"/api/live/snapshot":       {"get"},
-		"/api/live/profile":        {"get"},
-		"/api/live/budgets":        {"get"},
-		"/api/live/events":         {"get"},
-		"/api/operator/mode":       {"post"},
-		"/api/operator/blocks":     {"post", "delete"},
-		"/api/operator/allowlist":  {"post"},
+		"/v1/authorize/{adapter}":        {"get", "post"},
+		"/v1/observe":                    {"post"},
+		"/__trailglass/pow/verify":       {"post"},
+		"/metrics":                       {"get"},
+		"/healthz":                       {"get"},
+		"/readyz":                        {"get"},
+		"/api/live/snapshot":             {"get"},
+		"/api/live/profile":              {"get"},
+		"/api/live/budgets":              {"get"},
+		"/api/live/events":               {"get"},
+		"/api/operator/route-allowances": {"post", "delete"},
+		"/api/operator/mode":             {"post"},
+		"/api/operator/blocks":           {"post", "delete"},
+		"/api/operator/allowlist":        {"post"},
 	} {
 		_, body, found := strings.Cut("\n"+paths, "\n  "+path+":\n")
 		body, _, _ = strings.Cut(body, "\n  /")
@@ -171,6 +175,7 @@ func TestLiveOpenAPI(t *testing.T) {
 	for _, key := range []string{
 		"X-Trailglass-Auth", "X-Trailglass-Decision", "X-Trailglass-Request", "X-Trailglass-Session",
 		"X-Trailglass-Credential", "X-Trailglass-Fingerprint", "X-Trailglass-Action", "X-Trailglass-Challenge",
+		"enum: [all, limited, allowed]", "route_allowance_scope", "active_route_allowances", "route_allowance_id",
 		"X-Trailglass-Operator", "Origin", "Sec-Fetch-Site", "'409':", "'503':",
 	} {
 		if !strings.Contains(spec, key) {
@@ -188,7 +193,7 @@ func TestBudgetOpenAPIFields(t *testing.T) {
 	if !ok {
 		t.Fatal("missing component schemas")
 	}
-	for _, typ := range []reflect.Type{reflect.TypeFor[live.BudgetSnapshot](), reflect.TypeFor[live.BudgetRow](), reflect.TypeFor[live.BudgetDecision]()} {
+	for _, typ := range []reflect.Type{reflect.TypeFor[live.BudgetSnapshot](), reflect.TypeFor[live.BudgetRow](), reflect.TypeFor[live.BudgetDecision](), reflect.TypeFor[live.RouteAllowance]()} {
 		t.Run(typ.Name(), func(t *testing.T) {
 			// The spec uses flow lists for required and eight spaces for property names.
 			_, body, found := strings.Cut("\n"+schemas, "\n    "+typ.Name()+":\n")
@@ -249,28 +254,31 @@ func TestBudgetConsoleContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	get := func(peer string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("GET", "http://127.0.0.1:8787/api/live/budgets", nil)
+	get := func(peer, filter string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "http://127.0.0.1:8787/api/live/budgets"+filter, nil)
 		r.RemoteAddr = peer
 		w := httptest.NewRecorder()
 		s.HTTP.Handler.ServeHTTP(w, r)
 		return w
 	}
-	if w := get("192.0.2.1:1234"); w.Code != 403 {
+	if w := get("192.0.2.1:1234", ""); w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+	if w := get("127.0.0.1:1234", "?filter=unknown"); w.Code != 400 {
 		t.Fatal(w.Code)
 	}
 	for n := range 2 {
 		if n == 1 {
 			c.Decide(t.Context(), live.RequestFacts{Tenant: "local", SessionRef: "reader", RouteTemplate: "/api/items"})
 		}
-		w := get("127.0.0.1:1234")
+		w := get("127.0.0.1:1234", "?filter=all")
 		var got live.BudgetSnapshot
 		d := json.NewDecoder(w.Body)
 		d.DisallowUnknownFields()
 		if err := d.Decode(&got); err != nil || w.Code != 200 || w.Header().Get("Content-Type") != "application/json" || got.Rows == nil || len(got.Rows) != n || got.RulesHash != c.Rules().Hash() || got.ObservedAt.IsZero() || got.WindowMS <= 0 {
 			t.Fatal(w.Code, got, err)
 		}
-		if n == 1 && got.Rows[0].LastDecision == nil {
+		if got.TotalRows != n || got.LimitedRows != 0 || n == 1 && (got.Rows[0].LastDecision == nil || got.Rows[0].CanAllow || got.Rows[0].LimitState != "") {
 			t.Fatal("missing decision")
 		}
 	}

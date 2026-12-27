@@ -218,7 +218,9 @@ func (w *worker) behavior(r RequestFacts, now time.Time, prior string) (string, 
 		paths = w.pathSweep(r, r.PathHash, 0, now, b.PathSweep)
 	}
 	tools := !r.exempts("D09") && w.tools(r, now, b.MultiToolchain)
-	if !r.exempts("D10") {
+	if r.routeAllowanceID != "" {
+		api = r.GraphQLReason(b.ExfilBudget)
+	} else if !r.exempts("D10") {
 		api, denial = w.exfil(r, 0, 0, 0, now, b.ExfilBudget)
 	}
 	if !r.exempts("D11") {

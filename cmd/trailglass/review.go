@@ -149,6 +149,7 @@ func reviewText(r review.Report) string {
 	}
 	c := r.Coverage
 	fmt.Fprintln(&w, "\nVerification")
+	fmt.Fprintf(&w, "  Temporary route allowance requests · %d\n", c.RouteAllowanceRequests)
 	if c.Complete {
 		fmt.Fprintln(&w, "  Complete coverage.")
 	} else {
@@ -288,6 +289,7 @@ func reviewMarkdown(r review.Report, gates []reviewGate) string {
 
 	fmt.Fprint(&w, "\n### Coverage & Gate Verification\n\n")
 	c := r.Coverage
+	fmt.Fprintf(&w, "- Temporary route allowance requests · %d\n\n", c.RouteAllowanceRequests)
 	if c.Complete {
 		fmt.Fprintln(&w, "**Complete coverage.**")
 	} else {

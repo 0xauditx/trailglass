@@ -11,16 +11,21 @@ import (
 
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/event"
+	"github.com/0xauditx/trailglass/internal/live"
 )
 
 type operatorCommand struct {
-	Revision   uint64        `json:"revision"`
-	Tenant     string        `json:"tenant_ref,omitempty"`
-	Mode       enforce.Mode  `json:"mode,omitempty"`
-	Scope      enforce.Scope `json:"scope,omitempty"`
-	TargetRef  string        `json:"target_ref,omitempty"`
-	TTLSeconds int           `json:"ttl_seconds,omitempty"`
-	Reason     string        `json:"reason,omitempty"`
+	ClientRef     string        `json:"client_ref,omitempty"`
+	RouteTemplate string        `json:"route_template,omitempty"`
+	RulesHash     string        `json:"rules_hash,omitempty"`
+	AllowanceID   string        `json:"allowance_id,omitempty"`
+	Revision      uint64        `json:"revision"`
+	Tenant        string        `json:"tenant_ref,omitempty"`
+	Mode          enforce.Mode  `json:"mode,omitempty"`
+	Scope         enforce.Scope `json:"scope,omitempty"`
+	TargetRef     string        `json:"target_ref,omitempty"`
+	TTLSeconds    int           `json:"ttl_seconds,omitempty"`
+	Reason        string        `json:"reason,omitempty"`
 }
 
 type operatorRecord struct {
@@ -54,20 +59,30 @@ func (s *LiveServer) operator(w http.ResponseWriter, r *http.Request) {
 	defer body.Close()
 	d := json.NewDecoder(body)
 	d.DisallowUnknownFields()
-	var cmd operatorCommand
-	if d.Decode(&cmd) != nil || d.Decode(new(any)) != io.EOF || (cmd.Tenant != "" && cmd.Tenant != s.opts.Tenant) {
+	var action string
+	switch r.Method + " " + r.URL.Path {
+	case "POST /api/operator/mode":
+		action = "mode"
+	case "POST /api/operator/blocks":
+		action = "blocks"
+	case "DELETE /api/operator/blocks":
+		action = "unblock"
+	case "POST /api/operator/allowlist":
+		action = "allowlist"
+	case "POST /api/operator/route-allowances":
+		action = "route_allow"
+	case "DELETE /api/operator/route-allowances":
+		action = "route_allowance_revoke"
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	cmd, err := decodeOperator(d, action)
+	if err != nil || d.Decode(new(any)) != io.EOF || (cmd.Tenant != "" && cmd.Tenant != s.opts.Tenant) || !cmd.valid(action) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	cmd.Tenant = s.opts.Tenant
-	action := strings.TrimPrefix(r.URL.Path, "/api/operator/")
-	if r.Method == http.MethodDelete {
-		action = "unblock"
-	}
-	if !cmd.valid(action) {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
 	record, status := s.execute(cmd, action)
 	if status != http.StatusOK {
 		w.WriteHeader(status)
@@ -78,12 +93,58 @@ func (s *LiveServer) operator(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(record)
 }
 
+// Allowance commands have closed, distinct input shapes. In particular
+// neither accepts an identity target, tenant override or caller-chosen scope.
+func decodeOperator(d *json.Decoder, action string) (operatorCommand, error) {
+	var cmd operatorCommand
+	switch action {
+	case "route_allow":
+		var q struct {
+			Revision      uint64 `json:"revision"`
+			RulesHash     string `json:"rules_hash"`
+			ClientRef     string `json:"client_ref"`
+			RouteTemplate string `json:"route_template"`
+			TTLSeconds    int    `json:"ttl_seconds"`
+			Reason        string `json:"reason"`
+		}
+		if err := d.Decode(&q); err != nil {
+			return cmd, err
+		}
+		cmd.Revision, cmd.RulesHash, cmd.ClientRef = q.Revision, q.RulesHash, q.ClientRef
+		cmd.RouteTemplate, cmd.TTLSeconds, cmd.Reason = q.RouteTemplate, q.TTLSeconds, q.Reason
+	case "route_allowance_revoke":
+		var q struct {
+			Revision    uint64 `json:"revision"`
+			AllowanceID string `json:"allowance_id"`
+		}
+		if err := d.Decode(&q); err != nil {
+			return cmd, err
+		}
+		cmd.Revision, cmd.AllowanceID = q.Revision, q.AllowanceID
+	default:
+		if err := d.Decode(&cmd); err != nil {
+			return cmd, err
+		}
+	}
+	return cmd, nil
+}
+
 func operatorRef(v string) bool {
 	return event.ValidRef(v) && !strings.HasPrefix(v, "tg_hk_")
 }
 
 func (cmd operatorCommand) valid(action string) bool {
 	if cmd.Reason != "" && !operatorRef(cmd.Reason) {
+		return false
+	}
+	if action == "route_allowance_revoke" {
+		return operatorRef(cmd.AllowanceID)
+	}
+	if action == "route_allow" {
+		return cmd.RulesHash != "" && operatorRef(cmd.ClientRef) && cmd.RouteTemplate != "" && cmd.Reason != "" &&
+			cmd.TTLSeconds >= 60 && cmd.TTLSeconds <= 86400
+	}
+	if cmd.AllowanceID != "" || cmd.ClientRef != "" || cmd.RouteTemplate != "" || cmd.RulesHash != "" {
 		return false
 	}
 	if action == "mode" {
@@ -113,6 +174,26 @@ func (s *LiveServer) execute(cmd operatorCommand, action string) (operatorRecord
 	ttl := time.Duration(cmd.TTLSeconds) * time.Second
 	ok := true
 	switch action {
+	case "route_allow", "route_allowance_revoke":
+		var a live.RouteAllowance
+		var err error
+		if action == "route_allow" {
+			a, err = s.coord.CreateRouteAllowance(cmd.Tenant, cmd.RulesHash, cmd.ClientRef, cmd.RouteTemplate, cmd.Reason, ttl)
+		} else {
+			a, err = s.coord.RevokeRouteAllowance(cmd.Tenant, cmd.AllowanceID)
+		}
+		switch err {
+		case nil:
+			cmd.AllowanceID, cmd.ClientRef, cmd.Scope, cmd.RouteTemplate = a.AllowanceID, a.ClientRef, a.Scope, a.RouteTemplate
+		case live.ErrAllowanceConflict:
+			return operatorRecord{}, http.StatusConflict
+		case live.ErrAllowanceMissing:
+			return operatorRecord{}, http.StatusNotFound
+		case live.ErrAllowanceInvalid:
+			return operatorRecord{}, http.StatusBadRequest
+		default:
+			return operatorRecord{}, http.StatusServiceUnavailable
+		}
 	case "mode":
 		ok = s.coord.SetMode(cmd.Mode)
 	case "blocks":

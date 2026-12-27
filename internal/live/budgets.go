@@ -54,26 +54,34 @@ type BudgetDecision struct {
 }
 
 type BudgetRow struct {
-	RouteTemplate      string          `json:"route_template"`
-	Scope              enforce.Scope   `json:"scope"`
-	ClientRef          string          `json:"client_ref"`
-	PagesObserved      int             `json:"pages_observed"`
-	BlockPages         int             `json:"block_pages"`
-	RecordsObserved    int64           `json:"records_observed"`
-	BytesObserved      int64           `json:"bytes_observed"`
-	ChallengeRecords   int             `json:"challenge_records"`
-	BlockRecords       int             `json:"block_records"`
-	ChallengeBytes     int64           `json:"challenge_bytes"`
-	BlockBytes         int64           `json:"block_bytes"`
-	CompleteResponses  uint64          `json:"complete_responses"`
-	TruncatedResponses uint64          `json:"truncated_responses"`
-	SkippedResponses   uint64          `json:"skipped_responses"`
-	LastSeen           time.Time       `json:"last_seen"`
-	LastDecision       *BudgetDecision `json:"last_decision,omitempty"`
-	Incomplete         bool            `json:"incomplete"`
+	LimitState            string          `json:"limit_state"`
+	RetryRemainingSeconds int64           `json:"retry_remaining_seconds,omitempty"`
+	AllowanceID           string          `json:"allowance_id,omitempty"`
+	AllowanceExpiresAt    *time.Time      `json:"allowance_expires_at,omitempty"`
+	CanAllow              bool            `json:"can_allow,omitempty"`
+	NoRecentObservations  bool            `json:"no_recent_observations,omitempty"`
+	RouteTemplate         string          `json:"route_template"`
+	Scope                 enforce.Scope   `json:"scope"`
+	ClientRef             string          `json:"client_ref"`
+	PagesObserved         int             `json:"pages_observed"`
+	BlockPages            int             `json:"block_pages"`
+	RecordsObserved       int64           `json:"records_observed"`
+	BytesObserved         int64           `json:"bytes_observed"`
+	ChallengeRecords      int             `json:"challenge_records"`
+	BlockRecords          int             `json:"block_records"`
+	ChallengeBytes        int64           `json:"challenge_bytes"`
+	BlockBytes            int64           `json:"block_bytes"`
+	CompleteResponses     uint64          `json:"complete_responses"`
+	TruncatedResponses    uint64          `json:"truncated_responses"`
+	SkippedResponses      uint64          `json:"skipped_responses"`
+	LastSeen              time.Time       `json:"last_seen"`
+	LastDecision          *BudgetDecision `json:"last_decision,omitempty"`
+	Incomplete            bool            `json:"incomplete"`
 }
 
 type BudgetSnapshot struct {
+	TotalRows      int         `json:"total_rows"`
+	LimitedRows    int         `json:"limited_rows"`
 	ObservedAt     time.Time   `json:"observed_at"`
 	RulesHash      string      `json:"rules_hash"`
 	WindowMS       int64       `json:"window_ms"`
@@ -100,13 +108,15 @@ type budgetSample struct {
 }
 
 type budgetUpdate struct {
-	revision uint64
-	key      budgetKey
-	hash     string
-	decision BudgetDecision
-	sample   budgetSample
-	limits   rules.Limits
-	reply    chan BudgetSnapshot
+	tenant, filter string
+	create         *allowanceRequest
+	revision       uint64
+	key            budgetKey
+	hash           string
+	decision       BudgetDecision
+	sample         budgetSample
+	limits         rules.Limits
+	reply          chan BudgetSnapshot
 }
 
 type budgetWindow struct {
@@ -117,7 +127,7 @@ type budgetWindow struct {
 	lostAt   time.Time
 }
 
-// A single owner manages the rolling windows. Only readers wait on the FIFO.
+// The rolling windows have one owner. Traffic updates never wait on the FIFO.
 type budgetView struct {
 	revision atomic.Uint64
 	updates  chan budgetUpdate
@@ -141,11 +151,17 @@ func (c *Coordinator) EnableBudgetView() {
 
 func (v *budgetView) run(c *Coordinator) {
 	defer c.wg.Done()
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
 	var revision uint64
 	for {
 		select {
 		case <-c.stop:
 			return
+		case <-ticker.C:
+			c.allowances.mu.Lock()
+			c.allowances.sweep(time.Now())
+			c.allowances.mu.Unlock()
 		case u := <-v.updates:
 			current := v.revision.Load()
 			pack := c.Rules()
@@ -155,8 +171,20 @@ func (v *budgetView) run(c *Coordinator) {
 				v.hash, v.policy = pack.Hash(), pack.DetectorRules().ExfilBudget
 				v.rows = make(map[budgetKey]*budgetWindow, budgetCapacity)
 			}
-			if u.reply != nil {
-				u.reply <- v.snapshot(time.Now().UTC())
+			if u.create != nil {
+				a, err := v.createAllowance(c, u.create, revision)
+				u.create.reply <- allowanceResult{a, err}
+			} else if u.reply != nil {
+				c.allowances.mu.RLock()
+				now := time.Now().UTC()
+				active := make(map[budgetKey]RouteAllowance, len(c.allowances.entries))
+				for k, a := range c.allowances.entries {
+					if (u.tenant == "" || k.target.Tenant == u.tenant) && now.Before(a.ExpiresAt) {
+						active[k] = a
+					}
+				}
+				c.allowances.mu.RUnlock()
+				u.reply <- v.filtered(now, u.tenant, u.filter, active)
 			} else if u.revision == revision && u.hash == v.hash {
 				v.apply(u)
 			}
@@ -165,10 +193,14 @@ func (v *budgetView) run(c *Coordinator) {
 }
 
 func (c *Coordinator) Budgets() BudgetSnapshot {
+	return c.FilteredBudgets("", "all")
+}
+
+func (c *Coordinator) FilteredBudgets(tenant, filter string) BudgetSnapshot {
 	if v := c.view.Load(); v != nil {
 		reply := make(chan BudgetSnapshot, 1)
 		select {
-		case v.updates <- budgetUpdate{reply: reply}:
+		case v.updates <- budgetUpdate{reply: reply, tenant: tenant, filter: filter}:
 			select {
 			case s := <-reply:
 				return s
@@ -322,7 +354,10 @@ func (w *budgetWindow) read(cut time.Time) BudgetRow {
 }
 
 func (r BudgetRow) ratio() float64 {
-	ratio := float64(r.RecordsObserved) / float64(r.BlockRecords)
+	var ratio float64
+	if r.BlockRecords > 0 {
+		ratio = float64(r.RecordsObserved) / float64(r.BlockRecords)
+	}
 	if r.BlockBytes > 0 {
 		ratio = max(ratio, float64(r.BytesObserved)/float64(r.BlockBytes))
 	}
@@ -332,27 +367,79 @@ func (r BudgetRow) ratio() float64 {
 	return ratio
 }
 
-func (r BudgetRow) urgency() int {
-	var would enforce.Action
-	if r.LastDecision != nil {
-		if r.LastDecision.Action == enforce.ActionBlock || r.LastDecision.Action == enforce.ActionDecoyIsolate {
-			return 3
+// LastDecision describes the original request. Its retry duration is never
+// rewritten, even after a retry becomes possible or an allowance is issued.
+func (r *BudgetRow) derive(now time.Time, scope string, a RouteAllowance) {
+	if a.AllowanceID != "" && now.Before(a.ExpiresAt) {
+		r.AllowanceID, r.AllowanceExpiresAt = a.AllowanceID, &a.ExpiresAt
+		if scope == "route" {
+			r.LimitState = "temporarily_allowed"
+			return
 		}
-		if r.LastDecision.Outcome == "budget_reached" {
-			return 2
-		}
-		would = r.LastDecision.WouldAction
 	}
-	if would == enforce.ActionBlock || r.ratio() >= 1 {
+	d := r.LastDecision
+	if d == nil || scope != "route" {
+		return
+	}
+	switch d.Outcome {
+	case "route_limited":
+		if d.BudgetUnit == string(BudgetRequestTooLarge) {
+			r.LimitState = "request_too_large"
+			return
+		}
+		remaining := d.At.Add(time.Duration(d.RetryAfterSeconds) * time.Second).Sub(now)
+		if remaining <= 0 {
+			r.LimitState = "retry_available"
+			return
+		}
+		r.LimitState = "limited"
+		r.RetryRemainingSeconds = int64(1 + (remaining-1)/time.Second)
+	case "budget_reached":
+		if d.Mode != enforce.ModeEnforce {
+			r.LimitState = "would_limit"
+			return
+		}
+		r.LimitState = "budget_reached"
+	case "would_route_limit":
+		r.LimitState = "would_limit"
+		return
+	default:
+		return
+	}
+	r.CanAllow = d.BudgetUnit != string(BudgetInflight) && d.BudgetUnit != string(BudgetRequestTooLarge) &&
+		(r.Scope == enforce.ScopeCredential || r.Scope == enforce.ScopeSession) && !strings.Contains(r.RouteTemplate, "*")
+}
+
+func (r BudgetRow) urgency() int {
+	d := r.LastDecision
+	if r.LimitState == "limited" || d != nil && (d.Action == enforce.ActionDecoyIsolate || d.Action == enforce.ActionBlock && d.Outcome != "route_limited") {
+		return 5
+	}
+	switch r.LimitState {
+	case "temporarily_allowed":
+		return 4
+	case "budget_reached", "request_too_large":
+		return 3
+	case "would_limit":
+		return 2
+	case "retry_available":
+		return 0
+	}
+	if d != nil && d.WouldAction == enforce.ActionBlock || r.ratio() >= 1 {
 		return 2
 	}
-	if would == enforce.ActionChallenge || r.RecordsObserved >= int64(r.ChallengeRecords) || r.ChallengeBytes > 0 && r.BytesObserved >= r.ChallengeBytes {
+	if d != nil && (d.WouldAction == enforce.ActionChallenge || d.Outcome == "warning_only") ||
+		r.ChallengeRecords > 0 && r.RecordsObserved >= int64(r.ChallengeRecords) || r.ChallengeBytes > 0 && r.BytesObserved >= r.ChallengeBytes {
 		return 1
 	}
 	return 0
 }
 
 func (v *budgetView) snapshot(now time.Time) BudgetSnapshot {
+	return v.filtered(now, "", "all", nil)
+}
+
+func (v *budgetView) filtered(now time.Time, tenant, filter string, active map[budgetKey]RouteAllowance) BudgetSnapshot {
 	window := time.Duration(v.policy.Window)
 	s := BudgetSnapshot{
 		ObservedAt: now, RulesHash: v.hash, WindowMS: window.Milliseconds(),
@@ -364,7 +451,33 @@ func (v *budgetView) snapshot(now time.Time) BudgetSnapshot {
 			delete(v.rows, k)
 			continue
 		}
-		s.Rows = append(s.Rows, w.read(cut))
+		if tenant != "" && k.target.Tenant != tenant {
+			continue
+		}
+		r := w.read(cut)
+		a, allowed := active[k]
+		delete(active, k)
+		r.derive(now, v.policy.BlockScope, a)
+		limited := r.LimitState == "limited" || r.LimitState == "budget_reached" || r.LimitState == "request_too_large"
+		s.TotalRows++
+		if limited {
+			s.LimitedRows++
+		}
+		if filter == "limited" && !limited || filter == "allowed" && !allowed {
+			continue
+		}
+		if allowed && r.CompleteResponses+r.TruncatedResponses+r.SkippedResponses == 0 && !r.Incomplete {
+			r.NoRecentObservations = true
+		}
+		s.Rows = append(s.Rows, r)
+	}
+	// No truncation on the allowed view: the store itself caps this at 256.
+	if filter == "allowed" {
+		for _, a := range active {
+			r := BudgetRow{ClientRef: a.ClientRef, RouteTemplate: a.RouteTemplate, Scope: a.Scope, NoRecentObservations: true}
+			r.derive(now, v.policy.BlockScope, a)
+			s.Rows = append(s.Rows, r)
+		}
 	}
 	slices.SortFunc(s.Rows, func(a, b BudgetRow) int {
 		return cmp.Or(
@@ -375,7 +488,7 @@ func (v *budgetView) snapshot(now time.Time) BudgetSnapshot {
 			strings.Compare(a.RouteTemplate, b.RouteTemplate),
 		)
 	})
-	if len(s.Rows) > budgetResultLimit {
+	if filter != "allowed" && len(s.Rows) > budgetResultLimit {
 		s.Limited = true
 		s.Rows = s.Rows[:budgetResultLimit:budgetResultLimit]
 	}

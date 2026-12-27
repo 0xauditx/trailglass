@@ -76,11 +76,12 @@ type Impact struct {
 }
 
 type Coverage struct {
-	Complete bool     `json:"complete"`
-	Dropped  uint64   `json:"dropped_events"`
-	Unmapped int      `json:"unmapped_requests"`
-	Missing  int      `json:"missing_responses"`
-	Reasons  []string `json:"reasons"`
+	RouteAllowanceRequests int      `json:"route_allowance_requests"`
+	Complete               bool     `json:"complete"`
+	Dropped                uint64   `json:"dropped_events"`
+	Unmapped               int      `json:"unmapped_requests"`
+	Missing                int      `json:"missing_responses"`
+	Reasons                []string `json:"reasons"`
 }
 
 func (c *Coverage) incomplete(reason string) {

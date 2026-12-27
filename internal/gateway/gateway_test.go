@@ -412,6 +412,7 @@ func TestBudgetHeadersForAdapters(t *testing.T) {
 			t.Fatal("missing inflight lease")
 		}
 	}
+	c.EnableBudgetView()
 	s.coord.Observe(live.ResponseFacts{Tenant: "local", SessionRef: "example", RouteTemplate: "/api/export", RecordCount: 500, Status: 200})
 	for adapter, want := range map[string]int{"nginx": 403, "traefik": 429, "envoy": 429} {
 		for _, tc := range []struct{ path, unit, code, wait string }{
@@ -437,4 +438,49 @@ func TestBudgetHeadersForAdapters(t *testing.T) {
 			}
 		}
 	}
+
+	// A temporarily allowed gateway request carries no lease. The original
+	// admission must still follow the observation after a revoke.
+	b := c.Budgets()
+	if len(b.Rows) != 3 {
+		t.Fatal(b)
+	}
+	var ref string
+	for _, row := range b.Rows {
+		if row.RouteTemplate == "/api/export" {
+			ref = row.ClientRef
+		}
+	}
+	a, err := c.CreateRouteAllowance("local", b.RulesHash, ref, "/api/export", "incident", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, request("/v1/authorize/envoy", "/api/export"))
+	if w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	if _, err := c.RevokeRouteAllowance("local", a.AllowanceID); err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(live.ResponseFacts{RequestID: w.Header().Get("X-Trailglass-Request"), SessionRef: "example", RouteTemplate: "/api/export", Status: 200, RecordCount: 900})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "/v1/observe", bytes.NewReader(body))
+	r.Header.Set("Authorization", "Bearer test-only")
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 202 {
+		t.Fatal(w.Code)
+	}
+	if p := c.Profile(); len(p.Routes) != 1 || p.Routes[0].MaxRecords != 500 {
+		t.Fatal(p)
+	}
+	for _, row := range c.Budgets().Rows {
+		if row.RouteTemplate == "/api/export" && row.RecordsObserved == 1400 {
+			return
+		}
+	}
+	t.Fatal("allowed observations missing")
 }

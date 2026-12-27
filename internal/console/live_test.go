@@ -196,6 +196,8 @@ func TestLiveConsole(t *testing.T) {
 		"Exemption ID", "d.exemption_id", "P95 / Max Bytes", "p95_bytes", "max_bytes", "KiB", "MiB", "Truncated",
 		"truncated_responses", "complete_responses", "20%", "Export disabled", "route_overrides",
 		"r.truncated_responses > Math.floor(r.complete_responses / 4)", "model.block_ttl_seconds", "model.shared_store", "data.observed_at",
+		"Limited · 429", "Temporarily allowed", "Request too large · 429", "Reduce page size", "No recent observations", "Retry available",
+		"budgetFilters", "allowanceDialog", "pendingAllowance", "allowance_id", "retry_remaining_seconds", "r.can_allow", "model?.active_route_allowances",
 		"Warning only", "Budget reached", "Next request limited", "Route limited · 429", "Other routes unaffected", "Identity blocked · 403",
 	} {
 		if !strings.Contains(html, want) {
@@ -287,7 +289,7 @@ func TestGrafanaLivePanels(t *testing.T) {
 	metric := regexp.MustCompile(`trailglass_live_\w+`)
 	for id, want := range map[int][]string{
 		9:  {"store_circuit_open", "store_commands_total", "store_errors_total", "store_circuit_trips_total", "store_duration_seconds_sum", "store_commands_total"},
-		10: {"d10_settlement_errors_total", "exemption_hits_total"},
+		10: {"d10_settlement_errors_total", "exemption_hits_total", "route_allowance_hits_total"},
 	} {
 		var got []string
 		for _, p := range dashboard.Panels {

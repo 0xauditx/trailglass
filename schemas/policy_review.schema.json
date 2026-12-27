@@ -99,6 +99,10 @@
           "type": "integer",
           "minimum": 0
         },
+        "route_allowance_requests": {
+          "type": "integer",
+          "minimum": 0
+        },
         "missing_responses": {
           "type": "integer",
           "minimum": 0
@@ -116,6 +120,7 @@
         "complete",
         "dropped_events",
         "unmapped_requests",
+        "route_allowance_requests",
         "missing_responses",
         "reasons"
       ]

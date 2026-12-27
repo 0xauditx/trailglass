@@ -12,6 +12,7 @@ import (
 	"github.com/0xauditx/trailglass/internal/budget"
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/history"
+	"github.com/0xauditx/trailglass/internal/live"
 	"github.com/0xauditx/trailglass/internal/review"
 	"github.com/0xauditx/trailglass/internal/rules"
 )
@@ -111,6 +112,94 @@ func TestReviewMarkdownRouteLimitAndCoverage(t *testing.T) {
 	for _, want := range []string{"`--json`", "No D10 changes.", "**Incomplete coverage.**", "2 dropped events", "unresolved route override", "`--routes`", "`--require-complete` · **Failed**"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestReviewTemporaryRouteAllowance(t *testing.T) {
+	doc := embeddedPolicy(t)
+	doc["d10_exfil_budget"].(map[string]any)["block_scope"] = "route"
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cfg, "behaviors.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pack, err := rules.Load(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "history")
+	w, err := history.Open(history.Options{Dir: dir, Rules: pack, Mode: enforce.ModeEnforce, PlanTTL: time.Minute, Templates: []string{"/api/export"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	c, err := live.New(live.Options{Rules: pack, Mode: enforce.ModeEnforce, History: w, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.EnableBudgetView()
+	f := live.RequestFacts{Tenant: "tenant", SessionRef: "reader", Method: "GET", RouteTemplate: "/api/export"}
+	for i := range 3 {
+		f.RequestID = fmt.Sprintf("request_%d", i)
+		a := c.Admit(t.Context(), f)
+		if a.Decision.Action != enforce.ActionAllow {
+			t.Fatal("unexpected denial")
+		}
+		r := f.Response()
+		r.Status, r.RecordCount, r.BytesObserved = 200, 500, 1024
+		c.ObserveAdmission(a, r)
+		if i == 0 {
+			c.Snapshot()
+			b := c.Budgets()
+			if len(b.Rows) != 1 {
+				t.Fatal(b)
+			}
+			if _, err := c.CreateRouteAllowance(f.Tenant, b.RulesHash, b.Rows[0].ClientRef, f.RouteTemplate, "incident_review", time.Minute); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	c.Close()
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	err = history.Read(dir, "", func(h history.Header) {
+		if h.Version != "1.0" {
+			t.Error(h.Version)
+		}
+	}, func(e history.Event) error {
+		if e.Request != nil {
+			raw, err := json.Marshal(e.Request)
+			if err != nil {
+				return err
+			}
+			if strings.Contains(string(raw), "route_allowance_applied") != (count > 0) || e.Request.RouteAllowanceApplied != (count > 0) || e.Request.Exempt {
+				t.Error("wrong allowance history flag")
+			}
+			count++
+		}
+		return nil
+	})
+	if err != nil || count != 3 {
+		t.Fatal(count, err)
+	}
+	args := []string{"policy", "review", "--history", dir, "--require-complete"}
+	out, _ := runCLI(t, 3, append(args, "--json")...)
+	report := validateReview(t, []byte(out))
+	cov := report.Coverage
+	if cov.Complete || cov.RouteAllowanceRequests != 2 || strings.Join(cov.Reasons, ",") != "temporary_route_allowance" || report.Observed.Records != 1500 || report.Observed.Bytes != 3072 || report.Baseline.Records != 1500 || report.Baseline.Bytes != 3072 {
+		t.Fatal(report)
+	}
+	for _, format := range [][]string{nil, {"--markdown"}} {
+		out, _ := runCLI(t, 3, append(args, format...)...)
+		if !strings.Contains(out, "Temporary route allowance requests · 2") || !strings.Contains(out, "temporary route allowance") {
+			t.Fatal(out)
 		}
 	}
 }

@@ -154,7 +154,7 @@ trailglass policy review \
 
 The route gate flags each newly denied route/identity pair, even when the baseline already denied that identity elsewhere. Review projected warnings, challenges, route limits (429), identity blocks (403), cross-route denials and additional records or bytes permitted. Other gates include `--fail-on-block`, `--fail-on-challenge` and `--fail-on-new-denial`. Omit `--markdown` for text or use `--json` for the [policy review schema](../schemas/policy_review.schema.json). The two format flags are mutually exclusive.
 
-For pull requests, copy [examples/ci/policy-review.yml](../examples/ci/policy-review.yml) into `.github/workflows/` once v6.7.0 is published. Place a sealed **synthetic** capture in `testdata/shadow-history/` on the base branch. The workflow reads that trusted fixture, compares the base and PR versions of `rules/behaviors.json`, and writes Markdown directly to `$GITHUB_STEP_SUMMARY` while preserving the exit code. Keep production captures private.
+For pull requests, copy [examples/ci/policy-review.yml](../examples/ci/policy-review.yml) into `.github/workflows/`. Place a sealed **synthetic** capture in `testdata/shadow-history/` on the base branch. The workflow reads that trusted fixture, compares the base and PR versions of `rules/behaviors.json`, and writes Markdown directly to `$GITHUB_STEP_SUMMARY` while preserving the exit code. Keep production captures private.
 
 **Capture boundary.** Use one Shield instance and one process key epoch per review. Keep its `routes.json` and all sealed `tg-budget-*.ndjson` files together. With Kubernetes `emptyDir`, each replica has its own history even when Redis or Valkey is shared. Arrange to export the sealed files before pod removal deletes the volume, or use persistent storage for the canary. Review each capture separately. Combining replicas or restarts gives incomplete coverage.
 
@@ -187,7 +187,7 @@ Check stderr and compare `rules_hash` at `/api/live/snapshot` with the candidate
 
 ### Restore the previous rules
 
-Switch the operator console to `shadow` immediately if legitimate requests are affected. Set `SHIELD_PID` to the verified PID of the restarted Shield process. Restore the reviewed backup and check its hash after reloading.
+Switch the operator console to `shadow` immediately if legitimate requests are affected across multiple routes, or use **Allow** on the affected `Limited · 429` row in `Export budgets` to grant an auditable, instance-local temporary D10 route allowance (15m / 1h / 4h) for that single client and route while keeping other routes, GraphQL policy, identity blocks and MCP protections active. Set `SHIELD_PID` to the verified PID of the restarted Shield process. Restore the reviewed backup and check its hash after reloading.
 
 ```sh
 : "${SHIELD_PID:?Set SHIELD_PID to the running Shield PID}"
@@ -202,14 +202,14 @@ Mode changes are local to a process. Repeat on each replica and reconcile any ex
 
 ## Supply chain and artifact verification
 
-The [installer](../scripts/install.sh) checks the selected Linux or macOS archive against `SHA256SUMS` before extraction. For manual verification, choose a published [release](https://github.com/0xauditx/trailglass/releases) and use an authenticated GitHub CLI in an empty directory. The Linux amd64 example below uses v6.7.0 once published. Keep the version consistent across filenames and tags.
+The [installer](../scripts/install.sh) checks the selected Linux or macOS archive against `SHA256SUMS` before extraction. For manual verification, choose a published [release](https://github.com/0xauditx/trailglass/releases) and use an authenticated GitHub CLI in an empty directory. The Linux amd64 example below uses v6.8.0. Keep the version consistent across filenames and tags.
 
 ```sh
 set -eu
-gh release view v6.7.0 --repo 0xauditx/trailglass --json assets --jq '.assets[].name'
-archive=trailglass_6.7.0_linux_amd64.tar.gz
-sbom=trailglass_6.7.0.spdx.json
-gh release download v6.7.0 --repo 0xauditx/trailglass -p "$archive" -p "$sbom" -p SHA256SUMS
+gh release view v6.8.0 --repo 0xauditx/trailglass --json assets --jq '.assets[].name'
+archive=trailglass_6.8.0_linux_amd64.tar.gz
+sbom=trailglass_6.8.0.spdx.json
+gh release download v6.8.0 --repo 0xauditx/trailglass -p "$archive" -p "$sbom" -p SHA256SUMS
 gh attestation verify SHA256SUMS --repo 0xauditx/trailglass
 for asset in "$archive" "$sbom"; do
   expected=$(awk -v file="$asset" '$2 == file {print $1}' SHA256SUMS)
@@ -226,8 +226,8 @@ For container deployments, verify the GHCR image separately and inspect the OCI 
 
 ```sh
 set -eu
-gh attestation verify oci://ghcr.io/0xauditx/trailglass:6.7.0 --repo 0xauditx/trailglass
-helm show values oci://ghcr.io/0xauditx/charts/trailglass --version 6.7.0
+gh attestation verify oci://ghcr.io/0xauditx/trailglass:6.8.0 --repo 0xauditx/trailglass
+helm show values oci://ghcr.io/0xauditx/charts/trailglass --version 6.8.0
 ```
 
 Compare the signing workflow and source revision with the intended release. Retain its **SPDX SBOM** (software bill of materials) with the verified digests for inventory and dependency review. Stop if any required asset or attestation is missing or mismatched. The SBOM checksum is covered by the attested manifest. The archive and image attestations cover their respective artifacts only. Review the chart and rendered manifests separately.
@@ -236,12 +236,12 @@ Compare the signing workflow and source revision with the intended release. Reta
 
 ### Kubernetes with Helm
 
-Inspect the [chart](../charts/trailglass/Chart.yaml), [values](../charts/trailglass/values.yaml) and the API rollout starter [examples/helm/values-api.yaml](../examples/helm/values-api.yaml) (preconfigured with `shadow`, `credentialHeaders`, `routeTemplates`, optional `budgetHistory`, `block_scope: "route"` and `api_warning: "observe"`). Set `image.repository`, `image.tag` and `upstream` explicitly. The chart version and image tag are independent. For a digest pin, set `image.tag` to `6.7.0@sha256:<verified_digest>` and check the rendered image reference. The default two replicas run in shadow. Before switching multiple replicas to challenge or enforce, provide `keys.existingSecret` with key `keys.json` and a shared store such as `store.existingSecret` with key `store_url`. Use an existing Secret for authenticated stores.
+Inspect the [chart](../charts/trailglass/Chart.yaml), [values](../charts/trailglass/values.yaml) and the API rollout starter [examples/helm/values-api.yaml](../examples/helm/values-api.yaml) (preconfigured with `shadow`, `credentialHeaders`, `routeTemplates`, optional `budgetHistory`, `block_scope: "route"` and `api_warning: "observe"`). Set `image.repository`, `image.tag` and `upstream` explicitly. The chart version and image tag are independent. For a digest pin, set `image.tag` to `6.8.0@sha256:<verified_digest>` and check the rendered image reference. The default two replicas run in shadow. Before switching multiple replicas to challenge or enforce, provide `keys.existingSecret` with key `keys.json` and a shared store such as `store.existingSecret` with key `store_url`. Use an existing Secret for authenticated stores.
 
 For a pinned OCI chart, review the upstream and secret references in your values file, then select the intended namespace in your Kubernetes context before installing.
 
 ```sh
-helm install trailglass oci://ghcr.io/0xauditx/charts/trailglass --version 6.7.0 -f examples/helm/values-api.yaml
+helm install trailglass oci://ghcr.io/0xauditx/charts/trailglass --version 6.8.0 -f examples/helm/values-api.yaml
 ```
 
 For a source checkout, render with `helm template trailglass ./charts/trailglass -f values-production.yaml` using your reviewed values file. Deploy with `helm upgrade --install trailglass ./charts/trailglass -f values-production.yaml`. Pod state uses `emptyDir`. The init container copies supplied keys and `rules.customPacks` at startup. Roll pods after changing those inputs.

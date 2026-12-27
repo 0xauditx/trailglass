@@ -55,7 +55,7 @@ main{padding:32px 0;display:grid;gap:22px;grid-template-columns:minmax(0,1fr)}
 .panel,dialog{min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:8px}
 .panel{overflow:hidden}
 .bar{min-height:60px;padding:13px var(--pad)}
-.hero{margin:0 0 18px;align-items:end}
+.hero{margin:0 0 18px;align-items:center}
 .hero p{color:var(--soft);font-size:13px;margin-top:5px}
 .hero .group{flex-wrap:wrap}
 #stamp{font-size:12px}
@@ -64,24 +64,36 @@ main{padding:32px 0;display:grid;gap:22px;grid-template-columns:minmax(0,1fr)}
 .red{color:var(--red)}
 .badge.amber,.warning{background:var(--amber-bg);color:var(--amber)}
 .badge.red{background:var(--red-bg)}
+.badge.accent{background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)}
 .badge.muted{padding-inline:0;font-weight:500}
 .warning{border-radius:6px;padding:9px 12px;font-size:13px}
 .table,#stream{overflow:auto;scrollbar-width:thin;max-height:346px}
 .budget .table{max-height:344px}
+#budgetFilters{display:flex;gap:2px;padding:2px;background:var(--surface-2);border:1px solid var(--border);border-radius:18px}
+#budgetFilters button{background:transparent;border-color:transparent;color:var(--soft);border-radius:16px;font-size:12px;padding:4px 10px}
+#budgetFilters button[aria-pressed=true]{background:var(--surface);border-color:var(--border);color:var(--ink)}
+#budgetFilters button:hover{color:var(--ink)}
+.budget .quiet{margin:0;padding:2px 9px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);color:var(--ink);font-size:12px;line-height:1.45}
+.budget .quiet:hover{border-color:var(--ink);background:var(--surface)}
+.budget .status-top{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+#allowanceDialog{width:min(460px,94vw);overflow-wrap:anywhere}
+#durations{display:flex;flex-wrap:wrap;gap:8px}
+#durations label{display:flex;align-items:center;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:13px;cursor:pointer}
+#durations label:has(:checked){border-color:var(--accent);color:var(--ink)}
 table{width:100%;border-spacing:0;text-align:left;font-size:12px}
 th,td{padding:12px var(--pad);border-top:1px solid var(--border)}
 th{position:sticky;top:0;z-index:1;background:var(--surface-2);font:550 12px/1.4 system-ui,sans-serif;white-space:nowrap;padding-block:10px}
 .budget th{border-top:0}
 td{overflow-wrap:anywhere}
-td:last-child,th:last-child{text-align:right}
+td:last-child:not(.empty),th:last-child{text-align:right}
 td.route{width:32%;min-width:calc(43ch + 2 * var(--pad));font-weight:550}
 .budget td{padding-block:10px;font-size:13px}
-.budget td.route{width:27%;min-width:20ch}
-.budget td:nth-child(2){width:21%}
+.budget td.route{width:18%;min-width:16ch}
+.budget td:nth-child(2){width:24%;white-space:nowrap}
 .budget td:nth-child(3){min-width:19ch}
-.budget td:nth-child(4){min-width:14ch}
+.budget td:nth-child(4){min-width:13ch}
 .budget td:nth-child(5){white-space:nowrap}
-.budget td:last-child{width:20%;min-width:22ch}
+.budget td:last-child:not(.empty){width:26%;min-width:26ch}
 .budget .badge,.entry .badge{max-width:100%;white-space:normal}
 .budget td small{display:block;font:12px/1.55 system-ui,sans-serif}
 .budget td small.amber{font-weight:550}
@@ -146,7 +158,7 @@ input[type=radio]{accent-color:var(--accent);margin:0}
 dd{margin:3px 0 0;font-size:13px;overflow-wrap:anywhere}
 summary{color:var(--accent)}
 pre{max-height:54vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;background:var(--surface-2);border-radius:6px;font-size:12px}
-#notice{position:fixed;z-index:2;left:50%;transform:translateX(-50%);bottom:22px;width:max-content;max-width:90%;border-radius:7px;padding:12px 18px;background:var(--ink);color:var(--bg)}
+#notice{position:fixed;z-index:2;left:50%;transform:translateX(-50%);bottom:22px;width:max-content;max-width:90%;border:1px solid var(--border);border-radius:7px;padding:11px 16px;background:var(--surface-2);color:var(--ink);box-shadow:0 8px 24px rgb(0 0 0 / .24)}
 @media(max-width:1340px){
  th,td{padding-inline:13px}
  .metric{padding-inline:14px}
@@ -162,6 +174,7 @@ pre{max-height:54vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;pa
  .budget tr,.baselines tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;padding:16px var(--pad);border-top:1px solid var(--border)}
  .budget tr:first-child{border-top:0}
  .budget tr td:nth-child(n),.baselines tr td:nth-child(n){width:auto;min-width:0;border:0;padding:0;text-align:left;white-space:normal}
+ .budget .status-top{justify-content:flex-start}
  .budget td:not(.empty):before,.baselines td:not(.empty):before{content:attr(data-label);display:block;font:12px system-ui,sans-serif;color:var(--soft);margin-bottom:4px}
  .budget td:nth-child(-n+2),.baselines td:is(:first-child,:nth-child(3),:nth-child(5)){grid-column:span 2}
  .baselines td:first-child{grid-column:1/-1}
@@ -200,7 +213,6 @@ pre{max-height:54vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;pa
  .metric{padding:11px var(--pad)}
  .metric:nth-child(n+7) strong{font-size:13px}
  .budget tr,.baselines tr,.scoped tr{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
- .budget .table{max-height:540px}
  .budget td:first-child,.budget td:nth-child(2){grid-column:1/-1}
  .budget td.route{font-size:12px}
  .budget td small{font-size:12px}
@@ -270,10 +282,15 @@ pre{max-height:54vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;pa
 <section class="budget" aria-labelledby="budgetTitle">
  <div class="row hero">
   <div><h1 id="budgetTitle">Export budgets</h1><p id="window">Observed on this instance</p></div>
+  <div id="budgetFilters" role="group" aria-label="Filter export budgets">
+   <button data-filter="all" aria-pressed="true">All</button>
+   <button data-filter="limited" aria-pressed="false">Limited</button>
+   <button data-filter="allowed" aria-pressed="false">Allowed</button>
+  </div>
   <div class="group"><span id="budgetWarning" class="badge amber" hidden></span><time id="stamp"></time></div>
  </div>
  <div class="panel table"><table aria-labelledby="budgetTitle">
-  <thead><tr><th>Route</th><th>Client</th><th>Observed / Budget</th><th>Bytes</th><th>Inspection</th><th>Last decision</th></tr></thead>
+  <thead><tr><th>Route</th><th>Client</th><th>Observed / Budget</th><th>Bytes</th><th>Inspection</th><th>Status</th></tr></thead>
   <tbody id="budgets"><tr><td class="empty" colspan="6">Loading export budgets…</td></tr></tbody>
  </table></div>
 </section>
@@ -331,6 +348,21 @@ pre{max-height:54vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;pa
 <footer class="row"><small id="scope"></small><small id="runtime"></small><small id="context"></small></footer>
 </main>
 <div id="notice" role="status"></div>
+<dialog id="allowanceDialog" aria-labelledby="allowanceTitle">
+ <form id="allowanceForm" method="dialog">
+  <h2 id="allowanceTitle">Allow this route temporarily</h2>
+  <div><b id="allowanceClient"></b><div id="allowanceRoute" class="route"></div></div>
+  <div>Temporarily pauses export budget and in-flight budget limits for this client on this route. Other routes, GraphQL policy, identity blocks, and MCP protections remain active.</div>
+  <div id="durations" role="radiogroup" aria-label="Allowance duration">
+   <label><input type="radio" name="duration" value="900" checked>15 minutes</label>
+   <label><input type="radio" name="duration" value="3600">1 hour</label>
+   <label><input type="radio" name="duration" value="14400">4 hours</label>
+  </div>
+  <label>Reason reference<input id="allowanceReason" required maxlength="96" pattern="[A-Za-z0-9_\-]+" value="incident_review" autocomplete="off"></label>
+  <small>Applies only to this Shield instance. Other replicas may still return 429. Restarting this instance removes the allowance.</small>
+  <div class="row"><button type="button" id="cancelAllowance" autofocus>Cancel</button><button class="primary">Allow temporarily</button></div>
+ </form>
+</dialog>
 <dialog id="modeDialog" aria-labelledby="modeTitle">
  <h2 id="modeTitle">Change mode</h2>
  <p class="muted" id="currentMode"></p>
@@ -396,6 +428,7 @@ function inspect(heading,value,profile=false){
    ...(d.retry_after_seconds?[['Retry after',fmt(d.retry_after_seconds)+' s']]:[]),
    ['Target ref',d.target_ref],['JA4',d.ja4],['Remediation receipts',fmt(value.receipts.length)],
    ['Decided at',at(d.decided_at)],['Expires at',at(d.expires_at)],
+   ...(d.route_allowance_id?[['Route allowance ID',d.route_allowance_id]]:[]),
    ...(d.exemption_id?[['Exemption ID',d.exemption_id]]:[])
   ]){
    const field=el('div');
@@ -414,7 +447,7 @@ const runs=new Map();
 function setBusy(value){
  busy=value;
  $('changeMode').disabled=$('add').disabled=busy||!model;
- for(const b of document.querySelectorAll('#scenarios button,#blocks button'))b.disabled=busy;
+ for(const b of document.querySelectorAll('#scenarios button,#blocks button,#budgets button'))b.disabled=busy;
 }
 function compare(scenario){
  for(const b of $('scenarios').children)b.setAttribute('aria-pressed',b.dataset.scenario===scenario);
@@ -593,7 +626,63 @@ function decisionBadge(d,stream=false){
  const [label,tone]=outcomes[type]||[title(type),'muted'];
  return el('span',stream?label.toUpperCase():label,'badge '+tone);
 }
-function budgetRow(r){
+let pendingAllowance,budgetFilter='all';
+function openAllowance(r,hash){
+ if(!model||busy||!r.can_allow)return;
+ pendingAllowance={revision:model.revision,rules_hash:hash,client_ref:r.client_ref,scope:r.scope,route_template:r.route_template};
+ $('allowanceForm').reset();
+ text('allowanceClient',title(pendingAllowance.scope)+' · '+short(pendingAllowance.client_ref));
+ text('allowanceRoute',pendingAllowance.route_template);
+ $('allowanceDialog').showModal();
+}
+$('cancelAllowance').addEventListener('click',()=>$('allowanceDialog').close());
+$('allowanceForm').addEventListener('submit',e=>{
+ e.preventDefault();
+ const {revision,rules_hash,client_ref,route_template}=pendingAllowance;
+ const ttl_seconds=Number($('durations').querySelector(':checked').value);
+ $('allowanceDialog').close();
+ command('route-allowances',{revision,rules_hash,client_ref,route_template,ttl_seconds,reason:$('allowanceReason').value},'Temporary route allowance created.');
+});
+function budgetStatus(cell,r,data){
+ const d=r.last_decision;
+ const top=el('div',null,'status-top');
+ cell.append(top);
+ const badge=(label,tone)=>top.append(el('span',label,'badge '+tone));
+ const note=label=>cell.append(el('small',label));
+ const action=(label,handler)=>{
+  const b=button(label,handler,'quiet');
+  b.dataset.budgetAction=r.allowance_id||r.client_ref+':'+r.route_template;
+  b.disabled=busy||!model;
+  top.append(b);
+ };
+ if(r.allowance_id){
+  const seconds=Math.max(0,Math.ceil((Date.parse(r.allowance_expires_at)-Date.parse(data.observed_at))/1000));
+  const left=Math.floor(seconds/60)+'m '+seconds%60+'s remaining';
+  const paused=r.limit_state==='temporarily_allowed';
+  if(d&&d.action!=='allow'&&d.outcome!=='route_limited'){
+   top.append(decisionBadge(d));
+   note(paused?'Temporarily allowed · '+left:'Allowance inactive under current policy · '+left);
+  }else{
+   badge(paused?'Temporarily allowed':'Allowance inactive under current policy',paused?'accent':'muted');
+   note(left);
+  }
+  action('Revoke',()=>command('route-allowances',{revision:model.revision,allowance_id:r.allowance_id},'Route allowance revoked.','DELETE'));
+  return;
+ }
+ switch(r.limit_state){
+ case 'limited':
+  badge('Limited · 429','red');note(fmt(r.retry_remaining_seconds)+'s left · Other routes unaffected');break;
+ case 'budget_reached':
+  badge('Budget reached','amber');note('Next request limited');break;
+ case 'request_too_large':
+  badge('Request too large · 429','red');note('Reduce page size');break;
+ case 'retry_available':badge('Retry available','muted');break;
+ case 'would_limit':badge('Would limit route','amber');break;
+ default:top.append(decisionBadge(d));
+ }
+ if(r.can_allow)action('Allow',()=>openAllowance(r,data.rules_hash));
+}
+function budgetRow(r,data){
  const tr=el('tr'),observed=el('td'),volume=el('td'),inspection=el('td'),last=el('td');
  const reached=(limit,value)=>limit>0&&value>=limit;
  const blocked=reached(r.block_records,r.records_observed)||reached(r.block_bytes,r.bytes_observed)||reached(r.block_pages,r.pages_observed);
@@ -619,22 +708,31 @@ function budgetRow(r){
  inspection.append(el('small',fmt(r.complete_responses)+' complete'));
  if(r.truncated_responses)inspection.append(el('small',fmt(r.truncated_responses)+' partial','amber'));
  if(r.skipped_responses)inspection.append(el('small',fmt(r.skipped_responses)+' skipped','amber'));
- const d=r.last_decision;
- last.append(decisionBadge(d));
- if(d?.outcome==='budget_reached'){
-  last.append(el('small',d.mode==='enforce'?'Next request limited':'Would limit next request'));
- }else if(d?.outcome==='route_limited'){
-  const guidance=d.budget_unit==='request_too_large'?'Request too large · Reduce page size':
-   title(d.budget_unit)+(d.retry_after_seconds>0?' · Retry after '+fmt(d.retry_after_seconds)+' s':' exhausted');
-  last.append(el('small',guidance),el('small','Other routes unaffected'));
+ if(r.no_recent_observations){
+  observed.textContent='No recent observations';
+  volume.textContent=inspection.textContent='—';
  }
+ budgetStatus(last,r,data);
  const client=el('td',title(r.scope)+' · '+short(r.client_ref));
  client.title=r.client_ref;
  tr.append(el('td',r.route_template,'route'),client,observed,volume,inspection,last);
  labelCells(tr,'budgets');
  return tr;
 }
+const pills=$('budgetFilters').querySelectorAll('button');
+for(const b of pills)b.addEventListener('click',()=>{
+ budgetFilter=b.dataset.filter;
+ for(const pill of pills)pill.setAttribute('aria-pressed',String(pill===b));
+ refreshBudgets();
+});
 function budgets(data,message){
+ if($('budgets').querySelector(':active'))return;
+ const focus=document.activeElement?.dataset?.budgetAction;
+ const counts={all:data?.total_rows,limited:data?.limited_rows,allowed:model?.active_route_allowances?.length};
+ for(const pill of pills){
+  const key=pill.dataset.filter,n=counts[key];
+  pill.textContent=title(key)+(n>0?' · '+fmt(n):'');
+ }
  text('stamp',data?.observed_at?'Observed '+new Date(data.observed_at).toISOString().slice(11,19)+' UTC':'');
  const warnings=[];
  if(data?.limited)warnings.push('Limited results');
@@ -642,22 +740,25 @@ function budgets(data,message){
  $('budgetWarning').hidden=!warnings.length;
  text('budgetWarning',warnings.join(' · '));
  text('window','Observed on this instance'+(data?.window_ms?' · Last '+data.window_ms/1000+'s':''));
- const rows=data?.rows?.map(budgetRow)||[];
- if(!rows.length)rows.push(emptyRow(message||'Waiting for API traffic on this Shield instance. Requests matching configured routes appear here as responses are observed.',6));
+ const rows=data?.rows?.map(r=>budgetRow(r,data))||[];
+ if(!rows.length)rows.push(emptyRow(message||(budgetFilter==='all'?'Waiting for API traffic on this Shield instance. Requests matching configured routes appear here as responses are observed.':budgetFilter==='limited'?'No current route limits.':'No active route allowances.'),6));
  $('budgets').replaceChildren(...rows);
+ if(focus)Array.from($('budgets').querySelectorAll('button')).find(b=>b.dataset.budgetAction===focus)?.focus({preventScroll:true});
 }
 let readingBudgets=false;
 async function refreshBudgets(){
  if(readingBudgets)return;
  readingBudgets=true;
+ const filter=budgetFilter;
  try{
-  const r=await fetch('/api/live/budgets',{signal:AbortSignal.timeout(3000)});
+  const r=await fetch('/api/live/budgets?filter='+filter,{signal:AbortSignal.timeout(3000)});
+  if(filter!==budgetFilter)return;
   if(r.status===404){budgets(null,'Export budgets are unavailable on this Shield version.');return}
   if(!r.ok)throw Error();
   const body=await r.text();
-  budgets(body.trim()?JSON.parse(body):null);
- }catch{budgets(null,'Could not load export budgets. Check the live connection.')}
- finally{readingBudgets=false}
+  if(filter===budgetFilter)budgets(body.trim()?JSON.parse(body):null);
+ }catch{if(filter===budgetFilter)budgets(null,'Could not load export budgets. Check the live connection.')}
+ finally{readingBudgets=false;if(filter!==budgetFilter)refreshBudgets()}
 }
 function baselines(list){
  const rows=[];

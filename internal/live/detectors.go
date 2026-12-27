@@ -191,12 +191,12 @@ func (w *worker) track(tenant, scopeKey, template, id, denial string, now time.T
 	return s
 }
 
-func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, admittedMode enforce.Mode, settled int64, now time.Time) {
+func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, admittedMode enforce.Mode, settled int64, routeAllowanceID string, now time.Time) {
 	if h := w.c.opt.History; h != nil {
 		h.Observe(r.RequestID, history.Response{Records: max(0, r.RecordCount), Bytes: max(0, r.BytesObserved), Status: r.Status, Truncated: r.Truncated, Skipped: r.SkippedReason != "" || r.RecordCount < 0 || r.BytesObserved < 0})
 	}
 	client := RequestFacts{
-		pack: pack, admittedMode: admittedMode,
+		pack: pack, admittedMode: admittedMode, routeAllowanceID: routeAllowanceID,
 		ExemptionID: r.ExemptionID, ExemptDetectors: r.ExemptDetectors,
 		Tenant: r.Tenant, SessionRef: r.SessionRef, CredentialRef: r.CredentialRef,
 		JA4: r.ja4, NetworkRef: r.NetworkRef, fingerprint: r.FingerprintRef,
@@ -233,9 +233,12 @@ func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, admittedMode enf
 	if !client.exempts("D08") && w.pathSweep(client, r.PathHash, r.Status, now, cfg.PathSweep) == enforce.PathSweepBlock {
 		w.responseBlock(client, enforce.PathSweepBlock, "")
 	}
-	if !client.exempts("D10") {
-		w.profile.observe(r, client.ScopeKey(), now, time.Duration(cfg.ExfilBudget.Window), w.c.seed)
+	metered := !client.exempts("D10")
+	if metered {
 		w.c.budgetResponse(&client, &r, now, pack, &cfg.ExfilBudget)
+	}
+	if metered && routeAllowanceID == "" {
+		w.profile.observe(r, client.ScopeKey(), now, time.Duration(cfg.ExfilBudget.Window), w.c.seed)
 		client.RouteTemplate = r.RouteTemplate
 		if r.RecordCount > 0 || settled > 0 || r.BytesObserved > 0 {
 			reason, signal := w.exfil(client, r.RecordCount, settled, r.BytesObserved, now, cfg.ExfilBudget)

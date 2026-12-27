@@ -26,6 +26,7 @@
     "scope": { "type": "string", "enum": ["session", "credential", "fingerprint_net", "honey_key", "network", ""] },
     "target_ref": { "$ref": "#/$defs/scalar" },
     "detector_id": { "$ref": "#/$defs/scalar" },
+    "route_allowance_id": { "$ref": "#/$defs/ref" },
     "exemption_id": { "$ref": "#/$defs/ref" },
     "reason_codes": { "type": "array", "items": { "$ref": "#/$defs/ref" } },
     "evidence_refs": { "type": "array", "items": { "$ref": "#/$defs/ref" } },

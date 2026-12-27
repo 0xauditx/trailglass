@@ -183,6 +183,10 @@ func (x *replay) start(e history.Event, now time.Time) *pending {
 	r := e.Request
 	c := &x.report.Coverage
 	x.report.Observed.Requests++
+	if r.RouteAllowanceApplied {
+		c.RouteAllowanceRequests++
+		c.incomplete("temporary_route_allowance")
+	}
 	if r.Source == history.Unmapped {
 		c.Unmapped++
 	}

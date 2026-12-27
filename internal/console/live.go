@@ -193,7 +193,13 @@ func NewLive(addr string, c *live.Coordinator, opts LiveOptions) (*LiveServer, e
 	mux.HandleFunc("GET /api/live/snapshot", s.snapshot)
 	mux.HandleFunc("GET /api/live/budgets", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(s.coord.Budgets())
+		filter := r.URL.Query().Get("filter")
+		switch filter {
+		case "", "all", "limited", "allowed":
+			json.NewEncoder(w).Encode(s.coord.FilteredBudgets(s.opts.Tenant, filter))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
 	})
 	mux.HandleFunc("GET /api/live/profile", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -201,6 +207,8 @@ func NewLive(addr string, c *live.Coordinator, opts LiveOptions) (*LiveServer, e
 	})
 	mux.HandleFunc("GET /v1/snapshot", s.snapshot)
 	mux.HandleFunc("GET /api/live/events", s.hub.stream)
+	mux.HandleFunc("POST /api/operator/route-allowances", s.operator)
+	mux.HandleFunc("DELETE /api/operator/route-allowances", s.operator)
 	mux.HandleFunc("POST /api/operator/mode", s.operator)
 	mux.HandleFunc("POST /api/operator/blocks", s.operator)
 	mux.HandleFunc("DELETE /api/operator/blocks", s.operator)
@@ -337,6 +345,8 @@ func (s *LiveServer) view() liveView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v := liveView{LiveSnapshot: s.coord.Snapshot(), Tenant: s.opts.Tenant, Revision: s.revision, Audit: slices.Clone(s.audit), Demo: s.opts.Demo}
+	v.ActiveRouteAllowances = s.coord.RouteAllowances(s.opts.Tenant)
+	v.Counters["active_route_allowances"] = uint64(len(v.ActiveRouteAllowances))
 	if stats := v.LiveSnapshot.StoreStats; stats != nil {
 		v.StoreStats = &storeView{
 			Commands: stats.Commands, TotalLatencyNS: stats.TotalLatencyNS,
@@ -389,6 +399,7 @@ func writeMetrics(w http.ResponseWriter, v live.MetricsSnapshot, remediationDrop
 		{"d10_identity_blocks", v.D10IdentityBlocks},
 		{"d10_settlement_errors", v.D10SettlementErrors},
 		{"exemption_hits", v.ExemptionHits},
+		{"route_allowance_hits", v.RouteAllowanceHits},
 		{"marker_correlation_revocations", v.MarkerCorrelationRevocations},
 	} {
 		counter(m.name, m.n)
@@ -423,5 +434,6 @@ func writeMetrics(w http.ResponseWriter, v live.MetricsSnapshot, remediationDrop
 		fmt.Fprintf(w, "trailglass_live_decide_duration_seconds_bucket{le=%q} %d\n", le, count)
 	}
 	fmt.Fprintf(w, "trailglass_live_decide_duration_seconds_sum %g\ntrailglass_live_decide_duration_seconds_count %d\n", v.DecideDurationSum, count)
+	fmt.Fprintf(w, "# TYPE trailglass_live_active_route_allowances gauge\ntrailglass_live_active_route_allowances %d\n", v.ActiveRouteAllowances)
 	fmt.Fprintf(w, "# TYPE trailglass_live_active_blocks gauge\ntrailglass_live_active_blocks %d\n", v.ActiveBlocks)
 }

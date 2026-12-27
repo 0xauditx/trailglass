@@ -131,8 +131,9 @@ type Request struct {
 	RouteID string        `json:"route_id"`
 	Mapping
 	budget.Facts
-	Exempt bool `json:"d10_exempt"`
-	Ledger bool `json:"ledger"`
+	RouteAllowanceApplied bool `json:"route_allowance_applied,omitempty"`
+	Exempt                bool `json:"d10_exempt"`
+	Ledger                bool `json:"ledger"`
 }
 
 type Response struct {
@@ -193,7 +194,7 @@ func (w *Writer) Admit(id string, client enforce.Target, route string, f budget.
 		m = Mapping{prefix, Override}
 	}
 	r := &Request{Scope: client.Scope, Client: w.ref("client", client.Tenant+"\x00"+string(client.Scope)+"\x00"+client.Ref),
-		RouteID: w.ref("route", route), Mapping: m, Facts: f, Exempt: exempt, Ledger: ledger}
+		RouteID: w.ref("route", route), Mapping: m, Facts: f, RouteAllowanceApplied: d.RouteAllowanceID != "", Exempt: exempt, Ledger: ledger}
 	w.offer(item{Event: Event{Type: RequestAdmit, RequestID: w.ref("request", id), Request: r, Action: d.Action, Outcome: d.Outcome, Degraded: d.Degraded}, pack: pack, mode: d.Mode})
 }
 

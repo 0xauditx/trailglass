@@ -24,11 +24,12 @@ const (
 // Admission pins the mode, rule pack and any outstanding lease until observation.
 // Neither the audit stream nor remediation callbacks receive the lease.
 type Admission struct {
-	Mode     enforce.Mode
-	Decision Decision
-	Budget   BudgetDenial
-	lease    store.BudgetLease
-	pack     *rules.Snapshot
+	routeAllowanceID string
+	Mode             enforce.Mode
+	Decision         Decision
+	Budget           BudgetDenial
+	lease            store.BudgetLease
+	pack             *rules.Snapshot
 }
 
 func (a Admission) ReservedCost() int64         { return a.lease.Reserved }
@@ -43,8 +44,10 @@ func (c *Coordinator) Decide(ctx context.Context, r RequestFacts) Decision {
 }
 
 type legacyLease struct {
-	lease store.BudgetLease
-	mode  enforce.Mode
+	routeAllowanceID string
+	pack             *rules.Snapshot
+	lease            store.BudgetLease
+	mode             enforce.Mode
 }
 
 // LegacyDecision is used only by the pre-Admission adapters. Their opaque
@@ -52,8 +55,9 @@ type legacyLease struct {
 // interpret such a string as a lease or serialize the lease into it.
 func (a Admission) LegacyDecision() Decision {
 	d := a.Decision
-	if a.HasLease() {
-		d.ReservedCost, d.BudgetRouteKey, d.BudgetWindow = a.lease.Reserved, legacyLease{a.lease, a.Mode}, a.lease.Window
+	if a.HasLease() || a.routeAllowanceID != "" {
+		d.ReservedCost, d.BudgetWindow = a.lease.Reserved, a.lease.Window
+		d.BudgetRouteKey = legacyLease{lease: a.lease, mode: a.Mode, routeAllowanceID: a.routeAllowanceID, pack: a.pack}
 	}
 	return d
 }
@@ -64,7 +68,8 @@ func (c *Coordinator) Observe(r ResponseFacts) {
 
 func (c *Coordinator) ObserveWithRules(r ResponseFacts, pack *rules.Snapshot) {
 	a := Admission{pack: pack, Mode: c.mode()}
-	if token, ok := r.BudgetRouteKey.(legacyLease); ok && r.ReservedCost > 0 {
+	if token, ok := r.BudgetRouteKey.(legacyLease); ok && (r.ReservedCost > 0 || token.routeAllowanceID != "") {
+		a.routeAllowanceID, a.pack = token.routeAllowanceID, token.pack
 		a.lease, a.Mode = token.lease, token.mode
 		r.BudgetRouteKey = nil
 	}

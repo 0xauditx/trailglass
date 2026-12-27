@@ -21,6 +21,7 @@ type RequestFacts struct {
 	ExemptDetectors      []string `json:"-"`
 	pack                 *rules.Snapshot
 	admittedMode         enforce.Mode
+	routeAllowanceID     string
 	GraphQLRoute         bool          `json:"-"`
 	PathHash             uint64        `json:"path_hash"`
 	ToolFamily           string        `json:"tool_family"`
@@ -116,11 +117,13 @@ type DurationBucket struct {
 }
 
 type LiveSnapshot struct {
-	UpstreamErrors      map[string]uint64 `json:"upstream_errors"`
-	DetectorHits        map[string]uint64 `json:"detector_hits"`
-	D10ResponsesSkipped map[string]uint64 `json:"d10_responses_skipped"`
-	DecideDuration      []DurationBucket  `json:"decide_duration_seconds_bucket"`
-	DecideDurationSum   float64           `json:"decide_duration_seconds_sum"`
+	RouteAllowanceScope   string            `json:"route_allowance_scope"`
+	ActiveRouteAllowances []RouteAllowance  `json:"active_route_allowances"`
+	UpstreamErrors        map[string]uint64 `json:"upstream_errors"`
+	DetectorHits          map[string]uint64 `json:"detector_hits"`
+	D10ResponsesSkipped   map[string]uint64 `json:"d10_responses_skipped"`
+	DecideDuration        []DurationBucket  `json:"decide_duration_seconds_bucket"`
+	DecideDurationSum     float64           `json:"decide_duration_seconds_sum"`
 
 	RulesVersion       string                  `json:"rules_version"`
 	RulesHash          string                  `json:"rules_hash"`

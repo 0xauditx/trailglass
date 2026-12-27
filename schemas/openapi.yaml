@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Trailglass live API
-  version: 6.7.0
+  version: 6.8.0
   description: |
     Gateway, shield, console and read-only metrics listeners are configured separately.
     The console requires both a loopback peer and a numeric loopback Host with port.
@@ -251,6 +251,11 @@ paths:
     servers: *consoleServers
     get:
       operationId: liveBudgets
+      parameters:
+        - name: filter
+          in: query
+          description: All and limited return up to 64 rows after filtering. Limited includes active limits, reached budgets and oversized requests. Allowed includes every active allowance, even without recent observations.
+          schema: {type: string, enum: [all, limited, allowed], default: all}
       summary: Read local export usage by anonymous client and route
       responses:
         '200':
@@ -258,6 +263,7 @@ paths:
           content:
             application/json: {schema: {$ref: '#/components/schemas/BudgetSnapshot'}}
         '403': {$ref: '#/components/responses/ConsoleForbidden'}
+        '400': {description: Unknown budget filter.}
   /api/live/events:
     servers: *consoleServers
     get:
@@ -346,6 +352,61 @@ paths:
         content:
           application/json: {schema: {$ref: '#/components/schemas/TimedTarget'}}
       responses: *operatorResponses
+  /api/operator/route-allowances:
+    servers: *consoleServers
+    parameters: *operatorParameters
+    post:
+      operationId: createRouteAllowance
+      summary: Temporarily pause export limits for one observed session or credential and exact route on this instance
+      security: *operatorSecurity
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, rules_hash, client_ref, route_template, ttl_seconds, reason]
+              properties:
+                revision: {$ref: '#/components/schemas/Count'}
+                rules_hash: {type: string}
+                client_ref: {$ref: '#/components/schemas/OperatorRef'}
+                route_template: {type: string, maxLength: 1024}
+                ttl_seconds: {type: integer, minimum: 60, maximum: 86400}
+                reason: {$ref: '#/components/schemas/OperatorRef'}
+      responses:
+        '200': &allowanceAccepted
+          description: Accepted operator record with allowance ID and incremented revision.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/OperatorRecord'}}
+        '400': {description: Invalid command or ineligible budget row.}
+        '401': {description: Missing or invalid operator token.}
+        '403': {$ref: '#/components/responses/ConsoleForbidden'}
+        '404': {description: Budget row absent or expired.}
+        '409': {description: "Stale revision or rules hash, or duplicate active allowance."}
+        '503': {description: Allowance capacity reached or budget view unavailable.}
+    delete:
+      operationId: revokeRouteAllowance
+      summary: Revoke by allowance ID within the console tenant independently of observed rows and rule reloads
+      security: *operatorSecurity
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, allowance_id]
+              properties:
+                revision: {$ref: '#/components/schemas/Count'}
+                allowance_id: {$ref: '#/components/schemas/OperatorRef'}
+      responses:
+        '200': *allowanceAccepted
+        '400': {description: Invalid command.}
+        '401': {description: Missing or invalid operator token.}
+        '403': {$ref: '#/components/responses/ConsoleForbidden'}
+        '404': {description: Allowance absent or expired.}
+        '409': {description: Stale revision.}
 components:
   securitySchemes:
     GatewayAuth:
@@ -594,7 +655,11 @@ components:
         target_ref: {$ref: '#/components/schemas/OperatorRef'}
         ttl_seconds: {type: integer, minimum: 1, maximum: 86400}
         reason: {$ref: '#/components/schemas/OperatorRef'}
-        action: {type: string, enum: [mode, blocks, unblock, allowlist]}
+        action: {type: string, enum: [mode, blocks, unblock, allowlist, route_allow, route_allowance_revoke]}
+        allowance_id: {$ref: '#/components/schemas/OperatorRef'}
+        client_ref: {$ref: '#/components/schemas/OperatorRef'}
+        rules_hash: {type: string}
+        route_template: {type: string}
         at: {type: string, format: date-time}
       oneOf:
         - properties: {action: {const: mode}}
@@ -605,15 +670,33 @@ components:
           required: [scope, target_ref]
         - properties: {action: {const: allowlist}}
           required: [scope, target_ref, ttl_seconds]
+        - properties: {action: {const: route_allow}, target_ref: false}
+          required: [scope, allowance_id, client_ref, route_template, rules_hash, reason, ttl_seconds]
+        - properties: {action: {const: route_allowance_revoke}, target_ref: false}
+          required: [scope, allowance_id, client_ref, route_template]
+    RouteAllowance:
+      type: object
+      additionalProperties: false
+      required: [allowance_id, scope, client_ref, route_template, reason, created_at, expires_at]
+      properties:
+        allowance_id: {$ref: '#/components/schemas/OperatorRef'}
+        scope: {type: string, enum: [session, credential]}
+        client_ref: {$ref: '#/components/schemas/OperatorRef'}
+        route_template: {type: string}
+        reason: {$ref: '#/components/schemas/OperatorRef'}
+        created_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
     BudgetSnapshot:
       type: object
       additionalProperties: false
-      required: [observed_at, rules_hash, window_ms, rows, limited, dropped_updates]
+      required: [observed_at, rules_hash, window_ms, rows, limited, dropped_updates, total_rows, limited_rows]
       properties:
         observed_at: {type: string, format: date-time}
         rules_hash: {type: string}
         window_ms: {$ref: '#/components/schemas/Count'}
-        rows: {type: array, maxItems: 64, items: {$ref: '#/components/schemas/BudgetRow'}}
+        total_rows: {$ref: '#/components/schemas/Count', description: Observed rows before filtering or truncation.}
+        limited_rows: {$ref: '#/components/schemas/Count', description: Rows matching the limited filter before truncation.}
+        rows: {type: array, maxItems: 256, items: {$ref: '#/components/schemas/BudgetRow'}}
         limited: {type: boolean, description: More active rows exist than are shown.}
         dropped_updates:
           $ref: '#/components/schemas/Count'
@@ -623,8 +706,14 @@ components:
       additionalProperties: false
       required: [route_template, scope, client_ref, records_observed, bytes_observed, pages_observed, block_pages,
         challenge_records, block_records, challenge_bytes, block_bytes, complete_responses,
-        truncated_responses, skipped_responses, last_seen, incomplete]
+        truncated_responses, skipped_responses, last_seen, incomplete, limit_state]
       properties:
+        limit_state: {type: string, enum: [limited, retry_available, request_too_large, budget_reached, would_limit, temporarily_allowed, '']}
+        retry_remaining_seconds: {type: integer, minimum: 1, description: Remaining retry interval rounded up at observed_at.}
+        allowance_id: {$ref: '#/components/schemas/OperatorRef'}
+        allowance_expires_at: {type: string, format: date-time}
+        can_allow: {type: boolean}
+        no_recent_observations: {type: boolean, description: No recent response samples. Ignore zero usage and zero last_seen on synthetic rows.}
         route_template: {type: string}
         scope: {type: string, enum: [session, credential, fingerprint_net]}
         client_ref: {type: string, description: Opaque reference local to the running coordinator.}
@@ -692,7 +781,7 @@ components:
       additionalProperties: false
       required: [upstream_errors, detector_hits, d10_responses_skipped, decide_duration_seconds_bucket,
         decide_duration_seconds_sum, rules_version, rules_hash, store_backend, block_ttl_seconds, shared_store, mode, rps, total_requests,
-        allowed, blocked, challenged, pow_solved, decoy_isolated, degraded, active_blocks, recent_decisions,
+        allowed, blocked, challenged, pow_solved, decoy_isolated, degraded, active_blocks, recent_decisions, route_allowance_scope, active_route_allowances,
         findings, edges, blast_radius_summary, counters, tenant_ref, revision, operator_audit, remediation_receipts, demo]
       properties:
         tenant_ref: {type: string}
@@ -735,6 +824,8 @@ components:
         pow_solved: {$ref: '#/components/schemas/Count'}
         decoy_isolated: {$ref: '#/components/schemas/Count'}
         degraded: {$ref: '#/components/schemas/Count'}
+        route_allowance_scope: {type: string, const: instance_local}
+        active_route_allowances: {type: array, maxItems: 256, items: {$ref: '#/components/schemas/RouteAllowance'}}
         active_blocks: {type: array, items: {$ref: '#/components/schemas/Block'}}
         recent_decisions: {type: array, items: {$ref: '#/components/schemas/Decision'}}
         findings: {type: [array, 'null'], items: {$ref: '#/components/schemas/LiveFinding'}}
@@ -775,6 +866,7 @@ components:
         target_ref: {type: string}
         detector_id: {type: string}
         exemption_id: {type: string}
+        route_allowance_id: {type: string}
         reason_codes: {type: [array, 'null'], items: {type: string}}
         evidence_refs: {type: [array, 'null'], items: {type: string}}
         policy_version: {type: string}

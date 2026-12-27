@@ -2,6 +2,20 @@
 
 This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). It highlights user-visible changes and upgrade decisions. Release dates follow the repository’s Git tags.
 
+## v6.8.0 — 2026-12-27
+
+### Added
+
+- **Route 429 Incident Response & Temporary Route Allowances**: Added bounded, TTL-expiring, instance-local temporary D10 route allowances (`internal/live/route_allowances.go`, cap 256 active entries, `credential` and `session` scopes, 60s–24h TTL) pinned once at `Admit` so operators can restore a single legitimate client on one `Limited · 429` route without weakening other routes, peer clients, GraphQL policy (`GraphQLReason()`), active identity blocks or D11 MCP protections.
+- **Privacy-safe operator API & OpenAPI contract**: Added `POST /api/operator/route-allowances` (resolving salted `client_ref` inside `budgetView` with `revision` and `rules_hash` conflict checks, never exposing raw `target_ref`) and `DELETE /api/operator/route-allowances` (revoking strictly by `allowance_id` even after budget-window eviction or `SIGHUP` rule reload), plus `route_allowance_id` in decision audit logs (`schemas/decision_audit.schema.json`), `route_allowance_hits` / `active_route_allowances` in Prometheus `/metrics` and Grafana, and `route_allowance_scope: "instance_local"` in `/api/live/snapshot`.
+- **Server-derived live limit states & filters**: Added `limit_state` (`limited`, `retry_available`, `request_too_large`, `budget_reached`, `would_limit`, `temporarily_allowed`), `retry_remaining_seconds`, `can_allow` and `?filter=all|limited|allowed` to `GET /api/live/budgets` (filtering `limited` before the 64-row cap and synthesizing `no_recent_observations` rows for active allowances).
+- **Honest `policy review` history marking**: Recorded `route_allowance_applied` (`omitempty`, preserving v1.0 wire compatibility for normal captures) in budget history and marked reviews containing manual overrides as incomplete (`temporary_route_allowance`) with request counts in JSON, text and Markdown reports.
+
+### Changed
+
+- Upgraded the `Export budgets` table in the Live Console (`internal/console/live.html`, `docs/assets/war-room.png`) with centered `All` / `Limited` / `Allowed` filter pills, inline `Limited · 429` + `Allow` and `Temporarily allowed` + `Revoke` controls, a restrained confirmation modal with explicit blast-radius and instance-local scope disclosure, centered empty states, single-line `Client` column alignment and dark-mode-aligned toast notifications.
+- Migrated GitHub Actions workflows (`.github/workflows/ci.yml`, `.github/workflows/release.yml`, `examples/ci/policy-review.yml`) to Node 24-native major tags (`actions/checkout@v7`, `actions/setup-go@v7`, `actions/attest-build-provenance@v4`, `docker/*@v4/@v6/@v7`, `azure/setup-helm@v5`).
+
 ## v6.7.0 — 2026-12-27
 
 ### Added

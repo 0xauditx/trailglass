@@ -28,6 +28,7 @@ type DecisionRecord struct {
 	Scope             Scope     `json:"scope"`
 	TargetRef         string    `json:"target_ref"`
 	DetectorID        string    `json:"detector_id"`
+	RouteAllowanceID  string    `json:"route_allowance_id,omitempty"`
 	ExemptionID       string    `json:"exemption_id,omitempty"`
 	ReasonCodes       []string  `json:"reason_codes"`
 	EvidenceRefs      []string  `json:"evidence_refs"`

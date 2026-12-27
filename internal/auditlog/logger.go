@@ -159,23 +159,24 @@ func (l *Logger) run(f *os.File) {
 
 // Project an explicit schema so future transport fields cannot leak into SIEM.
 type record struct {
-	Timestamp     time.Time `json:"timestamp"`
-	Kind          string    `json:"event_kind"`
-	DecisionID    string    `json:"decision_id"`
-	TenantRef     string    `json:"tenant_ref"`
-	Mode          string    `json:"mode"`
-	Action        string    `json:"action"`
-	WouldAction   string    `json:"would_action"`
-	Scope         string    `json:"scope"`
-	TargetRef     string    `json:"target_ref"`
-	DetectorID    string    `json:"detector_id"`
-	ExemptionID   string    `json:"exemption_id,omitempty"`
-	ReasonCodes   []string  `json:"reason_codes"`
-	EvidenceRefs  []string  `json:"evidence_refs"`
-	JA4           string    `json:"ja4"`
-	PolicyVersion string    `json:"policy_version"`
-	Degraded      bool      `json:"degraded"`
-	ExpiresAt     time.Time `json:"expires_at"`
+	Timestamp        time.Time `json:"timestamp"`
+	Kind             string    `json:"event_kind"`
+	DecisionID       string    `json:"decision_id"`
+	TenantRef        string    `json:"tenant_ref"`
+	Mode             string    `json:"mode"`
+	Action           string    `json:"action"`
+	WouldAction      string    `json:"would_action"`
+	Scope            string    `json:"scope"`
+	TargetRef        string    `json:"target_ref"`
+	DetectorID       string    `json:"detector_id"`
+	RouteAllowanceID string    `json:"route_allowance_id,omitempty"`
+	ExemptionID      string    `json:"exemption_id,omitempty"`
+	ReasonCodes      []string  `json:"reason_codes"`
+	EvidenceRefs     []string  `json:"evidence_refs"`
+	JA4              string    `json:"ja4"`
+	PolicyVersion    string    `json:"policy_version"`
+	Degraded         bool      `json:"degraded"`
+	ExpiresAt        time.Time `json:"expires_at"`
 }
 
 func ref(s string) string {
@@ -203,7 +204,7 @@ func project(d enforce.DecisionRecord) record {
 	return record{
 		Timestamp: d.DecidedAt.UTC(), Kind: "trailglass_decision", DecisionID: ref(d.DecisionID), TenantRef: ref(d.TenantRef),
 		Mode: ref(string(d.Mode)), Action: ref(string(d.Action)), WouldAction: ref(string(d.WouldAction)), Scope: ref(string(d.Scope)),
-		TargetRef: ref(d.TargetRef), DetectorID: ref(d.DetectorID), ExemptionID: ref(d.ExemptionID),
+		TargetRef: ref(d.TargetRef), DetectorID: ref(d.DetectorID), ExemptionID: ref(d.ExemptionID), RouteAllowanceID: ref(d.RouteAllowanceID),
 		ReasonCodes: refs(d.ReasonCodes), EvidenceRefs: refs(d.EvidenceRefs),
 		JA4: ja4, PolicyVersion: ref(d.PolicyVersion), Degraded: d.Degraded, ExpiresAt: d.ExpiresAt.UTC(),
 	}

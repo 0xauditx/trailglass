@@ -12,6 +12,8 @@ import (
 // MetricsSnapshot has fixed size. Labels belong to the registry, never
 // to a request, an audit entry or a tenant worker.
 type MetricsSnapshot struct {
+	RouteAllowanceHits                                                   uint64
+	ActiveRouteAllowances                                                int
 	TotalRequests, Allowed, Blocked, Challenged, DecoyIsolated           uint64
 	PoWSolved, Degraded, WouldBlock, WouldChallenge                      uint64
 	ObservationDrops, InvalidEvents, BlockCapacityErrors                 uint64
@@ -32,6 +34,7 @@ type MetricsSnapshot struct {
 
 func (c *Coordinator) MetricsSnapshot() MetricsSnapshot {
 	m := MetricsSnapshot{
+		RouteAllowanceHits: c.routeAllowanceHits.Load(), ActiveRouteAllowances: c.allowances.count(),
 		Allowed: c.allowed.Load(), Blocked: c.blocked.Load(), Challenged: c.challenged.Load(), DecoyIsolated: c.isolated.Load(),
 		PoWSolved: c.solved.Load(), Degraded: c.degraded.Load(), WouldBlock: c.wouldBlock.Load(), WouldChallenge: c.wouldChallenge.Load(),
 		ObservationDrops: c.dropped.Load(), InvalidEvents: c.invalid.Load(), BlockCapacityErrors: c.overflow.Load(),
@@ -135,6 +138,8 @@ func (m *MetricsSnapshot) populate(s *LiveSnapshot) {
 	s.Counters["block_capacity_errors"] = m.BlockCapacityErrors
 	s.Counters["would_block"] = m.WouldBlock
 	s.Counters["would_challenge"] = m.WouldChallenge
+	s.Counters["route_allowance_hits"] = m.RouteAllowanceHits
+	s.Counters["active_route_allowances"] = uint64(m.ActiveRouteAllowances)
 	s.Counters["exemption_hits"] = m.ExemptionHits
 	s.Counters["d10_settlement_errors"] = m.D10SettlementErrors
 	s.Counters["d10_responses"] = m.D10Responses

@@ -95,6 +95,10 @@ func (s *simulation) admit(r *history.Request, e rules.ExfilBudget, ttl time.Dur
 		a.decision = budget.Decision{Action: enforce.ActionAllow, Would: enforce.ActionAllow}
 		return a
 	}
+	if r.RouteAllowanceApplied && e.BlockScope == "route" {
+		s.apply(&a, r, now, r.GraphQLReason(e))
+		return a
+	}
 	prefix, l := budget.EffectiveLimitsForRoute(r.Route, e)
 	a.limits = l
 	a.metered = r.Ledger && r.Metered(prefix)
@@ -175,7 +179,7 @@ func (s *simulation) observe(a *admission, r *history.Request, now time.Time, v 
 	s.total.impact.Bytes += delivered.Bytes
 	route.Records += delivered.Records
 	route.Bytes += delivered.Bytes
-	if r.Exempt || v.Records == 0 && v.Bytes == 0 && a.settled == 0 {
+	if r.Exempt || r.RouteAllowanceApplied && a.policy.BlockScope == "route" || v.Records == 0 && v.Bytes == 0 && a.settled == 0 {
 		return delivered
 	}
 	reason, _ := s.evaluate(a, r, now, budget.Facts{}, v.Records, v.Bytes)

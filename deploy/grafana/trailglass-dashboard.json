@@ -396,7 +396,7 @@
     },
     {
       "id": 7,
-      "title": "Active scoped blocks",
+      "title": "Active scoped blocks and temporary route allowances",
       "description": "Per-replica view. Shared restrictions may be present on multiple replicas.",
       "type": "timeseries",
       "datasource": {
@@ -440,7 +440,17 @@
         {
           "refId": "A",
           "expr": "trailglass_live_active_blocks",
-          "legendFormat": "{{job}} · {{instance}}",
+          "legendFormat": "Blocks · {{job}} · {{instance}}",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "trailglass_live_active_route_allowances",
+          "legendFormat": "Temporary allowances · {{job}} · {{instance}}",
           "range": true,
           "datasource": {
             "type": "prometheus",
@@ -678,8 +688,8 @@
     },
     {
       "id": 10,
-      "title": "D10 Settlement Errors & Declarative Exemptions",
-      "description": "D10 budget settlement errors over five minutes and exemption matches per second across all replicas.",
+      "title": "D10 settlement errors, exemptions and temporary allowances",
+      "description": "D10 budget settlement errors over five minutes and exemption and temporary allowance matches per second across all replicas.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -746,6 +756,16 @@
           "refId": "B",
           "expr": "sum(rate(trailglass_live_exemption_hits_total[$__rate_interval]))",
           "legendFormat": "Exemption hits",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(trailglass_live_route_allowance_hits_total[$__rate_interval]))",
+          "legendFormat": "Temporary route allowance hits",
           "range": true,
           "datasource": {
             "type": "prometheus",
