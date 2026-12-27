@@ -520,6 +520,7 @@ func (d *demo) apiExport(ctx context.Context, suffix, mode string) error {
 			}
 		}
 	}
+	_ = d.coord.Snapshot()
 	return nil
 }
 

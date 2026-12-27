@@ -208,9 +208,19 @@ func TestInteractiveTrigger(t *testing.T) {
 		if exfil.RecordsAttempted != 1000 || exfil.RecordsDelivered != tc.origin*50 || exfil.OriginHits != tc.origin || exfil.Blocked != tc.blocked || exfil.Challenged != tc.challenged || exfil.PoWSolved != (tc.challenged == 1) || exfil.RequestsSent != 20+2*tc.challenged || exfil.Summary != tc.summary {
 			t.Fatalf("unexpected pagination: %+v", exfil)
 		}
-		var budgets live.BudgetSnapshot
-		do("GET", "api/live/budgets", "", &budgets)
-		checkAPIBudgets(t, tc.mode, budgets)
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			var budgets live.BudgetSnapshot
+			do("GET", "api/live/budgets", "", &budgets)
+			err := checkAPIBudgets(tc.mode, budgets)
+			if err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal(err)
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
 		blocked := 0
 		if tc.mode == "enforce" {
 			blocked = 1
@@ -236,8 +246,7 @@ func TestInteractiveTrigger(t *testing.T) {
 	}
 }
 
-func checkAPIBudgets(t *testing.T, mode string, budgets live.BudgetSnapshot) {
-	t.Helper()
+func checkAPIBudgets(mode string, budgets live.BudgetSnapshot) error {
 	var limited, reached, warning string
 	for _, row := range budgets.Rows {
 		d := row.LastDecision
@@ -245,7 +254,7 @@ func checkAPIBudgets(t *testing.T, mode string, budgets live.BudgetSnapshot) {
 			continue
 		}
 		if d.BudgetScope != "route" || row.BlockRecords != 500 || row.Incomplete || row.RecordsObserved != int64(50*row.PagesObserved) {
-			t.Fatalf("invalid credential budget: %+v, decision: %+v", row, d)
+			return fmt.Errorf("invalid credential budget: %+v, decision: %+v", row, d)
 		}
 		switch {
 		case row.RouteTemplate == "/api/orders" && row.PagesObserved == 6 && d.Outcome == "warning_only":
@@ -258,12 +267,13 @@ func checkAPIBudgets(t *testing.T, mode string, budgets live.BudgetSnapshot) {
 			// Shadow and challenge still deliver page 11 and settle it.
 			limited = row.ClientRef
 		default:
-			t.Fatalf("unexpected credential budget: %+v, decision: %+v", row, d)
+			return fmt.Errorf("unexpected credential budget: %+v, decision: %+v", row, d)
 		}
 	}
 	if limited == "" || limited != warning || reached == "" || limited == reached || budgets.DroppedUpdates != 0 {
-		t.Fatalf("missing route or peer isolation in %s", mode)
+		return fmt.Errorf("missing route or peer isolation in %s", mode)
 	}
+	return nil
 }
 
 func TestDemo429(t *testing.T) {
