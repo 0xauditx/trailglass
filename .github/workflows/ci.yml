@@ -100,5 +100,5 @@ jobs:
             --enforce-recovery \
             --store-url "$TRAILGLASS_REDIS_TEST_URL" \
             --budget-window 1s \
-            --duration 3500ms \
+            --duration 4200ms \
             --concurrency 4

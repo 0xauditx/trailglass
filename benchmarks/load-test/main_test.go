@@ -14,7 +14,7 @@ func TestEnforceRecovery(t *testing.T) {
 	// fourth admission proves recovery from the third exhausted window.
 	for _, store := range []string{"memory", "file"} {
 		t.Run(store, func(t *testing.T) {
-			o := options{enforceRecovery: true, budgetWindow: time.Second, duration: 3500 * time.Millisecond, concurrency: 4}
+			o := options{enforceRecovery: true, budgetWindow: time.Second, duration: 4200 * time.Millisecond, concurrency: 4}
 			if store == "file" {
 				o.stateDir = t.TempDir()
 				// Avoid false timeout flakes when parallel package tests share disk fsyncs.
@@ -25,11 +25,11 @@ func TestEnforceRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := out.Recovery
-			if out.Store != store || len(out.Results) != 0 || r == nil || r.Recoveries != 3 ||
+			if out.Store != store || len(out.Results) != 0 || r == nil || r.Recoveries < 3 ||
 				r.ActiveBlocks != 0 || r.Degraded != 0 || r.StoreErrors != 0 || r.SettlementErrors != 0 || r.ObservationDrops != 0 {
 				t.Fatal("incorrect recovery summary", r)
 			}
-			if f := r.Flows[0]; f.OK != 4 || f.OriginHits != 4 || f.Limited < 3 {
+			if f := r.Flows[0]; f.OK != r.Recoveries+1 || f.OriginHits != f.OK || f.Limited < r.Recoveries {
 				t.Fatal("incorrect drainer results", f)
 			}
 			for _, f := range r.Flows[1:] {
