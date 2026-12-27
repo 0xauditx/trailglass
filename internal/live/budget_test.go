@@ -56,12 +56,12 @@ func TestBudgetSettlementWithFullShard(t *testing.T) {
 
 type stalledBudget struct{ *store.Memory }
 
-func (s stalledBudget) Settle(ctx context.Context, key, windowID, id string, window time.Duration, reserved, actual int64) (int64, error) {
+func (s stalledBudget) SettleBudget(ctx context.Context, lease store.BudgetLease, actual int64) (store.Settlement, error) {
 	select {
 	case <-ctx.Done():
-		return 0, ctx.Err()
+		return store.Settlement{}, ctx.Err()
 	case <-time.After(time.Second):
-		return 0, nil
+		return store.Settlement{Outcome: store.SettlementApplied}, nil
 	}
 }
 

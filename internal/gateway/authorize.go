@@ -31,12 +31,20 @@ func (w authRequestWriter) WriteHeader(status int) {
 type pendingRequest struct {
 	admission live.Admission
 	facts     live.ResponseFacts
-	pack      *rules.Snapshot
+	expires   time.Time
+	digest    [sha256.Size]byte
+	retry     bool
 }
 
 type Server struct {
 	pendingMu         sync.Mutex
 	pending           *state.Cache[pendingRequest]
+	admitting         int
+	settling          map[state.Key]bool
+	recentTerminal    *state.Cache[terminal]
+	metrics           gatewayMetrics
+	stop, done        chan struct{}
+	closeOnce         sync.Once
 	HTTP              *http.Server
 	edge              *shield.Edge
 	coord             *live.Coordinator
@@ -46,6 +54,22 @@ type Server struct {
 	digest            [32]byte
 }
 
+func ValidateBind(addr string, hasToken bool) error {
+	if addr == "" {
+		addr = "127.0.0.1:8790"
+	}
+	bind, err := netip.ParseAddrPort(addr)
+	if err != nil {
+		return errors.New("gateway listen must be an IP address and port")
+	}
+	if !bind.Addr().IsLoopback() && !hasToken {
+		return errors.New("off-loopback authorization requires token_file")
+	}
+	return nil
+}
+
+func ValidAdapter(name string) bool { return name == "" || supported(name) }
+
 func New(addr, adapter string, token []byte, cfg shield.Config, c *live.Coordinator) (*Server, error) {
 	if addr == "" {
 		addr = "127.0.0.1:8790"
@@ -53,9 +77,14 @@ func New(addr, adapter string, token []byte, cfg shield.Config, c *live.Coordina
 	if adapter == "" {
 		adapter = "envoy"
 	}
-	bind, err := netip.ParseAddrPort(addr)
-	if err != nil || !supported(adapter) || !bind.Addr().IsLoopback() && len(token) == 0 {
-		return nil, errors.New("invalid gateway bind, token or adapter")
+	if err := ValidateBind(addr, len(token) > 0); err != nil {
+		return nil, err
+	}
+	if !ValidAdapter(adapter) {
+		return nil, errors.New("invalid gateway adapter")
+	}
+	if !c.RequestOnly() && len(token) == 0 {
+		return nil, errors.New("observed mode requires token_file")
 	}
 	edge, err := shield.NewEdge(cfg, c)
 	if err != nil {
@@ -63,7 +92,9 @@ func New(addr, adapter string, token []byte, cfg shield.Config, c *live.Coordina
 	}
 	s := &Server{edge: edge, coord: c, adapter: adapter, tenant: cfg.Tenant, auth: len(token) > 0, digest: sha256.Sum256(token)}
 	s.credentialHeaders = len(cfg.CredentialHeaders) > 0
-	s.pending = state.NewCache(65536, 1, func(state.Key, pendingRequest, state.Removal) {})
+	if !c.RequestOnly() {
+		s.startPending()
+	}
 	s.HTTP = &http.Server{Addr: addr, Handler: s, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
 	return s, nil
 }
@@ -81,14 +112,23 @@ func (s *Server) authenticated(r *http.Request, header string) bool {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	if s.auth || r.URL.Path == "/v1/observe" || !shield.Peer(r).IsLoopback() {
+	observation := r.URL.Path == "/v1/observe"
+	if observation && s.coord.RequestOnly() {
+		s.respond(w, disabled)
+		return
+	}
+	if s.auth || !shield.Peer(r).IsLoopback() {
 		header := "Authorization"
 		if len(r.Header.Values("X-Trailglass-Auth")) != 0 {
 			header = "X-Trailglass-Auth"
 		}
 		if !s.authenticated(r, header) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			w.WriteHeader(401)
+			if observation {
+				s.respond(w, unauthorized)
+			} else {
+				w.WriteHeader(401)
+			}
 			return
 		}
 		r = r.Clone(r.Context())
@@ -113,23 +153,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if status == http.StatusForbidden {
 			w = authRequestWriter{w}
 		}
-		if f, allowed, a := s.edge.AuthorizeAdmission(w, req, status, true); allowed {
-			// Retain non-enforcing admissions even without a lease so a
-			// later mode switch cannot promote an in-flight observation.
-			if a.HasLease() || a.Decision.RouteAllowanceID != "" || f.ExemptionID != "" || a.Mode != enforce.ModeEnforce {
-				f.ReservedCost = a.ReservedCost()
-				// The budget ledger accepts late settlements across one rollover.
-				ttl := 2 * a.BudgetWindow()
-				if ttl == 0 {
-					ttl = 2 * time.Minute
-				}
-				s.pendingMu.Lock()
-				now := time.Now()
-				s.pending.Advance(now)
-				s.pending.Put(state.Key{Tenant: s.tenant, ID: f.RequestID}, pendingRequest{facts: f.Response(), pack: a.Rules(), admission: a}, now.Add(ttl))
-				s.pendingMu.Unlock()
-			}
-			w.WriteHeader(200)
+		if !s.coord.RequestOnly() && !s.acquire() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		f, allowed, a := s.edge.AuthorizeAdmission(w, req, status, true)
+		if !s.coord.RequestOnly() {
+			s.register(f, a, allowed)
+		}
+		if allowed {
+			w.WriteHeader(http.StatusOK)
 		}
 	default:
 		w.WriteHeader(404)

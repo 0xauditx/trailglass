@@ -1,3 +1,4 @@
+# authorize runtime observation_mode: observed, with both calls routed to the same instance
 # Insert this list item after ext_authz and before the router in http_filters.
 - name: envoy.filters.http.lua
   typed_config:
@@ -35,7 +36,7 @@
             bytes = bytes + chunk:length()
           end
           -- Byte-only observation. Do not classify unparsed data as inspected JSON.
-          local body = string.format('{%s,"status":%d,"bytes_observed":%d,"skipped_reason":"other"}',
+          local body = string.format('{%s,"status":%d,"bytes_observed":%d,"skipped_reason":"byte_only"}',
                                      state.ticket, status, bytes)
           handle:httpCall("trailglass", {
             [":method"] = "POST", [":path"] = "/v1/observe",

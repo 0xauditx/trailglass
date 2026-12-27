@@ -27,8 +27,8 @@ func TestAuthorizationHeaders(t *testing.T) {
 			if !strings.Contains(config, header) {
 				t.Errorf("%s missing %s", file, header)
 			}
-			if strings.HasSuffix(file, ".conf") && (!strings.Contains(config, "proxy_hide_header "+header+";") || !strings.Contains(config, "auth_request_set $tg_"+name+" $upstream_http_x_trailglass_"+name+";")) {
-				t.Errorf("missing private nginx binding for %s", header)
+			if strings.HasSuffix(file, ".conf") && (!strings.Contains(config, "proxy_hide_header "+header+";") || strings.Contains(config, "auth_request_set $tg_"+name+" ") || !strings.Contains(config, "proxy_set_header "+header+` "";`)) {
+				t.Errorf("unsafe request-only nginx handling for %s", header)
 			}
 		}
 	}
@@ -52,9 +52,9 @@ raise unless (private_headers - headers).empty?
 allowed = auth.fetch("allowed_client_headers").fetch("patterns").map { |pattern| pattern.fetch("exact") }
 raise unless (allowed & private_headers).empty?
 middlewares = traefik.fetch("http").fetch("middlewares")
-forwarded = middlewares.fetch("gatekeeper").fetch("forwardAuth").fetch("authResponseHeaders")
+forwarded = middlewares.fetch("gatekeeper").fetch("forwardAuth").fetch("authResponseHeaders", [])
 removed = middlewares.fetch("gateway-auth").fetch("headers").fetch("customResponseHeaders")
-raise unless forwarded.map(&:downcase).sort == private_headers.sort && forwarded.all? { |name| removed.fetch(name) == "" }
+raise unless forwarded.empty? && private_headers.all? { |name| removed.transform_keys(&:downcase).fetch(name) == "" }
 print observe.first.fetch("typed_config").fetch("default_source_code").fetch("inline_string")
 `
 	source, err := exec.CommandContext(ctx, ruby, "-ryaml", "-e", parse, "envoy/ext_authz.yaml", "envoy/ext_authz_observe.yaml", "traefik/forward_auth.yaml").CombinedOutput()
@@ -99,7 +99,7 @@ envoy_on_response(handle)
 			t.Fatalf("Lua filter: %v: %s", err, out)
 		}
 		var v map[string]any
-		if err := json.Unmarshal(out, &v); err != nil || v["request_id"] != "req" || v["credential_ref"] != "cred_demo" || v["status"] != 201.0 || v["bytes_observed"] != 30.0 || v["skipped_reason"] != "other" {
+		if err := json.Unmarshal(out, &v); err != nil || v["request_id"] != "req" || v["credential_ref"] != "cred_demo" || v["status"] != 201.0 || v["bytes_observed"] != 30.0 || v["skipped_reason"] != "byte_only" {
 			t.Fatalf("invalid observation: %v: %s", err, out)
 		}
 	})

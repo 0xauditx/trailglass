@@ -88,9 +88,9 @@ type measuredBudget struct {
 	records atomic.Int64
 }
 
-func (b *measuredBudget) Settle(ctx context.Context, tenant, scope, route string, window time.Duration, reserved, actual int64) (int64, error) {
-	used, err := b.BudgetStore.Settle(ctx, tenant, scope, route, window, reserved, actual)
-	if err == nil {
+func (b *measuredBudget) SettleBudget(ctx context.Context, lease store.BudgetLease, actual int64) (store.Settlement, error) {
+	used, err := b.BudgetStore.SettleBudget(ctx, lease, actual)
+	if err == nil && used.Outcome == store.SettlementApplied {
 		b.records.Add(actual)
 	}
 	return used, err

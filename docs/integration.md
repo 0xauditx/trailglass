@@ -202,14 +202,14 @@ Mode changes are local to a process. Repeat on each replica and reconcile any ex
 
 ## Supply chain and artifact verification
 
-The [installer](../scripts/install.sh) checks the selected Linux or macOS archive against `SHA256SUMS` before extraction. For manual verification, choose a published [release](https://github.com/0xauditx/trailglass/releases) and use an authenticated GitHub CLI in an empty directory. The Linux amd64 example below uses v6.10.0. Keep the version consistent across filenames and tags.
+The [installer](../scripts/install.sh) checks the selected Linux or macOS archive against `SHA256SUMS` before extraction. For manual verification, choose a published [release](https://github.com/0xauditx/trailglass/releases) and use an authenticated GitHub CLI in an empty directory. The Linux amd64 example below uses v6.11.0. Keep the version consistent across filenames and tags.
 
 ```sh
 set -eu
-gh release view v6.10.0 --repo 0xauditx/trailglass --json assets --jq '.assets[].name'
-archive=trailglass_6.10.0_linux_amd64.tar.gz
-sbom=trailglass_6.10.0.spdx.json
-gh release download v6.10.0 --repo 0xauditx/trailglass -p "$archive" -p "$sbom" -p SHA256SUMS
+gh release view v6.11.0 --repo 0xauditx/trailglass --json assets --jq '.assets[].name'
+archive=trailglass_6.11.0_linux_amd64.tar.gz
+sbom=trailglass_6.11.0.spdx.json
+gh release download v6.11.0 --repo 0xauditx/trailglass -p "$archive" -p "$sbom" -p SHA256SUMS
 gh attestation verify SHA256SUMS --repo 0xauditx/trailglass
 for asset in "$archive" "$sbom"; do
   expected=$(awk -v file="$asset" '$2 == file {print $1}' SHA256SUMS)
@@ -226,8 +226,8 @@ For container deployments, verify the GHCR image separately and inspect the OCI 
 
 ```sh
 set -eu
-gh attestation verify oci://ghcr.io/0xauditx/trailglass:6.10.0 --repo 0xauditx/trailglass
-helm show values oci://ghcr.io/0xauditx/charts/trailglass --version 6.10.0
+gh attestation verify oci://ghcr.io/0xauditx/trailglass:6.11.0 --repo 0xauditx/trailglass
+helm show values oci://ghcr.io/0xauditx/charts/trailglass --version 6.11.0
 ```
 
 Compare the signing workflow and source revision with the intended release. Retain its **SPDX SBOM** (software bill of materials) with the verified digests for inventory and dependency review. Stop if any required asset or attestation is missing or mismatched. The SBOM checksum is covered by the attested manifest. The archive and image attestations cover their respective artifacts only. Review the chart and rendered manifests separately.
@@ -236,12 +236,12 @@ Compare the signing workflow and source revision with the intended release. Reta
 
 ### Kubernetes with Helm
 
-Inspect the [chart](../charts/trailglass/Chart.yaml), [values](../charts/trailglass/values.yaml) and the API rollout starter [examples/helm/values-api.yaml](../examples/helm/values-api.yaml) (preconfigured with `shadow`, `credentialHeaders`, `routeTemplates`, optional `budgetHistory`, `block_scope: "route"` and `api_warning: "observe"`). Set `image.repository`, `image.tag` and `upstream` explicitly. The chart version and image tag are independent. For a digest pin, set `image.tag` to `6.10.0@sha256:<verified_digest>` and check the rendered image reference. The default two replicas run in shadow. Before switching multiple replicas to challenge or enforce, provide `keys.existingSecret` with key `keys.json` and a shared store such as `store.existingSecret` with key `store_url`. Use an existing Secret for authenticated stores.
+Inspect the [chart](../charts/trailglass/Chart.yaml), [values](../charts/trailglass/values.yaml) and the API rollout starter [examples/helm/values-api.yaml](../examples/helm/values-api.yaml) (preconfigured with `shadow`, `credentialHeaders`, `routeTemplates`, optional `budgetHistory`, `block_scope: "route"` and `api_warning: "observe"`). Set `image.repository`, `image.tag` and `upstream` explicitly. The chart version and image tag are independent. For a digest pin, set `image.tag` to `6.11.0@sha256:<verified_digest>` and check the rendered image reference. The default two replicas run in shadow. Before switching multiple replicas to challenge or enforce, provide `keys.existingSecret` with key `keys.json` and a shared store such as `store.existingSecret` with key `store_url`. Use an existing Secret for authenticated stores.
 
 For a pinned OCI chart, review the upstream and secret references in your values file, then select the intended namespace in your Kubernetes context before installing.
 
 ```sh
-helm install trailglass oci://ghcr.io/0xauditx/charts/trailglass --version 6.10.0 -f examples/helm/values-api.yaml
+helm install trailglass oci://ghcr.io/0xauditx/charts/trailglass --version 6.11.0 -f examples/helm/values-api.yaml
 ```
 
 For a source checkout, render with `helm template trailglass ./charts/trailglass -f values-production.yaml` using your reviewed values file. Deploy with `helm upgrade --install trailglass ./charts/trailglass -f values-production.yaml`. Pod state uses `emptyDir`. The init container copies supplied keys and `rules.customPacks` at startup. Roll pods after changing those inputs.
@@ -308,9 +308,16 @@ The pending request map is local to each `authorize` process, even with shared R
 
 ### Configure authorization
 
+Set `observation_mode` in runtime JSON or pass `--observation-mode`. A configured `token_file` now requires an explicit choice. With neither option, a loopback listener defaults to `request-only`. Off-loopback listeners always require a token.
+
+- Use `request-only` for Nginx, Traefik or Envoy without a reporter. This works with or without a token on loopback. It keeps active blocks, request detectors, GraphQL policy, MCP checks when a body is available and applicable oversized page checks. It reserves no D10 records or in-flight slots and retains no pending requests.
+- Use `observed` with a token for Envoy with the Lua filter or Go middleware. Each allowed request needs a callback, even without a reservation. Run `trailglass doctor --target authorize --runtime-config runtime.json` to validate the file and review the routing warning. The default doctor target is `shield`.
+
+The following command assumes the Lua filter is installed.
+
 ```sh
 trailglass authorize --listen 127.0.0.1:8790 --adapter envoy \
-  --trusted-proxies 127.0.0.1/32 --token-file gateway.token \
+  --trusted-proxies 127.0.0.1/32 --token-file gateway.token --observation-mode observed \
   --credential-headers default --mode shadow --decoy-paths default
 ```
 
@@ -324,11 +331,22 @@ Forward the verification POST and Set-Cookie response at `/__trailglass/pow/veri
 
 ### Response observation
 
-The [Envoy Lua filter](../examples/envoy/ext_authz_observe.yaml) sends status and `bytes_observed` asynchronously after the response ends. Configure both `challenge_bytes` and `block_bytes` in `d10_exfil_budget` for this byte-only path. Use a custom filter or application instrumentation for records. The [Go HTTP middleware](../examples/middleware-go/gateway.go) measures records and bytes while writing responses and queues summaries for delivery.
+The [Envoy Lua filter](../examples/envoy/ext_authz_observe.yaml) sends status, `bytes_observed` and `skipped_reason: "byte_only"` asynchronously after the response ends. Configure both `challenge_bytes` and `block_bytes` in `d10_exfil_budget` for this byte-only path. Use a custom filter or application instrumentation for records. The [Go HTTP middleware](../examples/middleware-go/gateway.go) measures records and bytes while writing responses and queues summaries for delivery.
 
-Send one authenticated `POST /v1/observe` per admitted request, including failures, to the **same instance** before its reservation expires. Copy `X-Trailglass-Request` to `request_id` and the corresponding `X-Trailglass-Session`, `X-Trailglass-Credential` or `X-Trailglass-Fingerprint` to `session_ref`, `credential_ref` or `fingerprint_ref`. Include `status`, `route_template` and `object_id` for D05 and measured D10 fields such as `bytes_observed`, `record_count`, `sensitive_key_hits`, `truncated` and `skipped_reason` as applicable. Only an independent policy authority may assert `trusted_violation` and `policy_violation_ref`.
+Send one authenticated `POST /v1/observe` per admitted request, including failures, to the **same instance** before its reservation expires. Copy `X-Trailglass-Request` to `request_id` and the corresponding `X-Trailglass-Session`, `X-Trailglass-Credential` or `X-Trailglass-Fingerprint` to `session_ref`, `credential_ref` or `fingerprint_ref`. The saved admission supplies identity, route, object, mode, exemptions and rules. Include `status` and measured D10 fields such as `bytes_observed`, `record_count`, `sensitive_key_hits`, `truncated` and `skipped_reason` as applicable. Only an independent policy authority may assert `trusted_violation` and `policy_violation_ref`.
 
-A matching pending reservation is consumed once. HTTP 202 acknowledges receipt, even when no matching reservation remains. Monitor drops and missing callbacks. Long-lived or aborted streams may never report. Use Shield when the gateway cannot provide the needed response facts.
+Bind both calls to the same process. A shared Redis ledger does not share pending IDs. The gateway rejects new admissions with 503 at 65,536 outstanding requests. Pending entries expire after two lease windows or two minutes without a lease. The ledger can expire earlier if the request joined an existing window. Keep summaries within 16,384 bytes. Duplicate keys, unknown fields and invalid measurements are rejected.
+
+| HTTP | Observation result | Reporter action |
+| --- | --- | --- |
+| 202 | `accepted` or `duplicate` | Done. A repeated summary has no additional effect. |
+| 400 / 401 | `invalid` / `unauthorized` | Correct the payload or authentication. |
+| 404 | `disabled` or `unmatched` | Check mode, restarts, retention and same-instance routing. |
+| 409 | `conflict` | Reconcile differing measurements for one request ID. |
+| 410 | `expired` | Count the missing observation. Do not resubmit it. |
+| 503 | `settling` or `settlement_error` | Retry the same measurements on the same process within the deadline. Honor `Retry-After: 1` while settling. |
+
+The result names are labels on `trailglass_gateway_observations_total`. Compare accepted reports with `trailglass_gateway_observation_expected_total` and monitor pending expiry, capacity rejections and terminal evictions. Retries must preserve status, record and sensitive-key counts, byte volume, density, truncation, skip reason and violation fields. The bounded cache remembers up to 65,536 settled or expired IDs for two minutes. After eviction a callback is unmatched. The Go example reports failures through `Failures()` and leaves retry scheduling to the application. Use Shield when responses can outlive the callback window.
 
 ## Dynamic remediation
 

@@ -64,6 +64,7 @@ type RuntimeConfig struct {
 	PoWDifficulty           int      `json:"pow_difficulty"`
 	Adapter                 string   `json:"adapter"`
 	TokenFile               string   `json:"token_file"`
+	ObservationMode         string   `json:"observation_mode,omitempty"`
 }
 
 func DefaultRuntime() RuntimeConfig {

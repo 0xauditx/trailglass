@@ -296,10 +296,12 @@ func TestV2WriteIsolation(t *testing.T) {
 	if first["api_key"] == second["api_key"] || first["id"] == second["id"] {
 		t.Fatal("reused decoy")
 	}
-	g, err := gateway.New("", "envoy", nil, cfg, shadow)
+	requestOnly := waveCoordinator(t, live.Options{Mode: enforce.ModeShadow, RequestOnly: true})
+	g, err := gateway.New("", "envoy", nil, cfg, requestOnly)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(g.Close)
 	expectHTTP(t, server(t, g), "POST", "/v1/authorize/envoy"+path, "", nil, 403)
 	rotated := store.EphemeralKeys()
 	rotated.HoneyRefKey = keys.HoneyRefKey
@@ -307,7 +309,7 @@ func TestV2WriteIsolation(t *testing.T) {
 	cfg.Keys = &rotated
 	peer, _ := waveProxy(t, coordinator(t), cfg, origin)
 	expectHTTP(t, peer, "GET", "/api/profile", "", map[string]string{"X-API-Key": first["api_key"]}, 403)
-	if hits.Load() != 0 || shadow.Snapshot().DecoyIsolated != 3 {
+	if hits.Load() != 0 || shadow.Snapshot().DecoyIsolated != 2 || requestOnly.Snapshot().DecoyIsolated != 1 {
 		t.Fatal("registered write or replay reached upstream")
 	}
 }
@@ -528,6 +530,7 @@ func TestV2GatewayRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(g.Close)
 	s := server(t, g)
 	req, err := http.NewRequest("GET", s.URL+"/v1/authorize/envoy/api/items?page=1", nil)
 	if err != nil {

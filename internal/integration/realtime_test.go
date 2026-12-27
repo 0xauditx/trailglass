@@ -153,6 +153,7 @@ func TestGateways(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			t.Cleanup(g.Close)
 			s := server(t, g)
 			check := func(path, session, key, action string, status int) string {
 				t.Helper()

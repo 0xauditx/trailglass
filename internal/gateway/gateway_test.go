@@ -38,6 +38,7 @@ func gate(t *testing.T) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	return s
 }
 
@@ -114,16 +115,28 @@ func TestTrustedOnly(t *testing.T) {
 	}
 }
 
+func authorizeID(t *testing.T, s *Server, path string) string {
+	t.Helper()
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, request("/v1/authorize", path))
+	id := w.Header().Get("X-Trailglass-Request")
+	if w.Code != 200 || id == "" {
+		t.Fatal("authorize", w.Code)
+	}
+	return id
+}
+
 func TestObserve(t *testing.T) {
 	s := gate(t)
 	if _, err := New("0.0.0.0:8080", "envoy", nil, shield.Config{Tenant: "local"}, s.coord); err == nil {
 		t.Fatal("public without token")
 	}
+	id := authorizeID(t, s, "/api/items")
 	for _, tc := range []struct {
 		auth, tenant string
 		code         int
 	}{{"", "local", 401}, {"Bearer test-only", "other", 400}, {"Bearer test-only", "local", 202}} {
-		body := fmt.Sprintf(`{"tenant":%q,"session_ref":"example","request_id":"r1","status":403,"trusted_violation":true,"policy_violation_ref":"p1"}`, tc.tenant)
+		body := fmt.Sprintf(`{"tenant":%q,"session_ref":"example","request_id":%q,"status":403,"trusted_violation":true,"policy_violation_ref":"p1"}`, tc.tenant, id)
 		r := httptest.NewRequest("POST", "/v1/observe", bytes.NewBufferString(body))
 		r.Header.Set("Authorization", tc.auth)
 		w := httptest.NewRecorder()
@@ -168,7 +181,7 @@ func TestDedicatedAuthPreservesHoney(t *testing.T) {
 func TestPerimeterObservation(t *testing.T) {
 	s := gate(t)
 	for _, ref := range []string{"network_ref", "fingerprint_ref"} {
-		body := fmt.Sprintf(`{"%s":"anon","request_id":"obs","status":403}`, ref)
+		body := fmt.Sprintf(`{"%s":"anon","request_id":%q,"status":403}`, ref, authorizeID(t, s, "/api/items"))
 		r := httptest.NewRequest("POST", "/v1/observe", bytes.NewBufferString(body))
 		r.Header.Set("X-Trailglass-Auth", "Bearer test-only")
 		w := httptest.NewRecorder()
@@ -189,6 +202,7 @@ func TestCredentialAuthorizationAndObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	authorize := func() *httptest.ResponseRecorder {
 		r := request("/v1/authorize", "/api/items")
 		r.Header.Set("X-Trailglass-Auth", "Bearer test-only")
@@ -225,7 +239,7 @@ func TestObserveMeasurements(t *testing.T) {
 	s := gate(t)
 	check := func(fields string, want int) {
 		t.Helper()
-		body := `{"request_id":"req","session_ref":"reader","status":200,` + fields + `}`
+		body := fmt.Sprintf(`{"request_id":%q,"session_ref":"reader","status":200,%s}`, authorizeID(t, s, "/api/items"), fields)
 		r := httptest.NewRequest("POST", "/v1/observe", strings.NewReader(body))
 		r.Header.Set("X-Trailglass-Auth", "Bearer test-only")
 		w := httptest.NewRecorder()
@@ -240,7 +254,7 @@ func TestObserveMeasurements(t *testing.T) {
 	} {
 		check(fields, 400)
 	}
-	for _, reason := range []string{"", "head", "upgrade", "no_body", "sse", "non_json", "unsupported_encoding", "global_budget_exceeded", "other"} {
+	for _, reason := range []string{"", "head", "upgrade", "no_body", "sse", "byte_only", "non_json", "unsupported_encoding", "global_budget_exceeded", "other"} {
 		check(fmt.Sprintf(`"skipped_reason":%q,"sensitive_field_density":1,"bytes_observed":0`, reason), 202)
 	}
 }
@@ -306,6 +320,7 @@ func TestShieldGatewayParity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			t.Cleanup(s.Close)
 			// A split publication must still use the edge's admission thresholds.
 			if !direct.SetRules(next) || !external.SetRules(next) {
 				t.Fatal("reload")
@@ -327,9 +342,11 @@ func TestShieldGatewayParity(t *testing.T) {
 			}
 			id := w.Header().Get("X-Trailglass-Request")
 			key := state.Key{Tenant: "local", ID: id}
+			s.pendingMu.Lock()
 			s.pending.Advance(time.Now().Add(90 * time.Second))
 			p, ok := s.pending.Peek(key)
-			if !ok || p.pack != pack || (p.facts.ReservedCost == 0) != (tc.name == "exempt") {
+			s.pendingMu.Unlock()
+			if !ok || p.admission.Rules() != pack || (p.facts.ReservedCost == 0) != (tc.name == "exempt") {
 				t.Fatal("lost pending context")
 			}
 			// The observer supplies measurements only. Request metadata wins.
@@ -352,7 +369,7 @@ func TestShieldGatewayParity(t *testing.T) {
 			obs.Header.Set("X-Trailglass-Auth", "Bearer test-only")
 			w = httptest.NewRecorder()
 			s.ServeHTTP(w, obs)
-			if w.Code != 202 || s.pending.Len() != 0 {
+			if w.Code != 202 || s.MetricsSnapshot().Pending != 0 {
 				t.Fatal("observe", w.Code)
 			}
 			profiles := direct.Profile().Routes
@@ -406,6 +423,7 @@ func TestBudgetHeadersForAdapters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	for range pack.DetectorRules().ExfilBudget.MaxInflightPerScope {
 		a := c.Admit(t.Context(), live.RequestFacts{Tenant: "local", SessionRef: "example", Method: "GET", RouteTemplate: "/api/pending"})
 		if !a.HasLease() {

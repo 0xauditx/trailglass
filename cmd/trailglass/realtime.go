@@ -49,6 +49,7 @@ func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, 
 		f.StringVar(&r.ConsoleListen, "console-listen", "", "optional loopback war-room listener (127.0.0.1:8787)")
 		f.StringVar(&r.OperatorTokenFile, "operator-token-file", "", "protected console token file")
 	} else {
+		f.StringVar(&r.ObservationMode, "observation-mode", "", "request-only | observed")
 		f.StringVar(&r.Adapter, "adapter", r.Adapter, "envoy | nginx | traefik")
 		f.StringVar(&r.TokenFile, "token-file", "", "Bearer token for observation and off-loopback authorization")
 	}
@@ -130,7 +131,60 @@ func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, 
 	if !r.ValidStoreSource() || !r.ValidUpstreamTLS() || !r.ValidShutdown() || !r.ValidHistory() || command != "shield" && r.BudgetHistoryDir != "" {
 		return r, "", invalid
 	}
+	if command == "authorize" {
+		mode, err := resolveObservationMode(r)
+		if err != nil {
+			return r, "", fmt.Errorf("%w: %v", invalid, err)
+		}
+		r.ObservationMode = mode
+		if !gateway.ValidAdapter(r.Adapter) {
+			return r, "", fmt.Errorf("%w: invalid gateway adapter", invalid)
+		}
+		if err := gateway.ValidateBind(r.Listen, r.TokenFile != ""); err != nil {
+			return r, "", fmt.Errorf("%w: %v", invalid, err)
+		}
+	}
 	return r, *networkKey, nil
+}
+
+func resolveObservationMode(r config.RuntimeConfig) (string, error) {
+	switch r.ObservationMode {
+	case "":
+		if r.TokenFile != "" {
+			return "", errors.New("token_file requires an explicit observation_mode: set --observation-mode request-only for Nginx/Traefik without /v1/observe or --observation-mode observed for Envoy Lua / Go middleware posting /v1/observe")
+		}
+		return "request-only", nil
+	case "observed":
+		if r.TokenFile == "" {
+			return "", errors.New("observed mode requires token_file (--token-file)")
+		}
+	case "request-only":
+	default:
+		return "", errors.New("observation_mode must be request-only or observed")
+	}
+	return r.ObservationMode, nil
+}
+
+func gatewayToken(r config.RuntimeConfig) ([]byte, error) {
+	if err := gateway.ValidateBind(r.Listen, r.TokenFile != ""); err != nil {
+		return nil, err
+	}
+	if r.TokenFile == "" {
+		return nil, nil
+	}
+	if r.TokenFile == "-" {
+		return nil, errors.New("token_file must name a file")
+	}
+	b, err := readSmall(r.TokenFile, 4096)
+	if err != nil {
+		return nil, errors.New("cannot read gateway token_file (maximum 4096 bytes)")
+	}
+	token := bytes.TrimSpace(b)
+	if len(token) == 0 || bytes.IndexFunc(token, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
+		clear(b)
+		return nil, errors.New("invalid gateway token_file: expected a non-empty printable ASCII token without spaces")
+	}
+	return token, nil
 }
 
 type realtimeStore interface {
@@ -219,6 +273,14 @@ func realtime(command string, args []string) (err error) {
 	if (r.TLSCert == "") != (r.TLSKey == "") || r.Listen == "" || networkKey == "-" || r.TokenFile == "-" || r.EnableApply && r.RemediateConfig == "" || r.OperatorTokenFile != "" && (r.ConsoleListen == "" || r.OperatorTokenFile == "-") || !enforce.Mode(r.Mode).Valid() {
 		return invalid
 	}
+	var token []byte
+	if command == "authorize" {
+		token, err = gatewayToken(r)
+		if err != nil {
+			return err
+		}
+		defer clear(token)
+	}
 	cfg, err := edgeConfig(r)
 	if err != nil {
 		return err
@@ -264,7 +326,8 @@ func realtime(command string, args []string) (err error) {
 	defer func() { err = errors.Join(err, synced.Close()) }()
 	cfg.Nonces = db
 	opts := live.Options{
-		Engine: engineConfig, Mode: enforce.Mode(r.Mode), FailOpen: r.FailOpen,
+		RequestOnly: command == "authorize" && r.ObservationMode == "request-only",
+		Engine:      engineConfig, Mode: enforce.Mode(r.Mode), FailOpen: r.FailOpen,
 		Rules: snap, SyncedBlocks: synced, Budgets: db, StoreBackend: backend,
 		NetworkRemediation: r.NetworkRemediation,
 	}
@@ -354,22 +417,12 @@ func realtime(command string, args []string) (err error) {
 			review = ui.HTTP
 		}
 	} else {
-		var token []byte
-		if r.TokenFile != "" {
-			b, err := readSmall(r.TokenFile, 4096)
-			if err != nil {
-				return err
-			}
-			defer clear(b)
-			token = bytes.TrimSpace(b)
-			if len(token) == 0 || bytes.IndexFunc(token, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
-				return invalid
-			}
-		}
 		server, err := gateway.New(r.Listen, r.Adapter, token, cfg, c)
 		if err != nil {
 			return invalid
 		}
+		defer server.Close()
+		appendMetrics(metrics, server.WriteMetrics)
 		publish = server.SetRules
 		mainServer = server.HTTP
 	}
@@ -391,6 +444,12 @@ func realtime(command string, args []string) (err error) {
 // Append only to Prometheus responses on the two Shield listeners.
 // Keep the console's access checks, status codes and all other paths intact.
 func addHistoryMetrics(server *http.Server, h *history.Writer) {
+	appendMetrics(server, func(w io.Writer) {
+		fmt.Fprintf(w, "# TYPE trailglass_live_budget_history_drops_total counter\ntrailglass_live_budget_history_drops_total %d\n", h.Dropped())
+	})
+}
+
+func appendMetrics(server *http.Server, write func(io.Writer)) {
 	if server == nil {
 		return
 	}
@@ -398,7 +457,7 @@ func addHistoryMetrics(server *http.Server, h *history.Writer) {
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, r)
 		if r.URL.Path == "/metrics" && r.Method == http.MethodGet && strings.Contains(w.Header().Get("Content-Type"), "version=0.0.4") {
-			fmt.Fprintf(w, "# TYPE trailglass_live_budget_history_drops_total counter\ntrailglass_live_budget_history_drops_total %d\n", h.Dropped())
+			write(w)
 		}
 	})
 }

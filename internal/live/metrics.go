@@ -9,6 +9,8 @@ import (
 	"github.com/0xauditx/trailglass/internal/store"
 )
 
+var skipReasons = [...]string{"head", "upgrade", "no_body", "sse", "non_json", "unsupported_encoding", "global_budget_exceeded", "byte_only", "other"}
+
 // MetricsSnapshot has fixed size. Labels belong to the registry, never
 // to a request, an audit entry or a tenant worker.
 type MetricsSnapshot struct {

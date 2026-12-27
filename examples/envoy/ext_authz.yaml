@@ -1,3 +1,4 @@
+# authorize runtime observation_mode: request-only (use observed when adding the Lua callback)
 # Local Envoy bootstrap. Render the gateway credential into a protected copy.
 static_resources:
   listeners:

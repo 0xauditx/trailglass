@@ -63,9 +63,15 @@
     "network_remediation": { "type": "boolean", "default": false },
     "pow_difficulty": { "type": "integer", "minimum": 12, "maximum": 22, "default": 16 },
     "adapter": { "type": "string", "enum": ["envoy", "nginx", "traefik"], "default": "envoy" },
+    "observation_mode": { "type": "string", "enum": ["", "request-only", "observed"], "description": "Authorize only. Empty defaults to request-only without token_file. A token requires an explicit mode. Observed requires a token and same-instance callbacks." },
     "token_file": { "$ref": "#/$defs/file", "description": "Gateway bearer token file. Required for observation and off-loopback authorization." }
   },
   "allOf": [
+    {
+      "if": { "properties": { "token_file": { "const": "" } } },
+      "then": { "properties": { "observation_mode": { "enum": ["", "request-only"] } } },
+      "else": { "required": ["observation_mode"], "properties": { "observation_mode": { "minLength": 1 } } }
+    },
     {
       "if": { "properties": { "store_url_file": { "const": "" } } },
       "else": { "properties": { "store_url": { "const": "" } } }

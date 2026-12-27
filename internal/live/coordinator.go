@@ -35,7 +35,6 @@ type job struct {
 
 var detectorIDs = enforce.LiveDetectorIDs()
 var upstreamErrorReasons = [...]string{"dns", "connect", "tls", "timeout", "canceled", "other"}
-var skipReasons = [...]string{"head", "upgrade", "no_body", "sse", "non_json", "unsupported_encoding", "global_budget_exceeded", "other"}
 var durationBounds = [...]time.Duration{100 * time.Microsecond, 500 * time.Microsecond, time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond, 25 * time.Millisecond, 50 * time.Millisecond}
 
 // Both request decisions and response-triggered restrictions pass through Add.
@@ -205,6 +204,7 @@ func (c *Coordinator) SetRules(s *rules.Snapshot) bool {
 	}
 	return true
 }
+func (c *Coordinator) RequestOnly() bool      { return c.opt.RequestOnly }
 func (c *Coordinator) Rules() *rules.Snapshot { return c.rules.Load() }
 
 func (c *Coordinator) Close() {
@@ -287,21 +287,21 @@ func (w *worker) run() {
 	}
 }
 
-func (c *Coordinator) settleLease(lease store.BudgetLease, actual int64) int64 {
+func (c *Coordinator) settleLease(lease store.BudgetLease, actual int64) store.Settlement {
 	// Client cancellation must not cancel the accounting for delivered data.
 	timeout := max(75*time.Millisecond, min(c.opt.Timeout, 250*time.Millisecond))
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	used, err := c.ledger.Settle(ctx, lease, actual)
+	result, err := c.ledger.SettleBudget(ctx, lease, actual)
 	if err != nil {
 		c.storeErrors.Add(1)
 		c.settlementErrors.Add(1)
 		if h := c.opt.History; h != nil {
 			h.Drop()
 		}
-		return 0
+		return store.Settlement{Outcome: store.SettlementError}
 	}
-	return used
+	return result
 }
 
 // ObserveAdmission settles before the non-blocking handoff. A full shard
@@ -309,26 +309,13 @@ func (c *Coordinator) settleLease(lease store.BudgetLease, actual int64) int64 {
 func (c *Coordinator) ObserveAdmission(a Admission, r ResponseFacts) {
 	var settled int64
 	if a.HasLease() {
-		settled = c.settleLease(a.lease, int64(max(0, r.RecordCount)))
+		settled = c.settleLease(a.lease, int64(max(0, r.RecordCount))).Used
 	}
 	if h := c.opt.History; h != nil && c.ledger.BudgetStore != nil {
 		h.Settle(r.RequestID, r.RecordCount, a.HasLease())
 	}
 	r.ExemptDetectors = slices.Clone(r.ExemptDetectors)
-	// Inspection has completed even if the observation queue is saturated.
-	if r.Status != 0 {
-		c.responses.Add(1)
-		c.sensitiveHits.Add(uint64(max(0, r.SensitiveKeyHits)))
-	}
-	if r.SkippedReason != "" {
-		i := slices.Index(skipReasons[:], r.SkippedReason)
-		if i < 0 {
-			i = len(skipReasons) - 1
-		}
-		c.skipped[i].Add(1)
-	} else if r.RecordCount > 0 {
-		c.recordsInspected.Add(uint64(r.RecordCount))
-	}
+	c.recordMeasurement(r)
 
 	if r.RequestID == "" {
 		r.RequestID = rand.Text()
@@ -343,6 +330,55 @@ func (c *Coordinator) ObserveAdmission(a Admission, r ResponseFacts) {
 	if h := c.opt.History; h != nil {
 		h.Drop()
 	}
+}
+
+func (c *Coordinator) recordMeasurement(r ResponseFacts) {
+	// Inspection has completed even if the observation queue is saturated.
+	if r.Status != 0 {
+		c.responses.Add(1)
+		c.sensitiveHits.Add(uint64(max(0, r.SensitiveKeyHits)))
+	}
+	if r.SkippedReason != "" {
+		i := slices.Index(skipReasons[:], r.SkippedReason)
+		if i < 0 {
+			i = len(skipReasons) - 1
+		}
+		c.skipped[i].Add(1)
+	} else if r.RecordCount > 0 {
+		c.recordsInspected.Add(uint64(r.RecordCount))
+	}
+}
+
+// ObserveGateway is called by the exclusive owner of a pending request.
+// A retry may find the previous commit succeeded but its reply was lost.
+// Only a successful local handoff finishes that retry.
+func (c *Coordinator) ObserveGateway(a Admission, r ResponseFacts, retry bool) store.SettlementOutcome {
+	result := store.Settlement{Outcome: store.SettlementApplied}
+	if a.HasLease() {
+		result = c.settleLease(a.lease, int64(r.RecordCount))
+		switch result.Outcome {
+		case store.SettlementApplied:
+		case store.SettlementAlreadyConsumed:
+			if !retry {
+				return result.Outcome
+			}
+		case store.SettlementExpired:
+			return result.Outcome
+		default:
+			return store.SettlementError
+		}
+	}
+	r.ExemptDetectors = slices.Clone(r.ExemptDetectors)
+	j := job{resp: &r, pack: a.pack, mode: a.Mode, settled: result.Used, routeAllowanceID: a.routeAllowanceID}
+	select {
+	case c.shard(r.Tenant) <- j:
+		c.recordMeasurement(r)
+		return result.Outcome
+	case <-c.stop:
+	default:
+	}
+	// No observation was queued. The gateway keeps the same digest for retry.
+	return store.SettlementError
 }
 
 func (r RequestFacts) FingerprintRef() string {
@@ -540,7 +576,7 @@ func (c *Coordinator) Admit(ctx context.Context, r RequestFacts) Admission {
 	// A local denial may coincide with a longer shared window. The same
 	// single ledger operation then checks availability without taking a slot.
 	checkShared := (budget.Decision{Action: d.Action}).CheckLedger(a.Budget)
-	if a.routeAllowanceID == "" && checkShared && c.ledger.BudgetStore != nil && !r.exempts("D10") && !d.Degraded && r.WorkloadClass != "authorized_batch" && !c.exempt(r) {
+	if !c.opt.RequestOnly && a.routeAllowanceID == "" && checkShared && c.ledger.BudgetStore != nil && !r.exempts("D10") && !d.Degraded && r.WorkloadClass != "authorized_batch" && !c.exempt(r) {
 		c.reserve(ctx, r, &a)
 	}
 

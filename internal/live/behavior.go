@@ -229,6 +229,15 @@ func (w *worker) behavior(r RequestFacts, now time.Time, prior string) (string, 
 		api = r.GraphQLReason(b.ExfilBudget)
 	} else if !r.exempts("D10") {
 		api, denial = w.exfil(r, 0, 0, 0, now, b.ExfilBudget)
+		// In identity scope the ledger normally rejects oversized page sizes.
+		if w.c.opt.RequestOnly && b.ExfilBudget.BlockScope == "identity" && r.PageSize > 0 && api != enforce.GraphQLBlock && r.ScopeKey() != "" && r.RouteTemplate != "" {
+			prefix, l := EffectiveLimitsForRoute(r.RouteTemplate, b.ExfilBudget)
+			f := r.budgetFacts()
+			f.API = r.apiRoute()
+			if f.Metered(prefix) && r.PageSize > l.BlockRecords {
+				api, denial = enforce.ExfilBlock, budget.Signal{Unit: BudgetRequestTooLarge}
+			}
+		}
 	}
 	if !r.exempts("D11") {
 		mcp = w.mcpGuard(r, now, b.MCPGuard)

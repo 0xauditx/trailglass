@@ -263,36 +263,31 @@ func (m *Memory) reserveAt(q BudgetReservation, now time.Time, lease BudgetLease
 	return BudgetGrant{Lease: lease, Allowed: true, Used: b.Used, Inflight: b.Inflight}, nil
 }
 
-func (m *Memory) Settle(ctx context.Context, key, windowID, id string, window time.Duration, reserved, actual int64) (int64, error) {
+func (m *Memory) SettleBudget(ctx context.Context, lease BudgetLease, actual int64) (Settlement, error) {
+	if !lease.valid() || actual < 0 {
+		return Settlement{Outcome: SettlementError}, ErrInvalid
+	}
 	if m.file != nil {
-		var g int64
+		var result Settlement
 		err := m.file.commit(ctx, func() error {
 			var err error
-			g, err = m.settle(key, windowID, id, window, reserved, actual)
+			result, err = m.settleAt(lease, actual, time.Now())
 			return err
 		})
 		if err != nil {
-			return 0, err
+			return Settlement{Outcome: SettlementError}, err
 		}
-		return g, nil
+		return result, nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.check(ctx); err != nil {
-		return 0, err
-	}
-	return m.settle(key, windowID, id, window, reserved, actual)
-}
-
-func (m *Memory) settle(key, windowID, id string, window time.Duration, reserved, actual int64) (int64, error) {
-	lease := BudgetLease{ID: id, Key: key, WindowID: windowID, Window: window, Reserved: reserved}
-	if !lease.valid() || actual < 0 {
-		return 0, ErrInvalid
+		return Settlement{Outcome: SettlementError}, err
 	}
 	return m.settleAt(lease, actual, time.Now())
 }
 
-func (m *Memory) settleAt(lease BudgetLease, actual int64, now time.Time) (int64, error) {
+func (m *Memory) settleAt(lease BudgetLease, actual int64, now time.Time) (Settlement, error) {
 	reserved := lease.Reserved
 	current := m.budgets[lease.Key]
 	b := &current
@@ -300,15 +295,15 @@ func (m *Memory) settleAt(lease BudgetLease, actual int64, now time.Time) (int64
 		b = b.Previous
 	}
 	if b == nil || b.WindowID != lease.WindowID || !now.Before(b.deadline()) {
-		return 0, nil
+		return Settlement{Outcome: SettlementExpired}, nil
 	}
 	// Consume the outstanding token instead of accumulating settled IDs.
 	estimate, pending := b.Pending[lease.ID]
 	if !pending {
-		return b.Settled, nil
+		return Settlement{Used: b.Settled, Outcome: SettlementAlreadyConsumed}, nil
 	}
 	if b.Window != lease.Window || estimate != lease.Reserved || b.Used < reserved || b.Used-reserved > math.MaxInt64-actual {
-		return 0, ErrSettlement
+		return Settlement{Outcome: SettlementError}, ErrSettlement
 	}
 	b.Used = b.Used - reserved + actual
 	b.Settled += actual
@@ -317,7 +312,7 @@ func (m *Memory) settleAt(lease BudgetLease, actual int64, now time.Time) (int64
 	m.trackExpiry(b.deadline())
 	m.budgets[lease.Key] = current
 	m.changed()
-	return b.Settled, nil
+	return Settlement{Used: b.Settled, Outcome: SettlementApplied}, nil
 }
 
 func (m *Memory) changed() {

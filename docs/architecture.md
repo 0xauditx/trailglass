@@ -16,7 +16,7 @@ The [CLI](../cmd/trailglass/realtime.go) runs either an inline reverse proxy (`s
                                               ▼
                                   tenant worker + policy ◄── local restrictions
                                     │         │                      ▲
-                   challenge / block / decoy  │ allow + reserve       │ async sync
+                   challenge / block / decoy  │ allow                │ async sync
                                               ▼                      │
                                         proxy or gateway      internal/store
                                               │               memory / file /
@@ -24,9 +24,9 @@ The [CLI](../cmd/trailglass/realtime.go) runs either an inline reverse proxy (`s
                                             origin                   ▲
                                               │                      │
  Shield stream ─► internal/inspect ┐          │                      │
- gateway ───────► /v1/observe ─────┴─ response facts ─► worker ── settle
+ gateway ───────► /v1/observe ─────┴─ response facts ─► settle ──────┘
                                                         │
-                          IPResolver ─► dispatcher ◄────┘ block decisions
+                          IPResolver ─► dispatcher ◄── worker
                                             │
                                     journal + adapters
                                             │
@@ -44,11 +44,15 @@ The [CLI](../cmd/trailglass/realtime.go) runs either an inline reverse proxy (`s
 
 [Request inspection](../internal/inspect/request.go) derives pagination hints and examines up to 16 KiB for GraphQL signals while preserving the request body. [D10](../internal/live/behavior.go) tracks distinct pagination steps and observed records in local sliding windows. The longest matching route prefix selects budget overrides.
 
-For eligible GET and POST requests, the coordinator reserves the requested page size (at least one) and an in-flight slot by tenant, scope and route before forwarding. This store call runs outside the worker. A solved proof cannot turn a refused reservation into an unbudgeted admission in enforce mode. Degraded operation and trusted exemptions have [separate limits](limitations.md).
+For eligible GET and POST requests in Shield and observed gateway mode, the coordinator reserves the requested page size (at least one) and an in-flight slot by tenant, scope and route before forwarding. This store call runs outside the worker. A solved proof cannot turn a refused reservation into an unbudgeted admission in enforce mode. Degraded operation and trusted exemptions have [separate limits](limitations.md).
 
-[Response inspection](../internal/inspect/body.go) copies a bounded prefix as the proxy reads. The original stream continues to the client. Inspection releases the prefix buffer as soon as it fills. Byte metering continues until EOF or close. The coordinator settles the record reservation before queuing the observation for local window updates. A new enforce-mode block can enqueue an asynchronous action on the threshold response, even if no further request arrives. Queue pressure can drop observations or actions.
+[Response inspection](../internal/inspect/body.go) copies a bounded prefix as the proxy reads. The original stream continues to the client. For HTTP/1 requests with a positive Content-Length, Shield enables full duplex so forwarding a fast response cannot close the request body before the transport finishes reading. Custom response writers should expose the underlying writer through `Unwrap` for Go’s response controller. Inspection releases the prefix buffer as soon as it fills. Byte metering continues until EOF or close. The coordinator settles the record reservation before queuing the observation for local window updates. A new enforce-mode block can enqueue an asynchronous action on the threshold response, even if no further request arrives. Queue pressure can drop observations or actions.
 
-For gateways, [the observer](../internal/gateway/observe.go) consumes a matching local pending reservation once. Route the observation back to the authorizing process. Shared storage alone cannot reconstruct missing response facts.
+In `request-only` mode the gateway runs request policy, including applicable oversized page checks, with no lease or pending entry. In `observed` mode it claims capacity before admission, releases it on denial and saves the original admission for every allow. The limit of 65,536 includes admissions in progress and requests being settled.
+
+[The observer](../internal/gateway/observe.go) requires same-instance routing. A single caller moves a local request from pending or retryable to settling under a lock. Ledger I/O and worker handoff run outside the lock. Memory, file and Redis distinguish applied, already consumed, expired and error. A lost commit reply can leave a retryable request with a consumed lease. The matching retry completes the outstanding local handoff once. Failed attempts retain the original deadline and measurement digest. A periodic sweep expires abandoned requests.
+
+The terminal cache stores up to 65,536 IDs for two minutes with state, expiry and a SHA-256 digest of normalized measurements. No raw body or header is retained. Matching duplicates return 202 without a second observation. Conflicts, expired IDs and unknown IDs never reach the worker. See [callback results](integration.md#response-observation).
 
 ## State ownership
 

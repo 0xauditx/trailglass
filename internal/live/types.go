@@ -149,6 +149,8 @@ type LiveSnapshot struct {
 }
 
 type Options struct {
+	// RequestOnly disables leases when the ingress cannot report responses.
+	RequestOnly bool
 	// History is caller-owned. Close after the coordinator drains its workers.
 	History *history.Writer
 	// Log may run on a shard. It must copy retained data and never block.

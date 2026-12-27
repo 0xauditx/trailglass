@@ -95,12 +95,25 @@ func deniedGrant(used, threshold int64, inflight int, remaining time.Duration) B
 	return g
 }
 
+type SettlementOutcome string
+
+const (
+	SettlementApplied         SettlementOutcome = "applied"
+	SettlementAlreadyConsumed SettlementOutcome = "already_consumed"
+	SettlementExpired         SettlementOutcome = "expired"
+	SettlementError           SettlementOutcome = "error"
+)
+
+type Settlement struct {
+	Used    int64 // delivered usage only, excluding pending leases
+	Outcome SettlementOutcome
+}
+
 // BudgetStore issues a lease only on admission. Replaying a consumed or
 // expired lease never decrements another reservation's in-flight count.
 type BudgetStore interface {
 	Reserve(ctx context.Context, req BudgetReservation) (BudgetGrant, error)
-	// Settle returns delivered usage only, excluding other pending leases.
-	Settle(ctx context.Context, key, windowID, id string, window time.Duration, reserved, actual int64) (int64, error)
+	SettleBudget(ctx context.Context, lease BudgetLease, actual int64) (Settlement, error)
 	Close() error
 }
 
@@ -112,7 +125,8 @@ func (b BudgetLedger) Settle(ctx context.Context, lease BudgetLease, actual int6
 	if !lease.valid() || actual < 0 {
 		return 0, ErrInvalid
 	}
-	return b.BudgetStore.Settle(ctx, lease.Key, lease.WindowID, lease.ID, lease.Window, lease.Reserved, actual)
+	result, err := b.SettleBudget(ctx, lease, actual)
+	return result.Used, err
 }
 
 var (

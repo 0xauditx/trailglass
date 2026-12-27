@@ -31,6 +31,7 @@ func TestInlineGatewayD10(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(gate.Close)
 	observed := make(chan observation, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/observe" {
@@ -191,6 +192,36 @@ func TestGatewayBudgetHeadersOverHTTP(t *testing.T) {
 		h := resp.Header
 		if resp.StatusCode != 429 || h.Get("Retry-After") != tc.retry || h.Get("X-Trailglass-Budget-Scope") != "route" || h.Get("X-Trailglass-Budget-Unit") != tc.unit || h.Get("X-Trailglass-Request") != "" || !bytes.Contains(b, []byte("d_test")) {
 			t.Fatal(tc.path, resp.Status, h, string(b))
+		}
+	}
+}
+
+func TestGatewayDeliveryFailures(t *testing.T) {
+	codes := []int{202, 400, 401, 404, 409, 410, 503, 500}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var v observation
+		if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
+			t.Error(err)
+			return
+		}
+		w.WriteHeader(v.Status)
+	}))
+	defer server.Close()
+	g, err := NewGateway(netip.MustParseAddrPort(server.Listener.Addr().String()), "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range codes {
+		g.enqueue(observation{Status: code})
+	}
+	g.Close()
+	failures := g.Failures()
+	if g.Dropped() != 7 {
+		t.Fatal(failures)
+	}
+	for _, name := range []string{"invalid", "unauthorized", "unmatched_or_disabled", "conflict", "expired", "unavailable", "unexpected"} {
+		if failures[name] != 1 {
+			t.Fatal(name, failures)
 		}
 	}
 }

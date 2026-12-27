@@ -14,9 +14,11 @@ import (
 
 	"github.com/0xauditx/trailglass/internal/console"
 	"github.com/0xauditx/trailglass/internal/enforce"
+	"github.com/0xauditx/trailglass/internal/gateway"
 	"github.com/0xauditx/trailglass/internal/history"
 	"github.com/0xauditx/trailglass/internal/live"
 	"github.com/0xauditx/trailglass/internal/rules"
+	"github.com/0xauditx/trailglass/internal/shield"
 	"github.com/0xauditx/trailglass/internal/store"
 )
 
@@ -55,20 +57,40 @@ func TestShieldDeploymentMetrics(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatal(rec.Code)
 	}
+	gate, err := gateway.New("", "envoy", []byte("fixture"), shield.Config{Tenant: "local"}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Close()
+	metrics, err := console.MetricsServer("127.0.0.1:0", c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendMetrics(metrics, gate.WriteMetrics)
+	gw := httptest.NewRecorder()
+	metrics.Handler.ServeHTTP(gw, httptest.NewRequest("GET", "/metrics", nil))
+	if gw.Code != 200 || strings.Contains(rec.Body.String(), "trailglass_gateway_") || strings.Count(gw.Body.String(), "trailglass_gateway_observations_total{") != 10 {
+		t.Fatal("incorrect metrics listener")
+	}
+	for _, result := range []string{"accepted", "duplicate", "unmatched", "expired", "invalid", "unauthorized", "conflict", "settling", "settlement_error", "disabled"} {
+		if !strings.Contains(gw.Body.String(), `trailglass_gateway_observations_total{result="`+result+`"} 0`) {
+			t.Error(result)
+		}
+	}
 	// Require a sample, including labeled series and histogram buckets. A
 	// TYPE declaration alone does not make a metric queryable.
 	exported := map[string]bool{}
-	sample := regexp.MustCompile(`(?m)^(trailglass_live_\w+)(?:\{[^}\n]*\})?[ \t]+\S+`)
-	for _, match := range sample.FindAllStringSubmatch(rec.Body.String(), -1) {
+	sample := regexp.MustCompile(`(?m)^(trailglass_(?:live|gateway)_\w+)(?:\{[^}\n]*\})?[ \t]+\S+`)
+	for _, match := range sample.FindAllStringSubmatch(rec.Body.String()+gw.Body.String(), -1) {
 		exported[match[1]] = true
 	}
-	metric := regexp.MustCompile(`\btrailglass_live_\w+\b`)
+	metric := regexp.MustCompile(`\btrailglass_(?:live|gateway)_\w+\b`)
 	check := func(source, expr string) []string {
 		t.Helper()
 		names := metric.FindAllString(expr, -1)
 		for _, name := range names {
 			if !exported[name] {
-				t.Errorf("%s references %s without a Shield /metrics sample", source, name)
+				t.Errorf("%s references %s without a /metrics sample", source, name)
 			}
 		}
 		return names
@@ -115,6 +137,11 @@ func TestShieldDeploymentMetrics(t *testing.T) {
 		}
 	}
 
+	for _, name := range []string{"observation_expected_total", "observations_total", "pending", "pending_expired_total", "pending_capacity_rejections_total", "terminal_evictions_total", "observation_enabled"} {
+		if !plotted["trailglass_gateway_"+name] {
+			t.Errorf("gateway panel missing %s", name)
+		}
+	}
 	if !plotted["trailglass_live_active_route_allowances"] {
 		t.Error("dashboard missing active route allowances")
 	}
@@ -126,6 +153,15 @@ func TestShieldDeploymentMetrics(t *testing.T) {
 	// are covered without relying on a YAML dependency.
 	rulesText := strings.Join(strings.Fields(string(alerts)), " ")
 	check("alerts.yml", rulesText)
+	for _, name := range []string{"PendingExpired", "Unmatched", "NoCallbacks"} {
+		if !strings.Contains(rulesText, "alert: TrailglassGateway"+name+" ") {
+			t.Error(name)
+		}
+	}
+	if !strings.Contains(rulesText, `reason=~"unsupported_encoding|global_budget_exceeded|other"`) {
+		t.Error("unexpected inspection failure reasons")
+	}
+
 	for _, rule := range []struct{ name, counter, threshold, severity string }{
 		{"TrailglassD10IdentityBlock", "d10_identity_blocks", "> 0", "critical"},
 		{"TrailglassD10RouteDenialBurst", "d10_route_denials", ">= 20", "warning"},

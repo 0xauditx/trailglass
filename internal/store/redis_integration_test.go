@@ -297,17 +297,19 @@ func TestRealRedisConcurrentBudgets(t *testing.T) {
 	if old.WindowID == current.WindowID {
 		t.Fatal("window did not roll over")
 	}
-	settle := func(lease BudgetLease, actual, want int64) {
+	settle := func(lease BudgetLease, actual, want int64, outcome SettlementOutcome) {
 		t.Helper()
-		if got, err := ledger.Settle(ctx, lease, actual); err != nil || got != want {
-			t.Fatalf("settle: got %d, %v, want %d", got, err, want)
+		if got, err := r.SettleBudget(ctx, lease, actual); err != nil || got.Used != want || got.Outcome != outcome {
+			t.Fatalf("settle: got %+v, %v, want %d", got, err, want)
 		}
 	}
-	settle(old, 7, sum+7)
-	settle(old, 11, sum+7)
-	settle(current, 3, 3)
+	settle(old, 7, sum+7, SettlementApplied)
+	settle(old, 11, sum+7, SettlementAlreadyConsumed)
+	settle(current, 3, 3, SettlementApplied)
 	check(key+":previous", sum+7)
 	check(key, 3)
+	realCommand(t, r, "DEL", key+":previous")
+	settle(old, 7, 0, SettlementExpired)
 }
 
 func TestRealRedisBudgetUpgrade(t *testing.T) {

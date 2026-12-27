@@ -1,12 +1,14 @@
 openapi: 3.1.0
 info:
   title: Trailglass live API
-  version: 6.10.0
+  version: 6.11.0
   description: |
     Gateway, shield, console and read-only metrics listeners are configured separately.
     The console requires both a loopback peer and a numeric loopback Host with port.
     Gateway authentication is mandatory when a token is configured or the peer is
-    off loopback. Observation always requires a configured token. Send exactly one
+    off loopback. Set observation_mode explicitly when token_file is configured.
+    Without either option authorize defaults to request-only. Observed mode requires
+    a configured token and same-instance routing. Send exactly one
     X-Trailglass-Auth with the Bearer prefix, or use Authorization if that header
     is absent. The gateway strips the selected authentication header before inspection.
 servers:
@@ -116,6 +118,7 @@ paths:
                   - {$ref: '#/components/schemas/BudgetExceeded'}
             text/html: {schema: {type: string}}
         '500': {description: Failed to issue a decoy marker.}
+        '503': {description: Observed gateway is at its 65536 request capacity. No admission or reservation was made.}
     post:
       operationId: authorizePost
       summary: Request a gateway decision with an optional original request body
@@ -132,8 +135,14 @@ paths:
       summary: Report response facts to the gateway
       description: |
         At most 16384 bytes. The server stamps tenant and observation time.
-        A matching pending request is settled once using its saved identity,
-        route and rules. Other observations use the supplied facts.
+        In observed mode send one summary for each allowed request to the same
+        authorize process, even with shared Redis. Echo X-Trailglass-Request
+        and a correlation reference. The saved identity, route, mode, exemptions
+        and rules govern observation. Only status, counts, byte volume, density,
+        truncation, skip reason and violation fields affect the retry digest.
+        Retry a 503 with the same measurements. Unmatched callbacks have no effect.
+        Pending entries live for two lease windows or two minutes without a lease.
+        Terminal results live for up to two minutes or 65536 entries.
       security:
         - GatewayAuth: []
         - GatewayBearer: []
@@ -143,10 +152,19 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/ResponseFacts'}
       responses:
-        '202': {description: Observation accepted. Empty body.}
+        '202': {description: Accepted once or identical duplicate with no further effect. Empty body.}
         '400': {description: "Invalid facts, tenant mismatch, unknown fields or oversized body."}
         '401': {$ref: '#/components/responses/GatewayUnauthorized'}
+        '404': {description: Request-only mode or unknown ID including a different instance.}
         '405': {description: POST required.}
+        '409': {description: Measurements differ from the prior submission for this ID.}
+        '410': {description: Known expired request or expired ledger window.}
+        '503':
+          description: Settlement in progress or retryable settlement or delivery failure.
+          headers:
+            Retry-After:
+              description: One second when another callback is settling.
+              schema: {type: integer, const: 1}
   /__trailglass/pow/verify:
     servers:
       - url: http://127.0.0.1:8790
@@ -590,7 +608,7 @@ components:
         truncated: {type: boolean}
         skipped_reason:
           type: string
-          enum: ['', head, upgrade, no_body, sse, non_json, unsupported_encoding, global_budget_exceeded, other]
+          enum: ['', head, upgrade, no_body, sse, non_json, unsupported_encoding, global_budget_exceeded, byte_only, other]
         fingerprint_ref: {$ref: '#/components/schemas/OptionalRef'}
         session_ref: {$ref: '#/components/schemas/OptionalRef'}
         credential_ref:

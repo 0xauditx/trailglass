@@ -573,12 +573,15 @@ func (m *mockRedis) handle(a []string) string {
 			if b.WindowID != window {
 				key, b = prev, m.budgets[prev]
 			}
+			outcome := "already_consumed"
 			if b.WindowID != window {
 				b = budget{}
+				outcome = "expired"
 			} else if reserved, ok := b.Pending[id]; ok {
 				if reserved != threshold {
-					allowed = 0
+					outcome = "error"
 				} else {
+					outcome = "applied"
 					delete(b.Pending, id)
 					b.Used += delta
 					b.Settled += delta + reserved
@@ -586,7 +589,7 @@ func (m *mockRedis) handle(a []string) string {
 					m.budgets[key] = b
 				}
 			}
-			return fmt.Sprintf("*4\r\n:%d\r\n", allowed) + bulk(strconv.FormatInt(b.Settled, 10)) + bulk(strconv.Itoa(b.Inflight)) + bulk(b.WindowID)
+			return "*2\r\n" + bulk(outcome) + bulk(strconv.FormatInt(b.Settled, 10))
 		default:
 			return "-ERR operation\r\n"
 		}
@@ -1193,9 +1196,9 @@ func TestBudgetWindowIsolation(t *testing.T) {
 				}
 				return g.Lease
 			}
-			settle := func(l BudgetLease, actual, want int64) {
+			settle := func(l BudgetLease, actual, want int64, outcome SettlementOutcome) {
 				t.Helper()
-				if used, err := (BudgetLedger{db}).Settle(ctx, l, actual); err != nil || used != want {
+				if used, err := db.SettleBudget(ctx, l, actual); err != nil || used.Used != want || used.Outcome != outcome {
 					t.Fatal("settled usage", used, "want", want, err)
 				}
 			}
@@ -1211,14 +1214,17 @@ func TestBudgetWindowIsolation(t *testing.T) {
 				t.Fatal("window did not rotate")
 			}
 			reopen()
-			settle(late, 9, 9)
+			settle(late, 9, 9, SettlementApplied)
 			reopen()
-			settle(late, 0, 9)
-			settle(first, 1, 10)
+			settle(late, 0, 9, SettlementAlreadyConsumed)
+			settle(first, 1, 10, SettlementApplied)
 			reserve(10, 2)
-			settle(next, 2, 2)
-			settle(next, 99, 2)
+			settle(next, 2, 2, SettlementApplied)
+			settle(next, 99, 2, SettlementAlreadyConsumed)
 			reserve(12, 2)
+			moveEnd(-time.Second)
+			reserve(5, 1)
+			settle(first, 1, 0, SettlementExpired)
 		})
 	}
 }

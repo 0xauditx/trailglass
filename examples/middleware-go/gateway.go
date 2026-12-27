@@ -15,7 +15,7 @@ import (
 )
 
 // Gateway authorizes inline and sends summaries to the same loopback instance.
-// Configure the gateway to trust the loopback peer. Use server read/write
+// Set observation_mode to "observed" and configure the gateway to trust the loopback peer. Use server read/write
 // timeouts and route the PoW verification endpoint separately.
 type Gateway struct {
 	base, auth string
@@ -25,6 +25,41 @@ type Gateway struct {
 	mu         sync.Mutex
 	closed     bool
 	dropped    atomic.Uint64
+	failures   [len(failureNames)]atomic.Uint64
+}
+
+type failure int
+
+const (
+	delivered failure = iota
+	queueFull
+	transport
+	invalidReport
+	unauthorized
+	unmatchedOrDisabled
+	conflicting
+	expired
+	unavailable
+	unexpected
+)
+
+var failureNames = [...]string{"", "queue", "transport", "invalid", "unauthorized", "unmatched_or_disabled", "conflict", "expired", "unavailable", "unexpected"}
+
+// Failures groups delivery failures without recording bodies or identifiers.
+// A 503 can be retried with the same measurements on the original instance.
+func (g *Gateway) Failures() map[string]uint64 {
+	counts := make(map[string]uint64)
+	for i, name := range failureNames {
+		if name != "" {
+			counts[name] = g.failures[i].Load()
+		}
+	}
+	return counts
+}
+
+func (g *Gateway) drop(reason failure) {
+	g.failures[reason].Add(1)
+	g.dropped.Add(1)
 }
 
 type observation struct {
@@ -82,37 +117,57 @@ func (g *Gateway) enqueue(v observation) {
 		default:
 		}
 	}
-	g.dropped.Add(1)
+	g.drop(queueFull)
 }
 
 func (g *Gateway) run() {
 	defer close(g.done)
 	defer g.client.CloseIdleConnections()
 	for v := range g.queue {
-		if !g.observe(v) {
-			g.dropped.Add(1)
+		if result := g.observe(v); result != delivered {
+			g.drop(result)
 		}
 	}
 }
 
-func (g *Gateway) observe(v observation) bool {
+func (g *Gateway) observe(v observation) failure {
 	body, err := json.Marshal(v)
 	if err != nil {
-		return false
+		return invalidReport
 	}
 	req, err := http.NewRequest(http.MethodPost, g.base+"/v1/observe", bytes.NewReader(body))
 	if err != nil {
-		return false
+		return invalidReport
 	}
 	req.Header.Set("X-Trailglass-Auth", g.auth)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := g.client.Do(req)
 	if err != nil {
-		return false
+		return transport
 	}
 	_, readErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
 	closeErr := resp.Body.Close()
-	return resp.StatusCode == http.StatusAccepted && readErr == nil && closeErr == nil
+	if readErr != nil || closeErr != nil {
+		return transport
+	}
+	switch resp.StatusCode {
+	case 202:
+		return delivered
+	case 400:
+		return invalidReport
+	case 401:
+		return unauthorized
+	case 404:
+		return unmatchedOrDisabled
+	case 409:
+		return conflicting
+	case 410:
+		return expired
+	case 503:
+		return unavailable
+	default:
+		return unexpected
+	}
 }
 
 type replayBody struct {

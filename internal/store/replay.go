@@ -21,5 +21,6 @@ func (l *ReplayLedger) Settle(now time.Time, lease BudgetLease, actual int64) (i
 	if !lease.valid() || actual < 0 {
 		return 0, ErrInvalid
 	}
-	return l.state.settleAt(lease, actual, now)
+	result, err := l.state.settleAt(lease, actual, now)
+	return result.Used, err
 }

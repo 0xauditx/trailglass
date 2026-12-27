@@ -2,6 +2,28 @@
 
 This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). It highlights user-visible changes and upgrade decisions. Release dates follow the repository’s Git tags.
 
+## v6.11.0 — 2026-12-27
+
+### Added
+
+- **Explicit Gateway `authorize` observation mode (`--observation-mode request-only | observed`)**: Added `observation_mode` to `runtime.json` (`schemas/runtime_config.schema.json`) and `trailglass authorize`:
+  - `request-only` (default when `--token-file` is omitted) disables D10 budget reservations, `max_inflight_per_scope` slot consumption, pending tracking and `/v1/observe` (`404`), eliminating silent 8-request serial self-DoS on Nginx/Traefik deployments without a response observer while preserving all request-side checks (active blocks, D05–D09, D11 MCP, GraphQL and oversized `PageSize`).
+  - Passing `--token-file` without declaring `--observation-mode` now fails startup with an explicit migration error so existing Envoy Lua / Go middleware users never silently lose response metering.
+  - `observed` mode requires `--token-file` and registers every allowed request in a pre-capacity-checked (`65,536` cap, `503` on saturation) pending tracker with a stoppable periodic expiry sweeper.
+- **Strict, correlated, idempotent `/v1/observe` settlement (`internal/gateway/pending.go`, `observe.go`)**:
+  - Removed the unsafe unmatched-fallback `coord.Observe(v)` path so duplicate, expired (`410`), unmatched/wrong-replica (`404`) or conflicting (`409`) callbacks never double-count or fabricate restrictions.
+  - Added distinguishable ledger settlement outcomes (`applied`, `already_consumed`, `expired`, `error`) across Memory, File and Redis/Valkey Lua stores so store failures keep the entry retryable and return `503` instead of a false `202`.
+  - Bounded `recentTerminal` cache (`65,536` entries, 2m TTL) stores only canonical measurement SHA-256 digests for idempotent `202` duplicates and `409` conflict detection.
+- **Gateway observability, `byte_only` skip reason & `doctor --target authorize`**:
+  - Added zero-alloc Gateway Prometheus metrics (`trailglass_gateway_observation_expected_total`, `trailglass_gateway_observations_total{result=...}`, `trailglass_gateway_pending`, `trailglass_gateway_pending_expired_total`, `trailglass_gateway_pending_capacity_rejections_total`, `trailglass_gateway_terminal_evictions_total`, `trailglass_gateway_observation_enabled`), Grafana panels and Prometheus alerts.
+  - Added `"byte_only"` skip reason (`examples/envoy/ext_authz_observe.yaml` + `deploy/prometheus/alerts.yml`) so intentional Envoy byte-only metering no longer trips `TrailglassHighInspectionSkipRate`.
+  - Added `trailglass doctor --target shield|authorize` checking `gateway_auth`, `gateway_adapter`, `gateway_observation`, `gateway_affinity` and `budget_posture`.
+
+### Fixed
+
+- **Fixed Go HTTP/1 reverse-proxy POST-body close race aborting Streamable HTTP SSE streams (`internal/shield/proxy.go`, golang/go#83619)**: Enabled full-duplex mode (`http.NewResponseController(w).EnableFullDuplex()`) on applicable HTTP/1 requests with a positive `Content-Length` so a fast streaming origin cannot trigger `net/http` to drain and close the inbound body under `http.Transport`'s final EOF probe (`http: invalid Read on closed Body` / mid-prefix `unexpected EOF`). Added a deterministic concurrent chunked SSE + JSON regression test (`TestProxyConcurrentChunkedSSEAndJSON`).
+- Cleaned up Envoy, Nginx, Traefik and Go middleware examples to declare explicit observation modes, drop unused upstream identity forwarding on request-only adapters, and classify Go middleware observation delivery failures.
+
 ## v6.10.0 — 2026-12-27
 
 ### Added

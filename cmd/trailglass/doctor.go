@@ -18,6 +18,7 @@ import (
 
 	"github.com/0xauditx/trailglass/internal/config"
 	"github.com/0xauditx/trailglass/internal/enforce"
+	"github.com/0xauditx/trailglass/internal/gateway"
 	"github.com/0xauditx/trailglass/internal/live"
 	"github.com/0xauditx/trailglass/internal/rules"
 	"github.com/0xauditx/trailglass/internal/shield"
@@ -38,16 +39,17 @@ type doctorCheck struct {
 
 func doctorCommand(args []string) error {
 	f := flags("doctor")
+	target := f.String("target", "shield", "shield | authorize")
 	path := f.String("runtime-config", "", "runtime JSON configuration")
 	probe := f.Bool("probe-upstream", true, "check origin and active decoy paths with read-only requests")
 	asJSON := f.Bool("json", false, "emit JSON checklist")
 	if err := parse(f, args); err != nil {
 		return err
 	}
-	if *path == "" {
+	if *path == "" || (*target != "shield" && *target != "authorize") {
 		return invalid
 	}
-	checks := preflight(*path, *probe)
+	checks := preflightTarget(*path, *probe, *target)
 	ok := true
 	for _, c := range checks {
 		if c.Status == fail {
@@ -75,6 +77,10 @@ func doctorCommand(args []string) error {
 }
 
 func preflight(path string, probe bool) []doctorCheck {
+	return preflightTarget(path, probe, "shield")
+}
+
+func preflightTarget(path string, probe bool, target string) []doctorCheck {
 	data, err := readSmall(path, 1<<20)
 	if err != nil {
 		return []doctorCheck{{"runtime_config", fail, "cannot read runtime configuration"}}
@@ -90,6 +96,9 @@ func preflight(path string, probe bool) []doctorCheck {
 		}
 		return checks
 	}
+	if target == "authorize" && r.Listen == "" {
+		r.Listen = "127.0.0.1:8790"
+	}
 	edge, err := edgeConfig(r)
 	if err != nil {
 		return []doctorCheck{{"runtime_config", fail, "invalid trusted proxy CIDR"}}
@@ -100,10 +109,16 @@ func preflight(path string, probe bool) []doctorCheck {
 		ruleCheck = doctorCheck{"rules", pass, fmt.Sprintf("version %s, hash %.12s", pack.Version(), pack.Hash())}
 		edge.Rules = pack
 	}
-	upstreamTLS := checkUpstreamTLS(r)
-	checks := []doctorCheck{checkRuntime(r, edge), ruleCheck, checkState(r), checkStore(r), checkTLS(r.TLSCert, r.TLSKey), upstreamTLS}
-	if probe && r.Upstream != "" && pack != nil && checks[0].Status == pass && upstreamTLS.Status != fail {
-		checks = append(checks, checkOrigin(r.Upstream, edge, edge.DecoyRoutes(pack, true)))
+
+	checks := []doctorCheck{checkRuntime(r, edge), ruleCheck, checkState(r), checkStore(r), checkTLS(r.TLSCert, r.TLSKey)}
+	if target == "authorize" {
+		checks = append(checks, gatewayChecks(r)...)
+	} else {
+		upstreamTLS := checkUpstreamTLS(r)
+		checks = append(checks, upstreamTLS)
+		if probe && r.Upstream != "" && pack != nil && checks[0].Status == pass && upstreamTLS.Status != fail {
+			checks = append(checks, checkOrigin(r.Upstream, edge, edge.DecoyRoutes(pack, true)))
+		}
 	}
 	posture := doctorCheck{"safety_posture", pass, "no deployment warnings"}
 	var warnings []string
@@ -116,8 +131,47 @@ func preflight(path string, probe bool) []doctorCheck {
 	if len(warnings) > 0 {
 		posture.Status, posture.Message = warn, strings.Join(warnings, ", ")
 	}
-	return append(checks, checkAuditLog(r.AuditLog), checkMetricsListener(r), checkStoreTLS(r),
-		checkExemptions(pack), checkBudgetHistory(r, pack), checkBudgetPosture(r, pack), posture)
+	checks = append(checks, checkAuditLog(r.AuditLog), checkMetricsListener(r), checkStoreTLS(r), checkExemptions(pack))
+	budget := checkBudgetPosture(r, pack)
+	if target == "shield" {
+		checks = append(checks, checkBudgetHistory(r, pack))
+	} else {
+		if r.BudgetHistoryDir != "" {
+			checks = append(checks, doctorCheck{"budget_history", fail, "authorize does not support budget history"})
+		}
+		if mode, _ := resolveObservationMode(r); mode == "request-only" {
+			budget.Message += " Request-only checks page size without leases, in-flight limits or response accounting."
+		}
+	}
+	return append(checks, budget, posture)
+}
+
+func gatewayChecks(r config.RuntimeConfig) []doctorCheck {
+	auth := doctorCheck{"gateway_auth", pass, "loopback authorization without a token"}
+	token, err := gatewayToken(r)
+	if err != nil {
+		auth.Status, auth.Message = fail, err.Error()
+	} else if len(token) > 0 {
+		clear(token)
+		auth.Message = "gateway bearer token configured"
+	}
+	adapter := doctorCheck{"gateway_adapter", pass, "envoy"}
+	if r.Adapter != "" {
+		adapter.Message = r.Adapter
+	}
+	if !gateway.ValidAdapter(r.Adapter) {
+		adapter.Status, adapter.Message = fail, "adapter must be envoy, nginx or traefik"
+	}
+	mode, err := resolveObservationMode(r)
+	observation := doctorCheck{"gateway_observation", pass, mode}
+	affinity := doctorCheck{"gateway_affinity", pass, "request-only does not require callbacks"}
+	if err != nil {
+		observation.Status, observation.Message = fail, err.Error()
+		affinity.Status, affinity.Message = fail, "resolve observation mode first"
+	} else if mode == "observed" {
+		affinity.Status, affinity.Message = warn, "Route /v1/observe to the same authorize instance. Shared storage cannot correlate callbacks. Verify routing externally."
+	}
+	return []doctorCheck{auth, adapter, observation, affinity}
 }
 
 func checkBudgetHistory(r config.RuntimeConfig, pack *rules.Snapshot) doctorCheck {

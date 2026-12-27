@@ -55,7 +55,7 @@ groups:
           description: 'Check disk capacity, log rotation permissions and stdout collector throughput.'
 
       - alert: TrailglassHighInspectionSkipRate
-        # Exclude expected skips such as non-JSON, HEAD and streaming responses.
+        # Only count inspection failures. Intentional byte_only reports are excluded.
         expr: |
           (
             sum without (reason) (
@@ -96,3 +96,31 @@ groups:
         annotations:
           summary: 'Upstream {{ $labels.reason }} errors on {{ $labels.instance }}'
           description: 'Trailglass recorded 10+ upstream {{ $labels.reason }} errors in 5 minutes. Verify origin health, DNS, timeouts, and upstream TLS/mTLS configuration.'
+
+      - alert: TrailglassGatewayPendingExpired
+        expr: increase(trailglass_gateway_pending_expired_total[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Gateway callbacks expired on {{ $labels.instance }}'
+          description: 'Check response duration, reporter queues and settlement errors.'
+
+      - alert: TrailglassGatewayUnmatched
+        expr: increase(trailglass_gateway_observations_total{result="unmatched"}[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Unmatched gateway callbacks on {{ $labels.instance }}'
+          description: 'Check instance affinity, recent restarts and terminal cache evictions.'
+
+      - alert: TrailglassGatewayNoCallbacks
+        expr: |
+          (trailglass_gateway_observation_enabled == 1)
+          and (increase(trailglass_gateway_observation_expected_total[5m]) > 0)
+          and (sum without (result) (increase(trailglass_gateway_observations_total{result="accepted"}[5m])) == 0)
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'No accepted gateway callbacks on {{ $labels.instance }}'
+          description: 'Check callback delivery, authentication and routing to the authorizing instance.'
