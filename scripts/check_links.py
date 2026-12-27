@@ -6,6 +6,7 @@ import re
 import sys
 import unicodedata
 from collections import defaultdict
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -21,6 +22,27 @@ LINK = re.compile(
 )
 HTML_LINK = re.compile(r"""<(?:a|img)\b[^>]*?\b(?:href|src)\s*=\s*["']([^"']+)["']""", re.I)
 HTML_ID = re.compile(r"""<\w+\b[^>]*?\b(?:id|name)\s*=\s*["']([^"']+)["']""", re.I)
+# Ignore descriptors (e.g. 2x or 760w) and keep commas inside data URLs.
+SRCSET_URL = re.compile(r"(?:^|,)\s*(data:\S*[^,\s]|[^,\s]+)[^,]*", re.I)
+
+
+class PictureSources(HTMLParser):
+    def __init__(self, links):
+        super().__init__()
+        self.links = links
+        self.in_picture = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "picture":
+            self.in_picture = True
+        elif tag == "source" and self.in_picture:
+            srcset = dict(attrs).get("srcset") or ""
+            for url in SRCSET_URL.findall(srcset):
+                self.links.append((self.getpos()[0], url))
+
+    def handle_endtag(self, tag):
+        if tag == "picture":
+            self.in_picture = False
 
 
 def slug(title):
@@ -39,8 +61,11 @@ def parse(path):
     text = path.read_text(encoding="utf-8")
     text = re.sub(r"<!--.*?-->", lambda m: "\n" * m[0].count("\n"), text, flags=re.S)
     anchors, links = set(), []
+    sources = PictureSources(links)
     fence = previous = ""
     for number, line in enumerate(text.splitlines(), 1):
+        if number > 1:
+            sources.feed("\n")
         line = re.sub(r"^(?: {0,3}> ?)+", "", line)
         if fence:
             if re.fullmatch(r" {0,3}" + fence[0] + "{" + str(len(fence)) + r",}\s*", line):
@@ -50,7 +75,7 @@ def parse(path):
             fence = match[1]
             previous = ""
             continue
-        if line.startswith(("    ", "\t")):
+        if line.startswith(("    ", "\t")) and not sources.in_picture:
             previous = ""
             continue
 
@@ -69,11 +94,13 @@ def parse(path):
             anchors.add(candidate)
 
         line = CODE.sub("", line)
+        sources.feed(line)
         anchors.update(HTML_ID.findall(line))
         for match in LINK.finditer(line):
             links.append((number, match[1] or match[2]))
         for target in HTML_LINK.findall(line):
             links.append((number, target))
+    sources.close()
     return anchors, links
 
 
