@@ -101,6 +101,7 @@ func TestMetricsServer(t *testing.T) {
 		{"GET", "/", 404, ""},
 		{"GET", "/api/live/status", 404, ""},
 		{"GET", "/api/live/snapshot", 404, ""},
+		{"GET", "/api/live/budgets", 404, ""},
 		{"GET", "/metrics/", 404, ""},
 		{"POST", "/api/operator/mode", 404, ""},
 		{"POST", "/metrics", 405, ""},
@@ -634,6 +635,24 @@ func TestReadinessDuringDrain(t *testing.T) {
 			srv.Handler.ServeHTTP(w, localRequest("GET", tc.path, ""))
 			if w.Code != tc.status || w.Body.String() != tc.body || w.Header().Get("Cache-Control") != "no-store" {
 				t.Errorf("%s: %d %q", tc.path, w.Code, w.Body.String())
+			}
+		}
+	}
+}
+
+func TestLiveWouldMetrics(t *testing.T) {
+	s, _ := newRoom(t, false)
+	for i, mode := range []enforce.Mode{enforce.ModeShadow, enforce.ModeChallenge, enforce.ModeEnforce} {
+		s.coord.SetMode(mode)
+		f := live.RequestFacts{Tenant: "local", SessionRef: "reader", RouteTemplate: "/graphql", IsChallengeEligible: true, GraphQLAliases: 16}
+		s.coord.Decide(t.Context(), f)
+		f.GraphQLAliases = 31
+		s.coord.Decide(t.Context(), f)
+		w := issue(s, localRequest("GET", "/metrics", ""))
+		for metric, count := range map[string]int{"would_challenge": 1, "would_block": min(i+1, 2), "challenged": i, "blocked": max(0, i-1)} {
+			want := fmt.Sprintf("\ntrailglass_live_%s_total %d\n", metric, count)
+			if w.Code != 200 || strings.Count(w.Body.String(), want) != 1 || strings.Contains(w.Body.String(), "trailglass_live_"+metric+"_total{") {
+				t.Fatalf("%s: expected %q", mode, want)
 			}
 		}
 	}

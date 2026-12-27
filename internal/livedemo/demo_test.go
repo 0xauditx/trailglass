@@ -20,7 +20,7 @@ func TestBurst(t *testing.T) {
 	if err := run(t.Context(), "", &out); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(out.String(), "PASS  ") != 10 || !strings.Contains(out.String(), "10/10 passed") || !strings.Contains(out.String(), "0 disruptions") || !strings.Contains(out.String(), "0 degraded") {
+	if !strings.Contains(out.String(), "500/1,000 delivered") || strings.Count(out.String(), "PASS  ") != 10 || !strings.Contains(out.String(), "10/10 passed") || !strings.Contains(out.String(), "0 disruptions") || !strings.Contains(out.String(), "0 degraded") {
 		t.Fatal(out.String())
 	}
 }

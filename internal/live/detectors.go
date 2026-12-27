@@ -228,9 +228,10 @@ func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, used int64, now 
 	if !client.exempts("D08") && w.pathSweep(client, r.PathHash, r.Status, now, cfg.PathSweep) == enforce.PathSweepBlock {
 		w.responseBlock(client, enforce.PathSweepBlock)
 	}
-	if !client.exempts("D10") && (r.RecordCount > 0 || used > 0 || r.BytesObserved > 0) {
+	if !client.exempts("D10") {
+		w.c.budgetResponse(&client, &r, now, pack, &cfg.ExfilBudget)
 		client.RouteTemplate = r.RouteTemplate
-		if w.exfil(client, r.RecordCount, used, r.BytesObserved, now, cfg.ExfilBudget) == enforce.ExfilBlock {
+		if (r.RecordCount > 0 || used > 0 || r.BytesObserved > 0) && w.exfil(client, r.RecordCount, used, r.BytesObserved, now, cfg.ExfilBudget) == enforce.ExfilBlock {
 			w.responseBlock(client, enforce.ExfilBlock)
 		}
 	}

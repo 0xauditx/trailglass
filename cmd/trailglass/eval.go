@@ -11,30 +11,6 @@ import (
 	"github.com/0xauditx/trailglass/internal/eval"
 )
 
-// Normalize the one-shot live demo alias at the CLI boundary. The demo
-// command owns its private FlagSet and already implements --no-serve.
-func init() {
-	if len(os.Args) < 4 || os.Args[1] != "demo" {
-		return
-	}
-	live, once := false, -1
-	for i := 2; i < len(os.Args); i++ {
-		switch os.Args[i] {
-		case "--":
-			return
-		case "--listen", "-listen", "--seed", "-seed":
-			i++ // A flag value is never an alias.
-		case "--live", "-live", "--live=true", "-live=true":
-			live = true
-		case "--once", "-once":
-			once = i
-		}
-	}
-	if live && once >= 0 {
-		os.Args[once] = "--no-serve"
-	}
-}
-
 func evalCommand(args []string) error {
 	f := flags("eval")
 	path := f.String("output", "", "write a new private JSON report file")

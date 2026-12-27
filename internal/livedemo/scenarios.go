@@ -133,7 +133,7 @@ PASS  E  Operator unblock    403 → 200 · Nginx entry removed
 PASS  F  D06 simulated write 201 synthetic key · 0 origin hits
 PASS  G  D08 path sweep      404 → 429 → 403 · active session block
 PASS  H  D09 toolchain       4 concurrent clients → 429 challenge
-PASS  I  D10 gzip + GraphQL  500/600 delivered · page 11 → 403 · 31 aliases → 403 (0 origin hits)
+PASS  I  D10 gzip + GraphQL  500/1,000 delivered · page 11 → 403 · 31 aliases → 403 (0 origin hits)
 10/10 passed · %d origin hits · %d webhook deliveries · %d degraded
 `, len(office)*6, len(office)*6, snap.Counters["marker_correlation_revocations"], d.hits.Load(), d.alerts.Load(), snap.Degraded)
 	return err
@@ -406,7 +406,7 @@ func (d *demo) toolchain(ctx context.Context) error {
 
 func (d *demo) exfiltration(ctx context.Context) error {
 	c := call{session: "Exfil_Client"}
-	for page := 1; page <= 12; page++ {
+	for page := 1; page <= 20; page++ {
 		c.path = fmt.Sprintf("/api/v1/customers?page=%d&limit=50", page)
 		if page > 10 {
 			if _, err := d.expect(ctx, c, 403, false); err != nil {

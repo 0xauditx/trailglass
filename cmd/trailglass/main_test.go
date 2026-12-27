@@ -15,6 +15,7 @@ import (
 	"github.com/0xauditx/trailglass/internal/engine"
 	"github.com/0xauditx/trailglass/internal/event"
 	"github.com/0xauditx/trailglass/internal/policy"
+	"github.com/0xauditx/trailglass/internal/rules"
 )
 
 func TestCommands(t *testing.T) {
@@ -133,7 +134,8 @@ func TestGroupedHelp(t *testing.T) {
 			"Inline Protection & Operations", "shield", "authorize", "init", "doctor", "rules list|test", "learn", "remediate",
 			"Verification & Diagnostics", "demo", "eval", "bench", "version",
 			"Offline Log Replay", "ingest", "replay", "serve", "marker mint|verify",
-			"trailglass demo --live", "trailglass init ", "trailglass doctor ",
+			"Quick start", "trailglass shield --upstream http://127.0.0.1:9000", "--mode shadow", "--credential-headers default", "--console-listen 127.0.0.1:8787",
+			"trailglass demo --live", "trailglass init ", "--credential-headers default", "trailglass doctor ",
 			`Run "trailglass <command> --help" for command flags.`,
 		} {
 			var found bool
@@ -158,5 +160,58 @@ func TestCLIVersionJSON(t *testing.T) {
 	})
 	if err != nil || diag != "" || out != string(want)+"\n" {
 		t.Fatalf("unexpected version output %q, stderr %q", out, diag)
+	}
+}
+
+func TestDemoOnce(t *testing.T) {
+	for _, args := range [][]string{
+		{"--live", "--once"}, {"--once", "--live"}, {"--live", "--once", "--no-serve"}, {"--live", "--once=false", "--no-serve"},
+	} {
+		if err := demo(args); err != nil {
+			t.Fatal(args, err)
+		}
+		out, diag := runCLI(t, 0, append([]string{"demo"}, args...)...)
+		if diag != "" || !strings.Contains(out, "500/1,000 delivered") || strings.Contains(out, "Live War-Room ") {
+			t.Fatal(args, out, diag)
+		}
+	}
+	if err := demo([]string{"--once"}); !errors.Is(err, invalid) {
+		t.Fatal(err)
+	}
+	if out, diag := runCLI(t, 2, "demo", "--once"); out != "" || !strings.Contains(diag, invalid.Error()) {
+		t.Fatal(out, diag)
+	}
+	// A false value must still try to start the interactive console.
+	if err := demo([]string{"--live", "--once=false", "--listen", "invalid"}); err == nil || errors.Is(err, invalid) {
+		t.Fatal(err)
+	}
+	runCLI(t, 1, "demo", "--live", "--once=false", "--listen", "invalid")
+}
+
+func checkColumns(t *testing.T, text string) {
+	t.Helper()
+	for line := range strings.SplitSeq(text, "\n") {
+		if len([]rune(line)) > 80 {
+			t.Errorf("line exceeds 80 columns: %q", line)
+		}
+	}
+}
+
+func TestRulesListColumns(t *testing.T) {
+	var out strings.Builder
+	if err := rulesCommand([]string{"list"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	checkColumns(t, out.String())
+	for _, label := range []string{"D10 Export budget", "D11 MCP guard", "challenge_resource_reads=20", "block_resource_reads=40"} {
+		if !strings.Contains(out.String(), label) {
+			t.Fatal(label)
+		}
+	}
+	for _, l := range []rules.Limits{{ChallengeBytes: 512, BlockBytes: 1024}, {BlockBytes: 1024}, {ChallengeBytes: 512}} {
+		text := formatLimits(l)
+		if l.ChallengeBytes > 0 && !strings.Contains(text, "challenge=512 bytes") || l.BlockBytes > 0 && !strings.Contains(text, "block=1024 bytes") {
+			t.Fatal(text)
+		}
 	}
 }

@@ -6,9 +6,11 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -290,6 +292,7 @@ func realtime(command string, args []string) (err error) {
 	// Both probes see cancellation immediately, even during a SIGHUP reload.
 	ready := func() bool { return ctx.Err() == nil }
 	var publish func(*rules.Snapshot) bool
+	var startup func(string, string) error
 	var mainServer, review, metrics *http.Server
 	if r.MetricsListen != "" {
 		var dropped func() uint64
@@ -308,6 +311,9 @@ func realtime(command string, args []string) (err error) {
 		}
 		defer proxy.Close()
 		publish = proxy.SetRules
+		startup = func(proxyAddr, consoleAddr string) error {
+			return formatShieldStartup(os.Stderr, version, r, snap.DetectorRules().ExfilBudget, proxyAddr, consoleAddr)
+		}
 		mainServer = shield.Server(r.Listen, proxy)
 		if r.ConsoleListen != "" {
 			options := console.LiveOptions{Tenant: cfg.Tenant, Ready: ready}
@@ -352,7 +358,7 @@ func realtime(command string, args []string) (err error) {
 		publish = server.SetRules
 		mainServer = server.HTTP
 	}
-	return serveRealtime(ctx, mainServer, review, metrics, r, func() {
+	return serveRealtime(ctx, mainServer, review, metrics, r, startup, func() {
 		if audit != nil && audit.Reopen() != nil {
 			fmt.Fprintln(os.Stderr, "trailglass: audit log reopen failed")
 		}
@@ -363,7 +369,7 @@ func realtime(command string, args []string) (err error) {
 	})
 }
 
-func serveRealtime(ctx context.Context, mainServer, review, metrics *http.Server, r config.RuntimeConfig, reload ...func()) error {
+func serveRealtime(ctx context.Context, mainServer, review, metrics *http.Server, r config.RuntimeConfig, startup func(string, string) error, reload ...func()) error {
 	var certificates *shield.CertReloader
 	if r.TLSCert != "" || r.TLSKey != "" {
 		var err error
@@ -398,6 +404,18 @@ func serveRealtime(ctx context.Context, mainServer, review, metrics *http.Server
 			return errors.New("listener unavailable")
 		}
 		listeners = append(listeners, ln)
+	}
+	if startup != nil {
+		var consoleAddr string
+		if review != nil {
+			consoleAddr = listeners[1].Addr().String()
+		}
+		if err := startup(listeners[0].Addr().String(), consoleAddr); err != nil {
+			for _, ln := range listeners {
+				ln.Close()
+			}
+			return err
+		}
 	}
 	done := make(chan error, len(servers))
 	for i, s := range servers {
@@ -446,4 +464,62 @@ serving:
 		}
 	}
 	return result
+}
+
+func formatShieldStartup(w io.Writer, release string, r config.RuntimeConfig, e rules.ExfilBudget, proxyAddr, consoleAddr string) error {
+	upstream, err := url.Parse(r.Upstream)
+	if err != nil || upstream.Hostname() == "" || (upstream.Scheme != "http" && upstream.Scheme != "https") {
+		return invalid
+	}
+	origin := url.URL{Scheme: upstream.Scheme, Host: upstream.Host}
+	var mode string
+	switch enforce.Mode(r.Mode) {
+	case enforce.ModeShadow:
+		mode = "Shadow mode · Observing API exports"
+	case enforce.ModeChallenge:
+		mode = "Challenge mode · Challenging above threshold"
+	case enforce.ModeEnforce:
+		mode = "Enforce mode · Limiting exports"
+	default:
+		return invalid
+	}
+	scheme := "http"
+	if r.TLSCert != "" {
+		scheme = "https"
+	}
+	var buf strings.Builder
+	fmt.Fprintf(&buf, "Trailglass %s\n%s\n\n", release, mode)
+	field := func(label, value string) { fmt.Fprintf(&buf, "  %-16s %s\n", label, value) }
+	field("Proxy", scheme+"://"+proxyAddr)
+	field("Upstream", origin.String())
+	if consoleAddr != "" {
+		field("Console", "http://"+consoleAddr)
+	}
+	var identities []string
+	if r.SessionCookie != "" || r.SessionHeader != "" && len(r.TrustedProxies) > 0 {
+		identities = append(identities, "Session")
+	}
+	if len(r.CredentialHeaders) > 0 {
+		identities = append(identities, "Credential")
+	}
+	identities = append(identities, "Network fingerprint")
+	field("Identity", strings.Join(identities, " → "))
+	if len(r.CredentialHeaders) > 0 {
+		field("Headers", strings.Join(r.CredentialHeaders, ", "))
+	}
+	if len(identities) == 1 {
+		fmt.Fprintln(&buf, "  For API keys or Bearer tokens, use --credential-headers default.")
+	}
+	fmt.Fprintln(&buf, "\nDefault budget")
+	field("Records", fmt.Sprintf("Challenge at %d · Block at %d", e.ChallengeRecords, e.BlockRecords))
+	bytes := "Metered, no limit"
+	if e.ChallengeBytes > 0 || e.BlockBytes > 0 {
+		bytes = fmt.Sprintf("Challenge at %d · Block at %d", e.ChallengeBytes, e.BlockBytes)
+	}
+	field("Bytes", bytes)
+	field("Window", time.Duration(e.Window).String())
+	if n := len(e.RouteOverrides); n > 0 {
+		field("Route overrides", fmt.Sprint(n))
+	}
+	return writeColumns(w, buf.String())
 }

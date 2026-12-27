@@ -168,6 +168,7 @@ func NewLive(addr string, c *live.Coordinator, opts LiveOptions) (*LiveServer, e
 	} else if len(token) < 16 || len(token) > 4096 || strings.IndexFunc(token, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
 		return nil, errors.New("operator token must contain 16 to 4096 printable non-space ASCII characters")
 	}
+	c.EnableBudgetView()
 	s := &LiveServer{coord: c, opts: opts, digest: sha256.Sum256([]byte(token)), revision: 1, stop: make(chan struct{}),
 		hub: hub{clients: map[chan struct{}]bool{}, metrics: new(observability.Metrics)}}
 	mux := http.NewServeMux()
@@ -191,6 +192,10 @@ func NewLive(addr string, c *live.Coordinator, opts LiveOptions) (*LiveServer, e
 		})
 	}
 	mux.HandleFunc("GET /api/live/snapshot", s.snapshot)
+	mux.HandleFunc("GET /api/live/budgets", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(s.coord.Budgets())
+	})
 	mux.HandleFunc("GET /api/live/profile", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(s.coord.Profile())
@@ -371,6 +376,7 @@ func writeMetrics(w http.ResponseWriter, v live.LiveSnapshot, remediationDrops u
 	}{
 		{"requests", v.TotalRequests}, {"allowed", v.Allowed}, {"blocked", v.Blocked},
 		{"challenged", v.Challenged}, {"pow_solved", v.PoWSolved}, {"decoy_isolated", v.DecoyIsolated},
+		{"would_block", v.Counters["would_block"]}, {"would_challenge", v.Counters["would_challenge"]},
 		{"degraded", v.Degraded}, {"observation_drops", v.Counters["observation_drops"]},
 		{"remediation_drops", remediationDrops},
 		{"action_drops", v.Counters["action_drops"]},

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Trailglass live API
-  version: 6.2.0
+  version: 6.3.0
   description: |
     Gateway, shield, console and read-only metrics listeners are configured separately.
     The console requires both a loopback peer and a numeric loopback Host with port.
@@ -231,6 +231,17 @@ paths:
                 required: [routes]
                 properties:
                   routes: {type: array, items: {$ref: '#/components/schemas/RouteProfile'}}
+        '403': {$ref: '#/components/responses/ConsoleForbidden'}
+  /api/live/budgets:
+    servers: *consoleServers
+    get:
+      operationId: liveBudgets
+      summary: Read local export usage by anonymous client and route
+      responses:
+        '200':
+          description: Recent observations for the active rule pack, ordered by urgency, usage ratio and recency.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/BudgetSnapshot'}}
         '403': {$ref: '#/components/responses/ConsoleForbidden'}
   /api/live/events:
     servers: *consoleServers
@@ -556,6 +567,57 @@ components:
           required: [scope, target_ref]
         - properties: {action: {const: allowlist}}
           required: [scope, target_ref, ttl_seconds]
+    BudgetSnapshot:
+      type: object
+      additionalProperties: false
+      required: [observed_at, rules_hash, window_ms, rows, limited, dropped_updates]
+      properties:
+        observed_at: {type: string, format: date-time}
+        rules_hash: {type: string}
+        window_ms: {$ref: '#/components/schemas/Count'}
+        rows: {type: array, maxItems: 64, items: {$ref: '#/components/schemas/BudgetRow'}}
+        limited: {type: boolean, description: More active rows exist than are shown.}
+        dropped_updates:
+          $ref: '#/components/schemas/Count'
+          description: Updates lost to a full view queue since collection began.
+    BudgetRow:
+      type: object
+      additionalProperties: false
+      required: [route_template, scope, client_ref, records_observed, bytes_observed,
+        challenge_records, block_records, challenge_bytes, block_bytes, complete_responses,
+        truncated_responses, skipped_responses, last_seen, incomplete]
+      properties:
+        route_template: {type: string}
+        scope: {type: string, enum: [session, credential, fingerprint_net]}
+        client_ref: {type: string, description: Opaque reference local to the running coordinator.}
+        records_observed:
+          $ref: '#/components/schemas/Count'
+          description: Observed records in the rolling window, including records above the block threshold.
+        bytes_observed:
+          $ref: '#/components/schemas/Count'
+          description: Wire bytes observed even when byte limits are disabled.
+        challenge_records: {$ref: '#/components/schemas/Count'}
+        block_records: {$ref: '#/components/schemas/Count'}
+        challenge_bytes: {$ref: '#/components/schemas/Count'}
+        block_bytes: {$ref: '#/components/schemas/Count'}
+        complete_responses: {$ref: '#/components/schemas/Count'}
+        truncated_responses: {$ref: '#/components/schemas/Count'}
+        skipped_responses: {$ref: '#/components/schemas/Count'}
+        last_seen: {type: string, format: date-time}
+        last_decision: {$ref: '#/components/schemas/BudgetDecision'}
+        incomplete:
+          type: boolean
+          description: Inspection facts are missing or in-window responses have rolled out of the 128-entry history.
+    BudgetDecision:
+      type: object
+      additionalProperties: false
+      required: [at, mode, action, would_action, detector_id]
+      properties:
+        at: {type: string, format: date-time}
+        mode: {$ref: '#/components/schemas/Mode'}
+        action: {$ref: '#/components/schemas/Action'}
+        would_action: {$ref: '#/components/schemas/Action'}
+        detector_id: {type: string}
     RouteProfile:
       type: object
       additionalProperties: false
