@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -19,7 +20,6 @@ import (
 	"github.com/0xauditx/trailglass/internal/enforce"
 	"github.com/0xauditx/trailglass/internal/event"
 	"github.com/0xauditx/trailglass/internal/store"
-	embedded "github.com/0xauditx/trailglass/rules"
 )
 
 func validPort(raw string) bool {
@@ -74,10 +74,17 @@ func writeNew(path string, data []byte, mode os.FileMode) error {
 	return errors.Join(err, f.Close())
 }
 
+func explicitFlags(f *flag.FlagSet) map[string]bool {
+	set := make(map[string]bool)
+	f.Visit(func(v *flag.Flag) { set[v.Name] = true })
+	return set
+}
+
 func initCommand(args []string) error {
 	f := flags("init")
 	r := config.DefaultRuntime()
 	out := f.String("out", "", "new or empty deployment directory")
+	preset := f.String("preset", "", "api defaults to shadow mode, credential headers and route budgets")
 	f.StringVar(&r.Upstream, "upstream", "", "HTTP(S) origin")
 	f.StringVar(&r.Listen, "listen", "127.0.0.1:8080", "shield listener")
 	f.StringVar(&r.ConsoleListen, "console-listen", "127.0.0.1:8787", "loopback console listener")
@@ -110,6 +117,22 @@ func initCommand(args []string) error {
 	f.BoolVar(&r.EnableSimulatedWrites, "enable-simulated-writes", false, "isolate simulated writes")
 	if err := parse(f, args); err != nil {
 		return err
+	}
+	switch *preset {
+	case "":
+	case "api":
+		set := explicitFlags(f)
+		if !set["mode"] {
+			r.Mode = "shadow"
+		}
+		if !set["credential-headers"] {
+			r.CredentialHeaders = []string{"Authorization", "X-API-Key"}
+		}
+		if !set["session-cookie"] {
+			r.SessionCookie = ""
+		}
+	default:
+		return invalid
 	}
 	if *out == "" || r.Upstream == "" || r.Listen == "" || !validRuntime(r) || !r.ValidStoreSource() {
 		return invalid
@@ -156,6 +179,18 @@ func initCommand(args []string) error {
 	if _, err = config.LoadRuntime(bytes.NewReader(data)); err != nil {
 		return invalid
 	}
+	packs, err := effectivePacks("")
+	if err != nil {
+		return err
+	}
+	if *preset == "api" {
+		if err := updateBudget(packs, map[string]json.RawMessage{
+			"block_scope": json.RawMessage(`"route"`),
+			"api_warning": json.RawMessage(`"observe"`),
+		}); err != nil {
+			return err
+		}
+	}
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -187,11 +222,7 @@ func initCommand(args []string) error {
 		return err
 	}
 	for _, name := range packNames {
-		b, err := embedded.Builtin.ReadFile(name)
-		if err != nil {
-			return err
-		}
-		if err = writeNew(filepath.Join(r.RulesDir, name), b, 0644); err != nil {
+		if err = writeNew(filepath.Join(r.RulesDir, name), packs[name].Data, 0644); err != nil {
 			return err
 		}
 	}

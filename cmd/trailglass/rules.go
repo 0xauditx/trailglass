@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,14 +9,18 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/0xauditx/trailglass/internal/config"
 	"github.com/0xauditx/trailglass/internal/enforce"
+	"github.com/0xauditx/trailglass/internal/event"
 	"github.com/0xauditx/trailglass/internal/fingerprint"
 	"github.com/0xauditx/trailglass/internal/inspect"
 	"github.com/0xauditx/trailglass/internal/live"
 	"github.com/0xauditx/trailglass/internal/rules"
+	"github.com/0xauditx/trailglass/internal/shield"
 	"github.com/0xauditx/trailglass/internal/store"
 )
 
@@ -23,7 +28,8 @@ type ruleInput struct {
 	method, path, ua, ja4 string
 	headers               http.Header
 	body, bodyFile        *string
-	writes                bool
+	runtimeConfig         string
+	edge                  shield.Config
 }
 
 func (in *ruleInput) addHeader(raw string) error {
@@ -54,6 +60,7 @@ func rulesCommand(args []string, out io.Writer) error {
 	asJSON := f.Bool("json", false, "emit JSON")
 	in := ruleInput{headers: make(http.Header)}
 	if args[0] == "test" {
+		f.StringVar(&in.runtimeConfig, "runtime-config", "", "offline runtime JSON (assumes trusted session headers)")
 		f.StringVar(&in.method, "method", "GET", "HTTP method")
 		f.StringVar(&in.path, "path", "/api/v1/internal/tokens", "request path")
 		f.StringVar(&in.ua, "ua", "", "User-Agent")
@@ -61,10 +68,37 @@ func rulesCommand(args []string, out io.Writer) error {
 		f.Func("body", "inline POST body (max 64 KiB)", func(v string) error { in.body = &v; return nil })
 		f.Func("body-file", "POST body file (max 64 KiB, no stdin)", func(v string) error { in.bodyFile = &v; return nil })
 		f.Func("header", "request header (Key: Value), repeatable", in.addHeader)
-		f.BoolVar(&in.writes, "enable-simulated-writes", false, "include simulated write decoys")
+		f.BoolVar(&in.edge.EnableSimulatedWrites, "enable-simulated-writes", false, "include simulated write decoys")
 	}
 	if err := parse(f, args[1:]); err != nil {
 		return err
+	}
+	set := explicitFlags(f)
+	if set["runtime-config"] {
+		if in.runtimeConfig == "" {
+			return invalid
+		}
+		data, err := readSmall(in.runtimeConfig, 1<<20)
+		if err != nil {
+			return err
+		}
+		// Only project request settings. Never open stores or load deployment keys.
+		r, err := config.LoadRuntime(bytes.NewReader(data))
+		clear(data)
+		if err != nil {
+			return invalid
+		}
+		if set["rules-dir"] {
+			r.RulesDir = *dir
+		}
+		if set["enable-simulated-writes"] {
+			r.EnableSimulatedWrites = in.edge.EnableSimulatedWrites
+		}
+		*dir = r.RulesDir
+		in.edge, err = edgeConfig(r)
+		if err != nil {
+			return err
+		}
 	}
 	pack, err := rules.Load(*dir)
 	if err != nil {
@@ -182,6 +216,45 @@ func formatLimits(l rules.Limits) string {
 	return text
 }
 
+// Mirror Shield's identity precedence without retaining a value or generating
+// an identity reference. Offline session header samples model a trusted peer.
+func ruleIdentityScope(req *http.Request, cfg shield.Config) enforce.Scope {
+	if name := cfg.SessionHeader; name != "" && !strings.EqualFold(name, "Mcp-Session-Id") &&
+		len(req.Header.Values(name)) == 1 && event.ValidRef(req.Header.Get(name)) {
+		return enforce.Session
+	}
+	if cfg.SessionCookie != "" {
+		if cookie, err := req.Cookie(cfg.SessionCookie); err == nil && cookie.Value != "" {
+			return enforce.Session
+		}
+	}
+	for _, name := range cfg.CredentialHeaders {
+		if strings.EqualFold(name, "Mcp-Session-Id") {
+			continue
+		}
+		for _, value := range req.Header.Values(name) {
+			value = strings.TrimSpace(value)
+			if value == "" || strings.EqualFold(name, "Authorization") &&
+				(strings.EqualFold(value, "Bearer") || strings.EqualFold(value, "ApiKey") || strings.EqualFold(value, "Token")) {
+				continue
+			}
+			return enforce.ScopeCredential
+		}
+	}
+	return enforce.FingerprintNet
+}
+
+func ruleLimits(rawPath string, templates []string, budget rules.ExfilBudget) (rules.Limits, string) {
+	route, _ := live.NormalizePathTemplate(rawPath, templates...)
+	limits, prefix := budget.Limits, ""
+	for _, o := range budget.RouteOverrides {
+		if len(o.PathPrefix) > len(prefix) && strings.HasPrefix(route, o.PathPrefix) {
+			limits, prefix = o.Limits, o.PathPrefix
+		}
+	}
+	return limits, prefix
+}
+
 func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) error {
 	targetPath, _, _ := strings.Cut(in.path, "?")
 	if in.method == "" || !strings.HasPrefix(in.path, "/") || strings.Contains(in.path, "#") || strings.Contains(targetPath, " ") || in.ja4 != "unknown" && !fingerprint.ParseJA4(in.ja4).Valid {
@@ -205,22 +278,28 @@ func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) e
 	signals := fingerprint.MatchSignals(in.ja4, req.UserAgent(), req, pack.Profiles())
 	mismatch, reasons := fingerprint.HeaderMismatch(in.ja4, req.UserAgent(), req)
 	keys := store.EphemeralKeys()
-	decoy, err := enforce.NewDecoyWithRules(keys.ActiveKeyID, map[string][]byte{keys.ActiveKeyID: keys.HoneySignKey}, keys.HoneyRefKey, pack.Decoys(in.writes))
+	decoy, err := enforce.NewDecoyWithRules(keys.ActiveKeyID, map[string][]byte{keys.ActiveKeyID: keys.HoneySignKey}, keys.HoneyRefKey, in.edge.DecoyRoutes(pack, true))
 	if err != nil {
 		return invalid
 	}
 	matched, write, route := decoy.Match(req.Method, path.Clean(req.URL.Path))
 	b := pack.DetectorRules()
-	limits := live.EffectiveLimits(req.URL.Path, b.ExfilBudget)
+	limits, prefix := ruleLimits(req.URL.Path, in.edge.Templates, b.ExfilBudget)
+	status := http.StatusForbidden
+	if b.ExfilBudget.BlockScope == "route" {
+		status = http.StatusTooManyRequests
+	}
 	var facts live.RequestFacts
 	var usage live.MCPUsage
 	var graphqlReason, mcpReason string
 	var graphqlAction, mcpAction enforce.Action
-	graphqlGET := req.Method == http.MethodGet && strings.Contains(strings.ToLower(req.URL.Path), "graphql") && req.URL.Query().Has("query")
+	graphqlPath := strings.Contains(strings.ToLower(req.URL.Path), "graphql") || slices.Contains(in.edge.GraphQLPaths, req.URL.Path)
+	graphqlGET := req.Method == http.MethodGet && graphqlPath && req.URL.Query().Has("query")
 	inspectRequest := in.body != nil || graphqlGET
 	if inspectRequest {
 		// Mirror the live inspection limit, even for larger CLI inputs.
-		facts.SetRequestSignals(inspect.InspectRequestWithTools(req, 16<<10, nil, pack.MatchMCPTool))
+		opts := inspect.RequestOptions{MaxBodyBytes: 16 << 10, GraphQLPaths: in.edge.GraphQLPaths, MCPPaths: in.edge.MCPPaths}
+		facts.SetRequestSignals(inspect.InspectRequestWithOptions(req, opts, pack.MatchMCPTool))
 		if req.Body != nil {
 			if err := req.Body.Close(); err != nil {
 				return err
@@ -241,6 +320,13 @@ func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) e
 			"reasons": append(append([]string{}, signals.Reasons...), reasons...),
 			"decoy":   matched, "decoy_template": route.TemplateKind, "simulated_write": write, "d10_limits": limits,
 		}
+		if in.runtimeConfig != "" {
+			report["matched_prefix"] = prefix
+			report["block_scope"] = b.ExfilBudget.BlockScope
+			report["api_warning"] = b.ExfilBudget.APIWarning
+			report["identity_scope"] = ruleIdentityScope(req, in.edge)
+			report["predicted_exhaustion_status"] = status
+		}
 		if inspectRequest {
 			report["d10_graphql"] = map[string]any{
 				"aliases": facts.GraphQLAliases, "introspection": facts.GraphQLIntrospection, "action": graphqlAction, "reason": graphqlReason,
@@ -257,6 +343,10 @@ func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) e
 	}
 	_, err = fmt.Fprintf(out, "Matched profiles %v\nTool family %s  scanner=%t\nJA4_c=%s  contradiction=%t  proxy_mitm_suspected=%t\nHeader mismatch=%t  reasons=%v\nDecoy=%t  simulated_write=%t  template=%s\nD10  %s\n",
 		signals.MatchedProfileIDs, signals.ToolFamily, signals.ScannerDetected, signals.JA4C, signals.StackMismatch, signals.ProxyMITMSuspected, mismatch, append(signals.Reasons, reasons...), matched, write, route.TemplateKind, formatLimits(limits))
+	if err == nil && in.runtimeConfig != "" {
+		_, err = fmt.Fprintf(out, "     matched_prefix=%q  block_scope=%s  api_warning=%s\n     identity_scope=%s  predicted_exhaustion_status=%d\n",
+			prefix, b.ExfilBudget.BlockScope, b.ExfilBudget.APIWarning, ruleIdentityScope(req, in.edge), status)
+	}
 	if err != nil || !inspectRequest {
 		return err
 	}
