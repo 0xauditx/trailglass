@@ -1,9 +1,33 @@
 package main
 
 import (
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestFileLoad(t *testing.T) {
+	o := options{duration: 150 * time.Millisecond, concurrency: 1, streams: 1, stateDir: t.TempDir()}
+	out, err := run(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Store != "file" || len(out.Results) != 5 {
+		t.Fatalf("unexpected file workload: %+v", out)
+	}
+	entries, err := os.ReadDir(o.stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("leftover state: %v", entries)
+	}
+	o.storeURL = "redis://127.0.0.1"
+	if _, err := run(o); err == nil || !strings.Contains(err.Error(), "--state-dir and --store-url") {
+		t.Fatalf("expected conflicting store flags, got %v", err)
+	}
+}
 
 func TestLoadSmoke(t *testing.T) {
 	out, err := run(options{duration: 200 * time.Millisecond, concurrency: 2, streams: 4})

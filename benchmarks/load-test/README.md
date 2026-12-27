@@ -50,14 +50,69 @@ decisions, store errors or any `global_budget_exceeded` skip.
   with results. Compare repeated runs on the same idle host. Production TLS,
   network latency and application work require separate measurements.
 
-## Redis or Valkey
+## Choosing a store
+
+With neither flag, the harness uses memory (65,536 entries). Choose either
+`--state-dir` for local files or `--store-url` for Redis or Valkey. The two
+flags are mutually exclusive. Reports omit both the directory and the URL.
+
+### File store
+
+Pass an existing writable parent on the filesystem you want to measure.
+Each case gets a fresh `trailglass-load-*` subdirectory, removed on return
+even if the case fails. Existing state in the parent is never loaded.
+The direct origin bypasses Shield. Shield cases use fresh keys, a 65,536-entry
+file store and IP resolver, the budget view, and the default `trailglass init`
+fail-open setting and 25 ms admission timeout.
+
+```sh
+go run ./benchmarks/load-test --state-dir "${TMPDIR:-/tmp}" --duration 2s --concurrency 1 --sse-conns 8
+```
+
+Increase concurrency on the same filesystem to measure write contention.
+If decisions degrade, store operations fail or observations drop, the harness
+exits nonzero and prints the failing case's RPS, p99 and error counters.
+Treat those numbers as diagnostics, not successful throughput.
+
+#### v6.3.0 baseline before Group Commit
+
+One run per setting with the v6.3.0 store and this harness, using a fresh
+temporary parent for each run. Platform was darwin/arm64, 10 logical CPUs,
+Go 1.26.4, GOMAXPROCS=10, 2s per case, JSON 4,935 B and gzip 430 B.
+
+With 1 client and 8 SSE connections, all five cases passed.
+
+| Scenario | RPS | p50 ms | p95 ms | p99 ms | Δ p50 ms | Heap MiB | Sys MiB | Budget skips |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|
+| Direct Origin (5 KB JSON) | 29728 | 0.032 | 0.044 | 0.099 | +0.000 | 3.4 | 18.5 | 0 |
+| Shield Shadow (5 KB JSON, D10 inspect) | 61 | 16.801 | 18.193 | 19.898 | +16.770 | 2.8 | 18.8 | 0 |
+| Shield Enforce (5 KB JSON, D10 inspect) | 62 | 16.145 | 18.013 | 19.121 | +16.114 | 3.2 | 19.0 | 0 |
+| Shield Enforce (5 KB gzip JSON, D10 inspect) | 62 | 16.145 | 18.193 | 20.097 | +16.114 | 3.0 | 19.0 | 0 |
+| Shield Enforce (8 open SSE streams + JSON) | 61 | 16.145 | 18.193 | 20.097 | +16.114 | 4.1 | 19.3 | 0 |
+
+Both higher loads stopped in Shadow before Enforce or SSE ran.
+With 8 clients and 8 SSE connections configured, the command reported
+
+```text
+Shield Shadow (5 KB JSON, D10 inspect): RPS=184 p99=72.540ms degraded=248 store_errors=248 sync_error=0 settlement_errors=0 observation_drops=0
+exit status 1
+```
+
+With 32 clients and 32 SSE connections configured, the command reported
+
+```text
+Shield Shadow (5 KB JSON, D10 inspect): RPS=828 p99=73.266ms degraded=1558 store_errors=1558 sync_error=0 settlement_errors=0 observation_drops=0
+exit status 1
+```
+
+### Redis or Valkey
 
 Set `STORE_URL` to an isolated `redis://` or `rediss://` test database.
 Use a disposable account because command arguments may be visible locally.
-The report omits the URL. Shield uses the store for live budget reservations,
+Shield uses the store for live budget reservations,
 settlements, restriction sync and nonce storage. Budget keys expire normally.
-The default in-memory store caps entries at 65,536. For long runs generating
-more sessions within a budget window, use a suitably provisioned test store.
+For long runs generating more sessions within a budget window, use a suitably
+provisioned test store.
 
 ```sh
 go run ./benchmarks/load-test --store-url "${STORE_URL:?set a disposable store URL}" --json-out sizing.json
