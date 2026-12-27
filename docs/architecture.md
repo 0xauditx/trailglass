@@ -2,7 +2,10 @@
 
 The [CLI](../cmd/trailglass/realtime.go) runs either an inline reverse proxy (`shield`) or a private gateway decision service (`authorize`). Both use the same policy engine. Only the proxy sees the origin response stream directly.
 
-![Trailglass inline data plane architecture](assets/architecture.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
+  <img src="assets/architecture.svg" width="100%" alt="Shield streams page 10, settles the 500-record budget and denies page 11 without contacting the origin.">
+</picture>
 
 ```text
  embedded rules/ + --rules-dir ── startup / SIGHUP ──► validated snapshot

@@ -36,6 +36,31 @@ trailglass shield --runtime-config examples/config/trailglass.runtime.example.js
 
 Keep tenant, key material, rules and identity extraction consistent across replicas. Use affinity for local detector histories. Check store latency and decide whether `fail_open` is appropriate. A configured but unavailable Redis endpoint fails startup.
 
+### Live detectors
+
+`D05`–`D11` are live inline detectors. `D01`–`D04` are the [offline log-replay detectors](threat-model.md#replay-detector-permissions).
+
+| Detector | Signal | Operational boundary |
+|---|---|---|
+| D05 · Object sweep | Many distinct objects and origin denials on a route | Requires reliable identity and response status. |
+| D06 · Honey-Key | Presentation of a verified synthetic credential | Enabled simulated writes stay isolated even in `shadow`. Reserve their paths first. |
+| D07 · Stack mismatch | Browser claims inconsistent with TLS or HTTP signals | Corroborating evidence only. |
+| D08 · Path sweep | Distinct paths and error bursts | The default rules discount 429 responses. |
+| D09 · Tool concurrency | Several client families sharing an exit | Challenge only. Shared networks can combine unrelated clients. |
+| D10 · Export budget | Pagination, records, bytes and GraphQL query signals | Requests already in flight can exceed a threshold together. |
+| D11 · MCP | Discovery bursts, batch size, tool calls, resource reads and prompt retrieval | Method and tool checks require a readable request body. |
+
+### MCP and JSON-RPC 2.0 rules
+
+Configure tool budgets and sensitive or blocked tool names in [rules/behaviors.json](../rules/behaviors.json). Test the checkout’s rules against a synthetic request before deployment.
+
+```sh
+trailglass rules list --rules-dir ./rules
+trailglass rules test --rules-dir ./rules --method POST --path /mcp \
+  --header "Content-Type: application/json" \
+  --body '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"export_customers"}}'
+```
+
 ### Reload community rules
 
 Use `--rules-dir rules` to load the [source packs](../rules/embed.go) in a checkout. In production set `rules_dir` to a dedicated, service-readable directory. Each supplied file replaces one complete embedded pack. Omitted packs retain embedded defaults. Use regular files, no symlinks or unrelated JSON.
@@ -52,24 +77,78 @@ Follow the [rollout procedure](#safe-shadow-to-enforce-rollout-and-rollback) for
 
 ## Safe shadow-to-enforce rollout and rollback
 
-1. **Shadow.** Run `trailglass doctor --runtime-config ./tg-deploy/runtime.json`, then start one canary with `--mode shadow`. Confirm identity boundaries, decoy ownership and gateway observation delivery. Keep simulated writes disabled unless reserved routes have been verified. Sample normal traffic, bulk exports and automated clients across full budget windows.
-2. **Learn and review.** Follow the [staging commands](../README.md#production-rollout) to copy the full current pack and retain a separate backup. Run `trailglass learn --rules-dir ./tg-deploy/rules --from-console http://127.0.0.1:8787 --output "$review/candidate/behaviors.json"`. Omitting the base directory starts from embedded defaults. Inspect `diff -u` for changed route limits and confirm that exemptions, byte limits and MCP policy survive. Investigate routes skipped for low sample counts or more than 20% truncation.
+1. **Shadow.** [Start one canary](#start-a-shadow-canary). Confirm identity boundaries, decoy ownership and gateway observation delivery. Keep simulated writes disabled unless reserved routes have been verified. Sample normal traffic, bulk exports and automated clients across full budget windows.
+2. **Learn and review.** Follow the [staging commands](#stage-review-and-publish-rules) to copy the full current pack and retain a separate backup. Use the deployed rules as the base for `trailglass learn`. Omitting the base directory starts from embedded defaults. Inspect `diff -u` for changed route limits and confirm that exemptions, byte limits and MCP policy survive. Investigate routes skipped for low sample counts or more than 20% truncation.
 3. **Validate and reload.** Run `trailglass rules list --rules-dir "$review/candidate"` and test representative requests with `rules test`. Record the hash. If the live files still match the backup, atomically rename the candidate `behaviors.json` into the live directory on the same filesystem and send `SIGHUP`. Check stderr and the live `rules_hash` before promoting. A failed rule reload leaves the previous snapshot active. Correct the files on disk before restarting.
 4. **Challenge.** Use the [operator console](#shield-and-the-operator-console) to select `challenge`. Verify 429 handling, proof submission and pass cookies. Check non-browser API and MCP clients separately. Review proposed blocks, legitimate export failures, inspection skips and dropped observations against the shadow baseline.
 5. **Enforce.** Switch the canary to `enforce`. Confirm a controlled over-budget request receives 403 while a second, unrelated session can still use the route. Compare latency, error rates and decision logs with the baseline before expanding. Apply and verify changes on every replica. Persist the intended startup mode in the deployment configuration after approval.
 
 **Immediate rollback.** Switch affected Shield instances to `shadow` in the console. To revert policy, stage the saved `behaviors.json`, atomically restore it, send `SIGHUP` again and verify the previous hash. The signal reloads rules, TLS certificates and audit files. It does not reread runtime mode. For deployments without a live console, roll back the startup mode and restart through the service manager. Check active restrictions and [external actions](limitations.md#external-actions-and-recovery) separately. A mode change cannot undo an identity revocation.
 
-## Supply chain and artifact verification
+### Start a shadow canary
 
-Once v6.2.0 is published, use an authenticated GitHub CLI and Helm with OCI support. In a clean directory, download the archive for your platform and check its entry in `SHA256SUMS` before extraction. The following example targets Linux amd64. See the [binary install procedure](../README.md#supply-chain-and-distribution) for installation after verification.
+Stop the demo or quickstart proxy to free ports 8080 and 8787. Start with one Shield process and an isolated origin. Check the generated identity settings, trusted proxies and decoy routes against that origin before routing real traffic. Keep external actions disabled.
+
+```sh
+trailglass init --upstream http://127.0.0.1:9000 --mode shadow --credential-headers default --out ./tg-deploy
+trailglass doctor --runtime-config ./tg-deploy/runtime.json
+trailglass shield --runtime-config ./tg-deploy/runtime.json
+```
+
+With `--credential-headers default`, Shield checks `Authorization` first, then `X-API-Key`. It derives a keyed reference from the first usable value. If Shield finds a session, it takes precedence over the credential for export budgets. The generated configuration selects the `sid` cookie by default. Match the header order and session settings to the way the origin authenticates requests.
+
+### Stage, review and publish rules
+
+After representative shadow traffic, use a second shell as the service account with `trailglass` on its PATH. Keep one writer and use the same filesystem for staging and live rules. The explicit base directory preserves `exemptions[]`, MCP rules and existing thresholds outside the calibrated D10 record and page limits. Review legitimate exports and skipped or truncated routes before accepting any change.
 
 ```sh
 set -eu
-gh release view v6.2.0 --repo 0xauditx/trailglass --json assets --jq '.assets[].name'
-archive=trailglass_6.2.0_linux_amd64.tar.gz
-sbom=trailglass_6.2.0.spdx.json
-gh release download v6.2.0 --repo 0xauditx/trailglass -p "$archive" -p "$sbom" -p SHA256SUMS
+live=./tg-deploy/rules
+review=$(mktemp -d ./tg-deploy/review.XXXXXX)
+cp -R "$live" "$review/previous"
+cp -R "$review/previous" "$review/candidate"
+trailglass learn --rules-dir ./tg-deploy/rules \
+  --from-console http://127.0.0.1:8787 \
+  --output "$review/candidate/behaviors.json"
+diff -u "$review/previous/behaviors.json" "$review/candidate/behaviors.json" || test "$?" -eq 1
+trailglass rules list --rules-dir "$review/candidate"
+```
+
+**Publish only after approval.** Save the review directory and the full pack SHA-256 printed by `rules list`. In the same shell, set `SHIELD_PID` to the verified positive process ID of this Shield instance. Stop if the live files changed. The same-filesystem rename replaces one complete file atomically.
+
+```sh
+: "${SHIELD_PID:?Set SHIELD_PID to the running Shield PID}"
+test "$SHIELD_PID" -gt 0
+diff -r "$review/previous" "$live"
+mv "$review/candidate/behaviors.json" "$live/behaviors.json"
+kill -HUP "$SHIELD_PID"
+```
+
+Check stderr and compare `rules_hash` at `/api/live/snapshot` with the candidate SHA-256. Exercise a normal request and a known over-budget fixture in shadow. Advance to `challenge` and then `enforce` only after the [rollout checks](#safe-shadow-to-enforce-rollout-and-rollback) pass.
+
+### Restore the previous rules
+
+Switch the operator console to `shadow` immediately if legitimate requests are affected. Restore the reviewed backup and check its hash after reloading.
+
+```sh
+trailglass rules list --rules-dir "$review/previous"
+cp "$review/previous/behaviors.json" "$review/restore"
+mv "$review/restore" "$live/behaviors.json"
+kill -HUP "$SHIELD_PID"
+```
+
+Mode changes are local to a process. Repeat on each replica and reconcile any external actions separately. See [state and keys](#select-state-and-keys), [Helm](../charts/trailglass/values.yaml), [Compose with Valkey](../examples/docker-compose/docker-compose.shield.yml) and [systemd](../examples/systemd/trailglass.service).
+
+## Supply chain and artifact verification
+
+The [installer](../scripts/install.sh) checks the selected Linux or macOS archive against `SHA256SUMS` before extraction. For manual verification, choose a published [release](https://github.com/0xauditx/trailglass/releases) and use an authenticated GitHub CLI in an empty directory. The Linux amd64 example below uses v6.3.0 once published. Keep the version consistent across filenames and tags.
+
+```sh
+set -eu
+gh release view v6.3.0 --repo 0xauditx/trailglass --json assets --jq '.assets[].name'
+archive=trailglass_6.3.0_linux_amd64.tar.gz
+sbom=trailglass_6.3.0.spdx.json
+gh release download v6.3.0 --repo 0xauditx/trailglass -p "$archive" -p "$sbom" -p SHA256SUMS
 gh attestation verify SHA256SUMS --repo 0xauditx/trailglass
 for asset in "$archive" "$sbom"; do
   expected=$(awk -v file="$asset" '$2 == file {print $1}' SHA256SUMS)
@@ -77,8 +156,17 @@ for asset in "$archive" "$sbom"; do
   printf '%s  %s\n' "$expected" "$asset" | sha256sum -c -
 done
 gh attestation verify "$archive" --repo 0xauditx/trailglass
-gh attestation verify oci://ghcr.io/0xauditx/trailglass:6.2.0 --repo 0xauditx/trailglass
-helm show values oci://ghcr.io/0xauditx/charts/trailglass --version 6.2.0
+tar -xzf "$archive" trailglass
+mkdir -p "$HOME/.local/bin"
+install -m 0755 trailglass "$HOME/.local/bin/trailglass"
+```
+
+For container deployments, verify the GHCR image separately and inspect the OCI chart with Helm. Review the [container startup change](../CHANGELOG.md) and [Helm settings](#kubernetes-with-helm) before installation.
+
+```sh
+set -eu
+gh attestation verify oci://ghcr.io/0xauditx/trailglass:6.3.0 --repo 0xauditx/trailglass
+helm show values oci://ghcr.io/0xauditx/charts/trailglass --version 6.3.0
 ```
 
 Compare the signing workflow and source revision with the intended release. Retain its **SPDX SBOM** (software bill of materials) with the verified digests for inventory and dependency review. Stop if any required asset or attestation is missing or mismatched. The SBOM checksum is covered by the attested manifest. The archive and image attestations cover their respective artifacts only. Review the chart and rendered manifests separately.
@@ -87,12 +175,12 @@ Compare the signing workflow and source revision with the intended release. Reta
 
 ### Kubernetes with Helm
 
-Inspect the [chart](../charts/trailglass/Chart.yaml) and [values](../charts/trailglass/values.yaml). Set `image.repository`, `image.tag` and `upstream` explicitly. The chart version and image tag are independent. For a digest pin, set `image.tag` to `6.2.0@sha256:<verified_digest>` and check the rendered image reference. The default two replicas run in shadow. Before switching multiple replicas to challenge or enforce, provide `keys.existingSecret` with key `keys.json` and a shared store such as `store.existingSecret` with key `store_url`. Use an existing Secret for authenticated stores.
+Inspect the [chart](../charts/trailglass/Chart.yaml) and [values](../charts/trailglass/values.yaml). Set `image.repository`, `image.tag` and `upstream` explicitly. The chart version and image tag are independent. For a digest pin, set `image.tag` to `6.3.0@sha256:<verified_digest>` and check the rendered image reference. The default two replicas run in shadow. Before switching multiple replicas to challenge or enforce, provide `keys.existingSecret` with key `keys.json` and a shared store such as `store.existingSecret` with key `store_url`. Use an existing Secret for authenticated stores.
 
 For a pinned OCI chart, review the upstream and secret references in your values file, then select the intended namespace in your Kubernetes context before installing.
 
 ```sh
-helm install trailglass oci://ghcr.io/0xauditx/charts/trailglass --version 6.2.0 -f values-production.yaml
+helm install trailglass oci://ghcr.io/0xauditx/charts/trailglass --version 6.3.0 -f values-production.yaml
 ```
 
 For a source checkout, render with `helm template trailglass ./charts/trailglass -f values-production.yaml` using your reviewed values file. Deploy with `helm upgrade --install trailglass ./charts/trailglass -f values-production.yaml`. Pod state uses `emptyDir`. The init container copies supplied keys and `rules.customPacks` at startup. Roll pods after changing those inputs.
@@ -135,9 +223,23 @@ Open the numeric loopback URL. The local operator token is printed once to stder
 | `POST /api/operator/allowlist` | Same fields as block creation, reason optional. Temporarily exempts a target from sweep, toolchain and budget checks. Remove existing blocks separately |
 | `GET /metrics`, `GET /healthz`, `GET /readyz` | Low-cardinality Prometheus metrics (`trailglass_live_detector_hits_total`, `trailglass_live_d10_records_inspected_total`, `trailglass_live_d10_responses_skipped_total`, `trailglass_live_upstream_errors_total`, `trailglass_live_decide_duration_seconds_bucket`, `trailglass_live_audit_log_drops_total`), liveness (`/healthz`), and drain-aware readiness (`/readyz` returns `503 draining` immediately on `SIGTERM` during `--drain-delay`). Import [deploy/grafana/trailglass-dashboard.json](../deploy/grafana/trailglass-dashboard.json) and [deploy/prometheus/alerts.yml](../deploy/prometheus/alerts.yml) |
 
-Every mutation requires `X-Trailglass-Operator`, a matching `Origin` and, when sent, `Sec-Fetch-Site: same-origin`. A stale revision receives 409. Reload the snapshot and review the latest change. The revision serializes operator writes during this process lifetime. Scopes are `session`, `fingerprint_net`, `honey_key` and `network`. Use opaque references throughout. Keep a separate durable incident log if the in-memory operator history is insufficient.
+Every mutation requires `X-Trailglass-Operator`, a matching `Origin` and, when sent, `Sec-Fetch-Site: same-origin`. A stale revision receives 409. Reload the snapshot and review the latest change. The revision serializes operator writes during this process lifetime. Scopes are `session`, `credential`, `fingerprint_net`, `honey_key` and `network`. Use opaque references throughout. Keep a separate durable incident log if the in-memory operator history is insufficient.
 
 ## Gateway authorization
+
+### Gateway capability matrix
+
+| Integration | Request path | D10 response accounting | Deployment requirements |
+|---|---|---|---|
+| `trailglass shield` | Inline reverse proxy with native TLS JA4 fingerprinting and optional simulated writes | Streaming records and bytes for JSON, CSV, NDJSON and JSON-framed SSE, including gzip | Route traffic through Shield. No origin code changes. Terminate client TLS here for original JA4. |
+| [Go HTTP middleware](../examples/middleware-go/gateway.go) | Inline authorization before the handler | Streaming JSON/gzip record and byte inspection with asynchronous `/v1/observe` | Integrate the wrapper into the Go application and monitor dropped reports. |
+| [Envoy ext_authz + Lua](../examples/envoy/ext_authz_observe.yaml) | Request authorization through [ext_authz](../examples/envoy/ext_authz.yaml) | **Byte-only** asynchronous `/v1/observe` with status | Set `challenge_bytes` and `block_bytes` for Envoy-only D10. Record counts need a custom filter or application instrumentation. |
+| [Nginx auth_request](../examples/nginx/auth_request.conf) | D05–D09 request signals, D11 header/path signals and active blocks | No built-in response observation | Add external `/v1/observe` instrumentation for response-aware D10. |
+| [Traefik ForwardAuth](../examples/traefik/forward_auth.yaml) | D05–D09 request signals, D11 header/path signals and active blocks | No built-in response observation | Add external `/v1/observe` instrumentation for response-aware D10. |
+
+The pending request map is local to each `authorize` process, even with shared Redis. D05 denial counts and D08 error counts also require response status. See [response observation](#response-observation) for callback routing and [inspection limits](limitations.md) for supported formats.
+
+### Configure authorization
 
 ```sh
 trailglass authorize --listen 127.0.0.1:8790 --adapter envoy \
@@ -153,7 +255,7 @@ Forward the verification POST and Set-Cookie response at `/__trailglass/pow/veri
 
 ### Response observation
 
-Choose a reporter using the [gateway capability matrix](../README.md#gateway-capability-matrix). The Nginx and Traefik examples authorize requests only. The [Envoy Lua filter](../examples/envoy/ext_authz_observe.yaml) sends status and `bytes_observed` asynchronously after the response ends. Configure both `challenge_bytes` and `block_bytes` in `d10_exfil_budget` for this byte-only path. Use a custom filter or application instrumentation for records. The [Go HTTP middleware](../examples/middleware-go/gateway.go) measures records and bytes while writing responses and queues summaries for delivery.
+The [Envoy Lua filter](../examples/envoy/ext_authz_observe.yaml) sends status and `bytes_observed` asynchronously after the response ends. Configure both `challenge_bytes` and `block_bytes` in `d10_exfil_budget` for this byte-only path. Use a custom filter or application instrumentation for records. The [Go HTTP middleware](../examples/middleware-go/gateway.go) measures records and bytes while writing responses and queues summaries for delivery.
 
 Send one authenticated `POST /v1/observe` per admitted request, including failures, to the **same instance** before its reservation expires. Copy `X-Trailglass-Request` to `request_id` and the corresponding `X-Trailglass-Session`, `X-Trailglass-Credential` or `X-Trailglass-Fingerprint` to `session_ref`, `credential_ref` or `fingerprint_ref`. Include `status`, `route_template` and `object_id` for D05 and measured D10 fields such as `bytes_observed`, `record_count`, `sensitive_key_hits`, `truncated` and `skipped_reason` as applicable. Only an independent policy authority may assert `trusted_violation` and `policy_violation_ref`.
 
@@ -188,6 +290,22 @@ Supply a stream of **live decision records** (one JSON object per line, or `--in
 The CLI drains admitted operations at EOF and prints the recent receipt tail. Keep a dispatcher running for timely TTL cleanup. A stopped process cannot execute revocations. Restart with the same enabled configuration and journal to reconcile pending work. Review failures, interrupted deliveries and remote state before taking manual action. A local unblock cannot restore a revoked identity or recall a notification.
 
 ## Optional passive telemetry and replay
+
+Compare network, session and evidence-qualified containment strategies on a seeded synthetic dataset. The example below uses seed 42.
+
+```sh
+trailglass demo --seed 42 --no-serve
+```
+
+```text
+TRAILGLASS · enterprise-demo · seed 42 · 1024 sessions · PASSIVE / DRY RUN
+01  Session A → B across exits · verified flow + independent policy violation · B only
+02  Session C → D / E / F · marker_fanout_warning · contaminated link revoked
+Strategy                Affected    Benign  Violations   Unknown Requests after
+network                      384       383           1         0             6
+session                        3         2           1         0             6
+evidence_qualified             1         0           1         0             1
+```
 
 The remaining examples use a separate event receiver. Keep test events separate from production telemetry.
 
@@ -365,3 +483,23 @@ trailglass replay --input examples/config/review.jsonl --strict \
 The fixture demonstrates why a network decision can reach a peer. Without labels the affected sessions are **unknown**. Check missing identities and incomplete evidence before comparing strategies. Named files must be new. Replay exports plan revisions, including historical updates. Group by plan ID, inspect the latest revision, verify the independent policy basis, check state and expiry against the intended decision time, and obtain human approval through your existing process.
 
 The console previews selected active plans at the current watermark. Nginx output contains comments. Canonical, Envoy RBAC, Cloudflare WAF and webhook reviews are JSON. No endpoint is contacted by export. See [security](../SECURITY.md) and [operational limits](limitations.md).
+
+## Command reference
+
+| Command | Purpose |
+|---|---|
+| `init` | Create a private deployment directory (`runtime.json`, `0600` `keys.json`, editable `rules/`) |
+| `doctor` | Pre-flight validator for config, rules, `0600` keys, Redis/Valkey ACL, TLS expiry and upstream decoy route probes |
+| `rules list` / `rules test` | Print active rule pack hash/limits or dry-test HTTP/JA4 metadata offline |
+| `learn` | Generate validated D10 route overrides from a shadow profile using the deployed `--rules-dir` |
+| `shield` | Inline HTTP/TLS reverse proxy (`--tls-cert`/`--tls-key` with `SIGHUP` hot-reload, `--audit-log FILE\|-`, `--console-listen`) |
+| `authorize` | Authorize gateway requests and accept response facts from a separate `/v1/observe` reporter |
+| `remediate` | Async Cloudflare Rules Lists, Nginx `geo`/`map`, CAEP session revocation and Slack/Feishu/webhook dispatcher (`--dry-run` default) |
+| `eval` | Run local TLS verification suite (`--compare` for Shadow vs Challenge-Only vs Enforce, `--json`, `--output FILE`) |
+| `demo` | `--live` for the interactive operator console (`--no-serve` for CI burst), or `--seed 42` for passive replay |
+| `ingest` / `replay` / `serve` | Offline/streaming log ingestion (`canonical`, `nginx`, `envoy`, `nginx_combined`, `aws_alb`, `cloudflare_json`) and blast-radius replay |
+| `bench` | 300k-session synthetic core/end-to-end/saturation benchmark (`--profile`, `--sessions`, `--seed`) |
+| `marker mint` / `verify` | Signed cross-session flow markers (`pkg/marker`) |
+| `version` | Print build version, commit, build time and Go runtime JSON |
+
+Commands return `0` on success, `2` for invalid arguments or input, `3` for failed verification and `1` for other errors.

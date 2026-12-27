@@ -1,81 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 350" width="1200" height="350" role="img" aria-label="Comparison: Shadow vs Challenge-Only PoW vs Trailglass Enforce on 20-page API pagination exfiltration">
-  <defs>
-    <linearGradient id="panel" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#111d2a"/>
-      <stop offset="100%" stop-color="#0b131d"/>
-    </linearGradient>
-    <linearGradient id="winPanel" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#112c2d"/>
-      <stop offset="100%" stop-color="#0b181f"/>
-    </linearGradient>
-  </defs>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 280" width="1200" height="280" role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif">
+  <title id="title">Records returned to the test client</title>
+  <desc id="desc">Shadow and challenge-only each deliver 1,000 records. The client solves proof-of-work on page 6. Enforce delivers 500 records and prevents the remaining 500.</desc>
+  <rect width="1200" height="280" fill="#FAFAF9"/>
+  <text x="48" y="40" font-size="29" font-weight="700" letter-spacing="-0.7" fill="#18181B">Records returned to the test client</text>
+  <text x="1152" y="39" text-anchor="end" font-size="19" fill="#52525B">20 pages × 50 records = 1,000</text>
 
-  <rect width="1200" height="350" rx="16" fill="#080e15"/>
-  <rect x="1" y="1" width="1198" height="348" rx="15" fill="none" stroke="#203142" stroke-width="1.5"/>
-
-  <!-- Header -->
-  <g transform="translate(36, 40)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif">
-    <text x="0" y="0" fill="#eef5fc" font-size="20" font-weight="700">Why Proof-of-Work alone fails against authenticated API draining</text>
-    <text x="0" y="24" fill="#8ea4bb" font-size="13.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Scenario S3 · Authenticated session requests 20 gzip pages × 50 customer records (1,000 total) · trailglass eval --compare</text>
+  <g font-size="19" fill="#18181B">
+    <text x="48" y="93">Shadow <tspan fill="#52525B">(observe only)</tspan></text>
+    <text x="48" y="152">Challenge-only <tspan fill="#52525B">(PoW solved at page 6)</tspan></text>
+    <text x="48" y="211" font-weight="700">Trailglass Enforce <tspan font-weight="400" fill="#52525B">(500-record budget)</tspan></text>
   </g>
-
-  <!-- Card 1: Shadow / WAF Only -->
-  <g transform="translate(36, 92)">
-    <rect width="356" height="218" rx="13" fill="url(#panel)" stroke="#26384b" stroke-width="1.2"/>
-    <text x="22" y="34" fill="#87bbff" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" letter-spacing="1.2">1 · SHADOW / WAF OBSERVE-ONLY</text>
-    <text x="22" y="74" fill="#ff888a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="30" font-weight="700">1,000 / 1,000</text>
-    <text x="22" y="96" fill="#a4b5c8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="13.5">records drained · every request returned 200 OK</text>
-
-    <!-- Progress bar (100% leaked) -->
-    <rect x="22" y="116" width="312" height="14" rx="7" fill="#182534"/>
-    <rect x="22" y="116" width="312" height="14" rx="7" fill="#ff6b72"/>
-
-    <g transform="translate(22, 152)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#9eb2c7">
-      <text x="0" y="0">Origin hits: 20 / 20</text>
-      <text x="0" y="22">HTTP 403 blocks: 0</text>
-      <text x="0" y="44">Session webhook: false</text>
-    </g>
+  <rect x="430" y="76" width="640" height="20" fill="#71717A"/>
+  <rect x="430" y="135" width="640" height="20" fill="#71717A"/>
+  <rect x="430" y="194" width="320" height="20" fill="#087F68"/>
+  <path d="M750 69V221" stroke="#087F68" stroke-width="2"/>
+  <text x="750" y="61" font-size="17" font-weight="700" fill="#087F68" text-anchor="middle">500-record budget</text>
+  <path d="M622 128V161" stroke="#92400E" stroke-width="3"/>
+  <text x="622" y="121" text-anchor="middle" font-size="17" font-weight="700" fill="#92400E">PoW solved</text>
+  <g font-size="22" font-weight="700" text-anchor="end" fill="#18181B">
+    <text x="1152" y="94">1,000</text>
+    <text x="1152" y="153">1,000</text>
+    <text x="1152" y="212" fill="#087F68">500</text>
   </g>
-
-  <!-- Card 2: Challenge-Only (PoW) -->
-  <g transform="translate(422, 92)">
-    <rect width="356" height="218" rx="13" fill="url(#panel)" stroke="#5c4723" stroke-width="1.2"/>
-    <text x="22" y="34" fill="#fac369" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" letter-spacing="1.2">2 · CHALLENGE-ONLY (POW BOT SHIELD)</text>
-    <text x="22" y="74" fill="#ff888a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="30" font-weight="700">1,000 / 1,000</text>
-    <text x="22" y="96" fill="#a4b5c8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="13.5">browser solves PoW on page 6 → drains all 20 pages</text>
-
-    <!-- Progress bar (100% leaked with PoW notch at 30%) -->
-    <rect x="22" y="116" width="312" height="14" rx="7" fill="#182534"/>
-    <rect x="22" y="116" width="312" height="14" rx="7" fill="#f08354"/>
-    <line x1="115" y1="112" x2="115" y2="134" stroke="#fac369" stroke-width="2.5"/>
-
-    <g transform="translate(22, 152)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#9eb2c7">
-      <text x="0" y="0">PoW solved: 1 (pass cookie granted)</text>
-      <text x="0" y="22">HTTP 403 blocks: 0 · Origin hits: 20</text>
-      <text x="0" y="44">Records prevented: 0</text>
-    </g>
-  </g>
-
-  <!-- Card 3: Trailglass Enforce -->
-  <g transform="translate(808, 92)">
-    <rect width="356" height="218" rx="13" fill="url(#winPanel)" stroke="#58e4bf" stroke-width="1.8"/>
-    <text x="22" y="34" fill="#58e4bf" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" letter-spacing="1.2">3 · TRAILGLASS ENFORCE (D10 BREAKER)</text>
-    <text x="22" y="74" fill="#58e4bf" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="30" font-weight="700">500 PROTECTED</text>
-    <text x="22" y="96" fill="#cde6df" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="13.5">budget trips at page 10 · pages 11–20 denied (403)</text>
-
-    <!-- Split Progress bar: 50% delivered, 50% protected -->
-    <rect x="22" y="116" width="312" height="14" rx="7" fill="#143232"/>
-    <rect x="22" y="116" width="156" height="14" rx="7" fill="#fac369"/>
-    <rect x="178" y="116" width="156" height="14" rx="7" fill="#58e4bf"/>
-    <line x1="178" y1="111" x2="178" y2="135" stroke="#ffffff" stroke-width="2.5"/>
-
-    <g transform="translate(22, 152)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#cde6df">
-      <text x="0" y="0">Pages 11–20: HTTP 403 (0 origin hits)</text>
-      <text x="0" y="22">Session revocation webhook: fired ✓</text>
-      <text x="0" y="44">Benign office/CI (S6): 0 / 27 disrupted</text>
-    </g>
-  </g>
-
-  <!-- Footer footnote -->
-  <text x="36" y="332" fill="#6f879e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">Measured locally on loopback TLS harness (trailglass eval --compare). Validate in shadow mode on production traffic before enforcing.</text>
+  <text x="910" y="210" text-anchor="middle" font-size="18" fill="#52525B">500 prevented</text>
+  <path d="M48 233H1152" stroke="#E4E4E7" stroke-width="2"/>
+  <text x="600" y="262" text-anchor="middle" font-size="16" fill="#52525B">Synthetic local TLS experiment (trailglass eval --compare, S3). Test client completes proof-of-work; validate in shadow mode on production traffic.</text>
 </svg>
