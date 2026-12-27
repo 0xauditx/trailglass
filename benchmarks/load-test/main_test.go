@@ -9,6 +9,54 @@ import (
 	"time"
 )
 
+func TestEnforceRecovery(t *testing.T) {
+	// Use the shortest window the production rule compiler accepts. The
+	// fourth admission proves recovery from the third exhausted window.
+	for _, store := range []string{"memory", "file"} {
+		t.Run(store, func(t *testing.T) {
+			o := options{enforceRecovery: true, budgetWindow: time.Second, duration: 3500 * time.Millisecond, concurrency: 4}
+			if store == "file" {
+				o.stateDir = t.TempDir()
+			}
+			out, err := run(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := out.Recovery
+			if out.Store != store || len(out.Results) != 0 || r == nil || r.Recoveries != 3 ||
+				r.ActiveBlocks != 0 || r.Degraded != 0 || r.StoreErrors != 0 || r.SettlementErrors != 0 || r.ObservationDrops != 0 {
+				t.Fatal("incorrect recovery summary", r)
+			}
+			if f := r.Flows[0]; f.OK != 4 || f.OriginHits != 4 || f.Limited < 3 {
+				t.Fatal("incorrect drainer results", f)
+			}
+			for _, f := range r.Flows[1:] {
+				if f.OK < 3 || f.Limited != 0 || f.OriginHits != f.OK {
+					t.Fatal("control traffic disrupted", f)
+				}
+			}
+			if store == "file" {
+				if entries, err := os.ReadDir(o.stateDir); err != nil || len(entries) != 0 {
+					t.Fatal("temporary state left behind", err)
+				}
+			}
+		})
+	}
+}
+
+func TestEnforceRecoveryValidation(t *testing.T) {
+	for _, o := range []options{
+		{concurrency: 2, duration: 4 * time.Second, budgetWindow: time.Second},
+		{concurrency: 3, duration: 3 * time.Second, budgetWindow: time.Second},
+		{concurrency: 3, duration: 4 * time.Second, budgetWindow: 250 * time.Millisecond},
+	} {
+		o.enforceRecovery = true
+		if _, err := run(o); err == nil {
+			t.Fatal("accepted invalid recovery configuration")
+		}
+	}
+}
+
 func TestFileLoad(t *testing.T) {
 	o := options{duration: 150 * time.Millisecond, concurrency: 1, streams: 1, stateDir: t.TempDir()}
 	out, err := run(o)

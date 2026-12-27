@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/0xauditx/trailglass/internal/history"
 	"github.com/0xauditx/trailglass/internal/review"
@@ -32,11 +35,12 @@ func policyCommand(args []string) error {
 	block := f.Bool("fail-on-block", false, "exit 3 on any projected block")
 	challenge := f.Bool("fail-on-challenge", false, "exit 3 on any projected challenge")
 	denial := f.Bool("fail-on-new-denial", false, "exit 3 on newly blocked identities (requires candidate)")
+	routeDenial := f.Bool("fail-on-new-route-denial", false, "exit 3 on newly blocked route/identity pairs (requires --candidate-dir)")
 	complete := f.Bool("require-complete", false, "exit 3 on incomplete coverage")
 	if err := parse(f, args[1:]); err != nil {
 		return err
 	}
-	if o.History == "" || *denial && *candidate == "" {
+	if o.History == "" || (*denial || *routeDenial) && *candidate == "" {
 		return invalid
 	}
 	for _, src := range []struct {
@@ -75,8 +79,9 @@ func policyCommand(args []string) error {
 	if report.Candidate != nil {
 		impact = report.Candidate
 	}
-	if *block && impact.RouteLimited+impact.IdentityBlocked > 0 || *challenge && impact.Challenged > 0 ||
-		*denial && report.NewlyDeniedIdentities > 0 || *complete && !report.Coverage.Complete {
+	if *block && impact.Denials() > 0 || *challenge && impact.Challenged > 0 ||
+		*denial && report.NewlyDeniedIdentities > 0 || *routeDenial && report.NewlyDeniedRouteIdentities > 0 ||
+		*complete && !report.Coverage.Complete {
 		return assertion
 	}
 	return nil
@@ -110,6 +115,7 @@ func reviewText(r review.Report) string {
 	row("Affected identities", func(v review.Impact) int64 { return int64(v.AffectedIdentities) })
 	row("Records permitted", func(v review.Impact) int64 { return v.Records })
 	row("Bytes permitted", func(v review.Impact) int64 { return v.Bytes })
+	affectedRoutes(&w, r.Routes)
 	fmt.Fprintln(&w, "\nPolicy changes")
 	switch {
 	case r.Candidate == nil:
@@ -127,7 +133,8 @@ func reviewText(r review.Report) string {
 	}
 	fmt.Fprintln(&w, "\nExposure trade-off")
 	if r.Candidate != nil {
-		fmt.Fprintf(&w, "  %d newly blocked identities\n  Candidate additionally permits %d records and %d bytes.\n", r.NewlyDeniedIdentities, r.AdditionalRecords, r.AdditionalBytes)
+		fmt.Fprintf(&w, "  %d newly blocked identities\n  %d newly blocked route/identity pairs\n", r.NewlyDeniedIdentities, r.NewlyDeniedRouteIdentities)
+		fmt.Fprintf(&w, "  Candidate additionally permits %d records and %d bytes.\n", r.AdditionalRecords, r.AdditionalBytes)
 	} else {
 		fmt.Fprintln(&w, "  Supply --candidate-dir to compare exposure.")
 	}
@@ -140,8 +147,50 @@ func reviewText(r review.Report) string {
 		for _, reason := range c.Reasons {
 			fmt.Fprintln(&w, "  ·", strings.ReplaceAll(reason, "_", " "))
 		}
+		if slices.Contains(c.Reasons, "unresolved_route_override") {
+			fmt.Fprintln(&w, "  Set --route-templates on init or shield, or supply --routes to review.")
+		}
 	}
 	fmt.Fprintf(&w, "  %d dropped events   %d unmapped requests   %d missing responses\n", c.Dropped, c.Unmapped, c.Missing)
 	fmt.Fprintln(&w, "\nDry run only. No policy or live state changed.")
 	return w.String()
+}
+
+func affectedRoutes(w *strings.Builder, routes []review.RouteImpact) {
+	fmt.Fprintln(w, "\nAffected routes")
+	const row = "  %-27s %8s %9s %11s %13s\n"
+	shown := 0
+	for _, route := range routes {
+		base, candidate := route.Baseline, route.Candidate
+		if base.Denials() == 0 && (candidate == nil || *candidate == base) {
+			continue
+		}
+		if shown == 10 {
+			fmt.Fprintln(w, "  Showing 10 affected routes. Use --json for the full list.")
+			return
+		}
+		if shown == 0 {
+			fmt.Fprintln(w, "  Denials by policy, newly denied identities and extra permitted records")
+			fmt.Fprintf(w, row, "Route", "Baseline", "Candidate", "New IDs", "Extra records")
+		}
+		label := route.RouteTemplate
+		if route.MappingSource == history.Unmapped {
+			label += " " + route.RouteID[:min(12, len(route.RouteID))]
+		}
+		if utf8.RuneCountInString(label) > 27 {
+			fmt.Fprintf(w, "  %s\n", label)
+			label = ""
+		}
+		denials, newly, extra := "-", "-", "-"
+		if candidate != nil {
+			denials = strconv.Itoa(candidate.Denials())
+			newly = strconv.Itoa(route.NewlyDeniedIdentities)
+			extra = strconv.FormatInt(route.AdditionalRecords, 10)
+		}
+		fmt.Fprintf(w, row, label, strconv.Itoa(base.Denials()), denials, newly, extra)
+		shown++
+	}
+	if shown == 0 {
+		fmt.Fprintln(w, "  No denials or changes.")
+	}
 }

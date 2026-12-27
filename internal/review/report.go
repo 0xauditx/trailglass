@@ -3,6 +3,7 @@
 package review
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -13,15 +14,44 @@ import (
 )
 
 type Report struct {
-	Version               string   `json:"schema_version"`
-	Observed              Observed `json:"observed"`
-	Baseline              Impact   `json:"baseline"`
-	Candidate             *Impact  `json:"candidate,omitempty"`
-	Changes               []Change `json:"policy_changes"`
-	NewlyDeniedIdentities int      `json:"newly_denied_identities"`
-	AdditionalRecords     int64    `json:"additional_records_permitted"`
-	AdditionalBytes       int64    `json:"additional_bytes_permitted"`
-	Coverage              Coverage `json:"coverage"`
+	Version                    string        `json:"schema_version"`
+	Observed                   Observed      `json:"observed"`
+	Baseline                   Impact        `json:"baseline"`
+	Candidate                  *Impact       `json:"candidate,omitempty"`
+	Changes                    []Change      `json:"policy_changes"`
+	NewlyDeniedIdentities      int           `json:"newly_denied_identities"`
+	NewlyDeniedRouteIdentities int           `json:"newly_denied_route_identities"`
+	Routes                     []RouteImpact `json:"routes"`
+	AdditionalRecords          int64         `json:"additional_records_permitted"`
+	AdditionalBytes            int64         `json:"additional_bytes_permitted"`
+	Coverage                   Coverage      `json:"coverage"`
+}
+
+type RouteImpact struct {
+	RouteID               string  `json:"route_id"`
+	RouteTemplate         string  `json:"route_template"`
+	MappingSource         string  `json:"mapping_source"`
+	ObservedRequests      int     `json:"observed_requests"`
+	Baseline              Impact  `json:"baseline"`
+	Candidate             *Impact `json:"candidate,omitempty"`
+	NewlyDeniedIdentities int     `json:"newly_denied_identities"`
+	AdditionalRecords     int64   `json:"additional_records_permitted"`
+	AdditionalBytes       int64   `json:"additional_bytes_permitted"`
+}
+
+func (m Impact) Denials() int { return m.RouteLimited + m.IdentityBlocked }
+
+func (r RouteImpact) peakDenials() int {
+	if r.Candidate == nil {
+		return r.Baseline.Denials()
+	}
+	return max(r.Baseline.Denials(), r.Candidate.Denials())
+}
+
+func compareRoutes(a, b RouteImpact) int {
+	return cmp.Or(cmp.Compare(b.peakDenials(), a.peakDenials()),
+		cmp.Compare(b.NewlyDeniedIdentities, a.NewlyDeniedIdentities),
+		cmp.Compare(a.RouteTemplate, b.RouteTemplate), cmp.Compare(a.RouteID, b.RouteID))
 }
 
 type Observed struct {

@@ -82,7 +82,13 @@ func preflight(path string, probe bool) []doctorCheck {
 	defer clear(data)
 	r, err := config.LoadRuntime(bytes.NewReader(data))
 	if err != nil || !validRuntime(r) {
-		return []doctorCheck{{"runtime_config", fail, "invalid runtime configuration"}}
+		checks := []doctorCheck{{"runtime_config", fail, "invalid runtime configuration"}}
+		// LoadRuntime rejects invalid history settings before returning a config.
+		raw := config.DefaultRuntime()
+		if json.Unmarshal(data, &raw) == nil && !raw.ValidHistory() {
+			checks = append(checks, checkBudgetHistory(raw, nil))
+		}
+		return checks
 	}
 	edge, err := edgeConfig(r)
 	if err != nil {
@@ -110,7 +116,66 @@ func preflight(path string, probe bool) []doctorCheck {
 	if len(warnings) > 0 {
 		posture.Status, posture.Message = warn, strings.Join(warnings, ", ")
 	}
-	return append(checks, checkAuditLog(r.AuditLog), checkMetricsListener(r), checkStoreTLS(r), checkExemptions(pack), posture)
+	return append(checks, checkAuditLog(r.AuditLog), checkMetricsListener(r), checkStoreTLS(r),
+		checkExemptions(pack), checkBudgetHistory(r, pack), checkBudgetPosture(r, pack), posture)
+}
+
+func checkBudgetHistory(r config.RuntimeConfig, pack *rules.Snapshot) doctorCheck {
+	const name = "budget_history"
+	if !r.ValidHistory() {
+		return doctorCheck{name, fail, "invalid budget_history_dir or budget_history_max_bytes (64 MiB to 1 TiB)"}
+	}
+	if r.BudgetHistoryDir == "" {
+		return doctorCheck{name, pass, "budget history disabled"}
+	}
+	if !validRouteTemplates(r.RouteTemplates) {
+		return doctorCheck{name, fail, "invalid route_templates for budget history"}
+	}
+	dir := filepath.Clean(r.BudgetHistoryDir)
+	info, err := os.Lstat(dir)
+	message := "private writable budget history directory (0700)"
+	if errors.Is(err, os.ErrNotExist) {
+		dir = filepath.Dir(dir)
+		info, err = os.Stat(dir)
+		if err != nil || !info.IsDir() || info.Mode().Perm()&0222 == 0 {
+			return doctorCheck{name, fail, "budget history parent must be an existing writable directory"}
+		}
+		message = "writable parent for a new private budget history directory"
+	} else if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		return doctorCheck{name, fail, "budget history requires a non-symlink directory with mode 0700"}
+	}
+	tmp, err := os.CreateTemp(dir, ".doctor-*")
+	if err != nil || errors.Join(tmp.Close(), os.Remove(tmp.Name())) != nil {
+		return doctorCheck{name, fail, "cannot create and remove a file in the budget history directory or parent"}
+	}
+	if len(r.RouteTemplates) == 0 && pack != nil && len(pack.Behaviors().ExfilBudget.RouteOverrides) == 0 {
+		return doctorCheck{name, warn, "set explicit route_templates before capture to review learned overrides without unresolved_route_override"}
+	}
+	return doctorCheck{name, pass, message}
+}
+
+func checkBudgetPosture(r config.RuntimeConfig, pack *rules.Snapshot) doctorCheck {
+	const name = "budget_posture"
+	if pack == nil {
+		return doctorCheck{name, fail, "cannot check export budgets until rule packs are valid"}
+	}
+	b := pack.Behaviors().ExfilBudget
+	var chain []string
+	if r.SessionCookie != "" || r.SessionHeader != "" && len(r.TrustedProxies) > 0 {
+		chain = append(chain, "session")
+	}
+	if len(r.CredentialHeaders) > 0 {
+		chain = append(chain, "credential")
+	}
+	chain = append(chain, "fingerprint_net")
+	message := fmt.Sprintf("block_scope=%s api_warning=%s identity=%s", b.BlockScope, b.APIWarning, strings.Join(chain, " → "))
+	switch {
+	case r.SessionCookie == "" && len(r.CredentialHeaders) == 0:
+		return doctorCheck{name, warn, message + " — clients behind shared NAT may share a budget. Configure credential_headers or session_cookie."}
+	case r.Mode == "enforce" && b.BlockScope == "identity" && b.APIWarning == "pow" && len(r.CredentialHeaders) > 0 && r.SessionCookie == "":
+		return doctorCheck{name, warn, message + " — credential-only API clients may face proof-of-work challenges and cross-route blocks. Consider --preset api."}
+	}
+	return doctorCheck{name, pass, message}
 }
 
 func checkAuditLog(path string) doctorCheck {

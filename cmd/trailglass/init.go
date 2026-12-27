@@ -12,9 +12,12 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/0xauditx/trailglass/internal/config"
 	"github.com/0xauditx/trailglass/internal/enforce"
@@ -80,6 +83,31 @@ func explicitFlags(f *flag.FlagSet) map[string]bool {
 	return set
 }
 
+// Explicit labels must be clean paths that the history writer can retain.
+func validRouteTemplates(templates []string) bool {
+	seen := make(map[string]bool)
+	for _, route := range templates {
+		if seen[route] || len(route) > 1024 || !utf8.ValidString(route) || !strings.HasPrefix(route, "/") ||
+			path.Clean(route) != route || strings.ContainsAny(route, "?#%@\\") ||
+			strings.IndexFunc(route, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) >= 0 {
+			return false
+		}
+		seen[route] = true
+		for part := range strings.SplitSeq(route, "/") {
+			if _, err := netip.ParseAddr(strings.Trim(part, "[]")); err == nil {
+				return false
+			}
+			if _, err := netip.ParseAddrPort(part); err == nil {
+				return false
+			}
+			if strings.ContainsAny(part, "{}") && (len(part) < 3 || part[0] != '{' || part[len(part)-1] != '}' || strings.ContainsAny(part[1:len(part)-1], "{}")) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func initCommand(args []string) error {
 	f := flags("init")
 	r := config.DefaultRuntime()
@@ -92,6 +120,7 @@ func initCommand(args []string) error {
 	f.StringVar(&r.Tenant, "tenant", "production", "tenant reference")
 	f.StringVar(&r.Mode, "mode", r.Mode, "shadow | challenge | enforce")
 	f.StringVar(&r.AuditLog, "audit-log", "", "decision JSONL file or - for stdout")
+	f.StringVar(&r.BudgetHistoryDir, "budget-history-dir", "", "private directory for opt-in D10 history")
 	f.StringVar(&r.StoreURL, "store-url", "", "redis:// or rediss:// endpoint")
 	f.StringVar(&r.StoreURLFile, "store-url-file", "", "file containing the Redis state URL")
 	f.IntVar(&r.StorePoolSize, "store-pool-size", 0, "Redis connection limit (1..128, 0 selects 8)")
@@ -111,6 +140,7 @@ func initCommand(args []string) error {
 		r.CredentialHeaders, err = config.NormalizeCredentialHeaders(split(value))
 		return err
 	})
+	templates := f.String("route-templates", "", "comma-separated route templates with optional {id} placeholders")
 	graphql := f.String("graphql-paths", "", "comma-separated exact GraphQL paths")
 	mcp := f.String("mcp-paths", "", "comma-separated exact MCP paths")
 	trusted := f.String("trusted-proxies", "", "comma-separated trusted gateway CIDRs")
@@ -134,11 +164,14 @@ func initCommand(args []string) error {
 	default:
 		return invalid
 	}
-	if *out == "" || r.Upstream == "" || r.Listen == "" || !validRuntime(r) || !r.ValidStoreSource() {
+	if *out == "" || r.Upstream == "" || r.Listen == "" || !validRuntime(r) || !r.ValidStoreSource() || !r.ValidHistory() {
 		return invalid
 	}
 	if addr := r.MetricsListen; addr != "" && (!validListener(addr) || addr == r.Listen || addr == r.ConsoleListen) {
 		return invalid
+	}
+	if *templates != "" {
+		r.RouteTemplates = split(*templates)
 	}
 	if *graphql != "" {
 		r.GraphQLPaths = split(*graphql)
@@ -151,8 +184,9 @@ func initCommand(args []string) error {
 			r.TrustedProxies = append(r.TrustedProxies, strings.TrimSpace(cidr))
 		}
 	}
-	if _, err := edgeConfig(r); err != nil {
-		return err
+	edge, err := edgeConfig(r)
+	if err != nil || !validRouteTemplates(edge.Templates) {
+		return invalid
 	}
 	mode := os.FileMode(0644)
 	if r.StoreURL != "" {
@@ -171,6 +205,20 @@ func initCommand(args []string) error {
 	}
 	r.StateDir = filepath.Join(dir, "state")
 	r.RulesDir = filepath.Join(dir, "rules")
+	if r.BudgetHistoryDir != "" {
+		r.BudgetHistoryDir, err = filepath.Abs(r.BudgetHistoryDir)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, r.BudgetHistoryDir)
+		if err != nil {
+			return err
+		}
+		switch first, _, _ := strings.Cut(rel, string(filepath.Separator)); first {
+		case ".", "state", "rules", "runtime.json":
+			return invalid
+		}
+	}
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err
@@ -208,6 +256,14 @@ func initCommand(args []string) error {
 	}
 	if err != io.EOF {
 		return fmt.Errorf("%w: output directory must be empty", invalid)
+	}
+	if r.BudgetHistoryDir != "" {
+		if err = os.MkdirAll(r.BudgetHistoryDir, 0700); err != nil {
+			return err
+		}
+		if info, err := os.Lstat(r.BudgetHistoryDir); err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+			return fmt.Errorf("%w: budget history requires a private non-symlink directory (0700)", invalid)
+		}
 	}
 	if err = os.Mkdir(r.StateDir, 0700); err != nil {
 		return err

@@ -351,6 +351,12 @@ func validateReview(t *testing.T, raw []byte) review.Report {
 		}
 	}
 	check(doc, value)
+	// Keep older 1.0 reports valid, but always emit route fields on new runs.
+	for _, key := range []string{"routes", "newly_denied_route_identities"} {
+		if _, ok := value.(map[string]any)[key]; !ok {
+			t.Fatal("missing route field", key)
+		}
+	}
 	return report
 }
 
@@ -429,14 +435,16 @@ func TestPolicyReviewSchemaAndGates(t *testing.T) {
 	}
 	args := []string{"policy", "review", "--history", dir}
 	out, _ := runCLI(t, 0, append(args, "--json")...)
-	if r := validateReview(t, []byte(out)); r.Candidate != nil || r.Baseline.Allowed != 6 {
+	if r := validateReview(t, []byte(out)); r.Candidate != nil || r.Baseline.Allowed != 6 || len(r.Routes) != 2 || r.Routes[0].Candidate != nil {
 		t.Fatal(r)
 	}
+	runCLI(t, 2, append(args, "--fail-on-new-route-denial")...)
 	args = append(args, "--candidate-dir", candidate, "--base-dir", t.TempDir(), "--routes", filepath.Join(dir, "routes.json"))
-	for _, gate := range []string{"--fail-on-block", "--fail-on-challenge", "--fail-on-new-denial", "--require-complete"} {
+	for _, gate := range []string{"--fail-on-block", "--fail-on-challenge", "--fail-on-new-denial", "--fail-on-new-route-denial", "--require-complete"} {
 		out, _ := runCLI(t, 3, append(args, "--json", gate)...)
 		r := validateReview(t, []byte(out))
 		if r.Candidate == nil || r.Candidate.Challenged != 3 || r.Candidate.IdentityBlocked != 1 || r.NewlyDeniedIdentities != 1 || r.Coverage.Complete ||
+			r.NewlyDeniedRouteIdentities != 1 || len(r.Routes) != 2 || r.Routes[0].RouteTemplate != "/api/new" || r.Routes[0].Candidate.IdentityBlocked != 1 ||
 			r.Coverage.Dropped != 1 || r.Coverage.Missing != 1 || r.Coverage.Unmapped != 1 || !slices.Contains(r.Coverage.Reasons, "unresolved_route_override") {
 			t.Fatal(gate, r)
 		}
@@ -444,7 +452,8 @@ func TestPolicyReviewSchemaAndGates(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "report")
 	runCLI(t, 3, append(args, "--require-complete", "--output", file)...)
 	text, err := os.ReadFile(file)
-	if err != nil || !strings.Contains(string(text), "Dry run only") {
+	if err != nil || !strings.Contains(string(text), "Dry run only") || !strings.Contains(string(text), "Affected routes") ||
+		!strings.Contains(string(text), "--route-templates") || !strings.Contains(string(text), "--routes") {
 		t.Fatal("missing text report")
 	}
 	for line := range strings.Lines(string(text)) {

@@ -3,6 +3,7 @@ package review
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -64,6 +65,75 @@ func TestReviewUnmappedIndependentAndRawFacts(t *testing.T) {
 	if err != nil || !report.Coverage.Complete || report.Coverage.Unmapped != 4 || report.Baseline.Allowed != 3 ||
 		report.Baseline.Challenged != 1 || report.Baseline.Records != 750 || report.Observed.Records != 1750 {
 		t.Fatal(report, err)
+	}
+	if len(report.Routes) != 2 || report.Routes[0].RouteID >= report.Routes[1].RouteID {
+		t.Fatal("unmapped routes merged or unordered", report.Routes)
+	}
+	for _, r := range report.Routes {
+		if r.RouteTemplate != history.Unmapped || r.MappingSource != history.Unmapped || r.ObservedRequests != 2 || r.Candidate != nil {
+			t.Fatal(r)
+		}
+	}
+}
+
+func TestNewDenialOnSecondRoute(t *testing.T) {
+	policy := func(block int) *rules.Snapshot {
+		t.Helper()
+		raw, err := embedded.Builtin.ReadFile("behaviors.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := strings.NewReplacer(
+			`"d10_exfil_budget": {`, `"d10_exfil_budget": {"block_scope":"route","api_warning":"observe",`,
+			`"challenge_records": 250`, `"challenge_records": 1`,
+			`"block_records": 500`, fmt.Sprintf(`"block_records": %d`, block),
+		).Replace(string(raw))
+		dir := t.TempDir()
+		if err = os.WriteFile(filepath.Join(dir, "behaviors.json"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		pack, err := rules.Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pack
+	}
+	base, candidate := policy(4), policy(2)
+	dir := filepath.Join(t.TempDir(), "history")
+	w, err := history.Open(history.Options{Dir: dir, Rules: base, Mode: enforce.ModeShadow,
+		PlanTTL: time.Minute, Templates: []string{"/api/customers", "/api/orders"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := enforce.Target{Tenant: "test", Scope: enforce.ScopeCredential, Ref: "K"}
+	d := enforce.DecisionRecord{Mode: enforce.ModeShadow, Action: enforce.ActionAllow}
+	for i, route := range []string{"/api/customers", "/api/customers", "/api/orders", "/api/orders", "/api/orders"} {
+		id := strconv.Itoa(i)
+		n := []int{4, 1, 2, 1, 1}[i]
+		w.Admit(id, client, route, budget.Facts{Method: "GET", API: true, Eligible: true}, false, true, base, d)
+		w.Reserve(id, true, d)
+		w.Settle(id, n, true)
+		w.Observe(id, history.Response{Status: 200, Records: n, Bytes: int64(n * 10)})
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Run(Options{History: dir, Candidate: candidate})
+	if err != nil || !r.Coverage.Complete || len(r.Routes) != 2 || r.NewlyDeniedIdentities != 0 || r.NewlyDeniedRouteIdentities != 1 {
+		t.Fatal(r, err)
+	}
+	orders, customers := r.Routes[0], r.Routes[1]
+	if orders.RouteTemplate != "/api/orders" || orders.MappingSource != history.Template || orders.ObservedRequests != 3 ||
+		orders.Baseline.Allowed != 3 || orders.Baseline.RouteLimited != 0 || orders.Candidate.RouteLimited != 2 ||
+		orders.Candidate.AffectedIdentities != 1 || orders.NewlyDeniedIdentities != 1 || orders.Candidate.Records != 2 ||
+		customers.RouteTemplate != "/api/customers" || customers.Baseline.RouteLimited != 1 ||
+		customers.Candidate.RouteLimited != 1 || customers.NewlyDeniedIdentities != 0 {
+		t.Fatal(r.Routes)
+	}
+	reverse, err := Run(Options{History: dir, Base: candidate, Candidate: base})
+	if err != nil || reverse.NewlyDeniedRouteIdentities != 0 || reverse.Routes[0].RouteID != orders.RouteID ||
+		reverse.Routes[0].AdditionalRecords != 2 || reverse.Routes[0].AdditionalBytes != 20 || reverse.Routes[1].AdditionalRecords != 0 {
+		t.Fatal(reverse, err)
 	}
 }
 
