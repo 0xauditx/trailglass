@@ -37,7 +37,7 @@ services:
       - shield-state:/state
 
   trailglass:
-    image: "${TRAILGLASS_IMAGE:-ghcr.io/0xauditx/trailglass:6.2.0}"
+    image: "${TRAILGLASS_IMAGE:-ghcr.io/0xauditx/trailglass:6.3.0}"
     entrypoint: ["/trailglass"]
     command: ["shield", "--runtime-config", "/etc/trailglass/runtime.json"]
     restart: unless-stopped

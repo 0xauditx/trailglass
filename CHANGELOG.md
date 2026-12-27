@@ -2,6 +2,26 @@
 
 This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). It highlights user-visible changes and upgrade decisions. Release dates follow the repository’s Git tags.
 
+## v6.3.0 — 2026-12-27
+
+### Added
+
+- `GET /api/live/budgets` on the loopback console backed by an independent, bounded, zero-allocation-when-disabled rolling observation view reporting uncapped observed records, bytes, inspection quality and last decision per route and client.
+- `trailglass_live_would_block_total` and `trailglass_live_would_challenge_total` Prometheus metrics plus `would_challenge` in live snapshots.
+- Calm 80-column stderr startup summary for `trailglass shield` showing active mode, bound listeners, identity correlation (with explicit `--credential-headers default` guidance) and default budget limits.
+- Dual light and dark editorial SVG diagrams (`hero-banner`, `architecture`, `exfil-comparison`) with `<source srcset>` validation in `scripts/check_links.py`.
+
+### Changed
+
+- Redesigned the live operator console (`internal/console/live.html`) with automatic light/dark monochrome styling, export-budget-first layout, explicit revision-safe mode-change confirmation and unified demo metrics.
+- Focused `README.md` around real-upstream shadow onboarding while moving full gateway matrices, rollout runbooks and supply-chain verification into `docs/integration.md`.
+- Reformatted `trailglass rules list` to display configured byte limits and fit 80-column terminals cleanly, moved `demo --live --once` out of global `init()` argument rewriting, and unified the one-shot pagination demo to 500 / 1,000 records.
+
+### Fixed
+
+- Fixed Shadow mode visibility in the live console: the default `Interventions` stream filter now displays `would_block` and `would_challenge` decisions alongside enforced actions, and evidence details show both actual and enforce-mode actions.
+- Removed the duplicate browser-side policy recommendation calculator so `trailglass learn` remains the single validated source of candidate `route_overrides`.
+
 ## v6.2.0 — 2026-12-27
 
 ### Added

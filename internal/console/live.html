@@ -67,7 +67,7 @@ main{padding:32px 0;display:grid;gap:22px;grid-template-columns:minmax(0,1fr)}
 .badge.muted{padding-inline:0;font-weight:500}
 .warning{border-radius:6px;padding:9px 12px;font-size:13px}
 .table,#stream{overflow:auto;scrollbar-width:thin;max-height:346px}
-.budget .table{max-height:440px}
+.budget .table{max-height:336px}
 table{width:100%;border-spacing:0;text-align:left;font-size:12px}
 th,td{padding:12px var(--pad);border-top:1px solid var(--border)}
 th{position:sticky;top:0;z-index:1;background:var(--surface-2);font:550 12px/1.4 system-ui,sans-serif;white-space:nowrap;padding-block:10px}
@@ -75,9 +75,9 @@ th{position:sticky;top:0;z-index:1;background:var(--surface-2);font:550 12px/1.4
 td{overflow-wrap:anywhere}
 td:last-child,th:last-child{text-align:right}
 td.route{width:32%;min-width:calc(43ch + 2 * var(--pad));font-weight:550}
-.budget td{padding-block:17px;font-size:13px}
+.budget td{padding-block:13px;font-size:13px}
 .budget td.route{width:31%}
-.budget td:nth-child(2){width:22%}
+.budget td:nth-child(2){width:24%;white-space:nowrap}
 .budget td:nth-child(3){min-width:19ch}
 .budget td:nth-child(4){min-width:14ch}
 .budget td:last-child{white-space:nowrap}
@@ -607,7 +607,9 @@ function budgetRow(r){
  if(r.truncated_responses)inspection.append(el('small',fmt(r.truncated_responses)+' partial','amber'));
  if(r.skipped_responses)inspection.append(el('small',fmt(r.skipped_responses)+' skipped','amber'));
  last.append(decisionBadge(r.last_decision,false,blocked));
- tr.append(el('td',r.route_template,'route'),el('td',title(r.scope)+' · '+r.client_ref),observed,volume,inspection,last);
+ const client=el('td',title(r.scope)+' · '+short(r.client_ref));
+ client.title=r.client_ref;
+ tr.append(el('td',r.route_template,'route'),client,observed,volume,inspection,last);
  labelCells(tr,'budgets');
  return tr;
 }
