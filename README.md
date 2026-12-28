@@ -60,17 +60,17 @@ sequenceDiagram
     participant O as Origin API
 
     C->>S: GET /api/customers?page=10
-    S->>O: Reserve 50 records & forward
+    S->>O: Reserve 50 & forward
     O-->>S: 200 OK (50 records)
-    S-->>C: Stream response (500 / 500 settled)
+    S-->>C: Stream response (500 / 500)
 
     C->>S: GET /api/customers?page=11
-    S-->>C: 429 Too Many Requests + Retry-After (0 origin hits)
+    S-->>C: 429 + Retry-After (0 origin hits)
 
     C->>S: GET /api/orders
-    S->>O: Forward (route-scoped limit)
+    S->>O: Forward (other route)
     O-->>S: 200 OK
-    S-->>C: 200 OK (same API key unaffected)
+    S-->>C: 200 OK (same key unaffected)
 ```
 
 Responses stream directly to the client without buffering full bodies: Trailglass inspects a bounded **64 KiB** prefix (up to **256 KiB** expanded for gzip) to count records, releases the buffer immediately on long streams, and meters wire bytes to EOF. See the [architecture guide](docs/architecture.md#d10-admission-and-settlement).
@@ -174,7 +174,7 @@ Run inline as a reverse proxy (`shield`), embed as Go middleware, or deploy as a
 
 | Integration | Records | Bytes | Request & MCP | Mode |
 | :--- | :---: | :---: | :---: | :--- |
-| **Shield proxy** (`trailglass shield`) | Full | Full | Full | Drop-in inline proxy |
+| **Shield proxy** | Full | Full | Full | Drop-in inline proxy (`shield`) |
 | **Go middleware** ([example](examples/middleware-go)) | Full | Full | Full | In-process Go HTTP |
 | **Envoy** ([example](examples/envoy)) | — | Full | Full | `ext_authz` + Lua |
 | **Nginx / Traefik** ([Nginx](examples/nginx), [Traefik](examples/traefik)) | Callback | Callback | Full | Request-only or `/v1/observe` |
