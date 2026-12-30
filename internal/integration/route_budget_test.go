@@ -280,33 +280,38 @@ func TestMCPRouteBudgetAndAllowance(t *testing.T) {
 		return resp.Header
 	}
 	call("a", catalogCall, 200)
-	if h := call("a", strings.Replace(catalogCall, "read_catalog", "read_orders", 1), 429); h.Get("Retry-After") == "" || h.Get("X-Trailglass-Budget-Unit") != "records" || hits.Load() != 1 {
-		t.Fatal("denial did not isolate the HTTP route", h, hits.Load())
+	if h := call("a", catalogCall, 429); h.Get("Retry-After") == "" || h.Get("X-Trailglass-Budget-Unit") != "records" || hits.Load() != 1 {
+		t.Fatal("denial did not isolate the tool", h, hits.Load())
 	}
 	if c.Snapshot().Counters["d10_records_inspected"] != 500 {
 		t.Fatal("incorrect export total")
 	}
 	b := c.Budgets()
-	if len(b.Rows) != 1 || !b.Rows[0].CanAllow || b.Rows[0].RecordsObserved != 500 {
+	if len(b.Rows) != 1 || b.Rows[0].RouteTemplate != "/mcp/tool/read_catalog" || !b.Rows[0].CanAllow || b.Rows[0].RecordsObserved != 500 {
 		t.Fatal(b)
 	}
+	orders := strings.Replace(catalogCall, "read_catalog", "read_orders", 1)
+	call("a", orders, 200)
+	call("a", orders, 429)
 	call("b", catalogCall, 200)
 	expectHTTP(t, s, "GET", "/api/orders", "", map[string]string{"X-API-Key": "a"}, 200)
-	a, err := c.CreateRouteAllowance("local", b.RulesHash, b.Rows[0].ClientRef, "/mcp", "incident_review", time.Minute)
+	a, err := c.CreateRouteAllowance("local", b.RulesHash, b.Rows[0].ClientRef, "/mcp/tool/read_catalog", "incident_review", time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
 	call("a", catalogCall, 200)
+	call("a", orders, 429)
+	call("a", catalogCall, 200)
 	batch := "[" + strings.Repeat(catalogCall+",", 20) + catalogCall + "]"
 	call("a", batch, 403)
-	if hits.Load() != 4 || c.Snapshot().DetectorHits["D11"] != 1 {
+	if hits.Load() != 6 || c.Snapshot().DetectorHits["D11"] != 1 {
 		t.Fatal("D11 did not remain active", hits.Load())
 	}
 	if _, err := c.RevokeRouteAllowance("local", a.AllowanceID); err != nil {
 		t.Fatal(err)
 	}
 	call("a", catalogCall, 429)
-	if m := c.MetricsSnapshot(); m.D10SettlementErrors != 0 || m.Degraded != 0 || m.RouteAllowanceHits != 2 || hits.Load() != 4 {
+	if m := c.MetricsSnapshot(); m.D10SettlementErrors != 0 || m.Degraded != 0 || m.RouteAllowanceHits != 2 || hits.Load() != 6 {
 		t.Fatal(m)
 	}
 }

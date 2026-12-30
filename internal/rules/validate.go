@@ -59,6 +59,8 @@ type MCPGuard struct {
 // Keep the shared pattern lists immutable across copies of a rule snapshot.
 type ToolPatterns struct{ values []string }
 
+func (p ToolPatterns) String() string { return strings.Join(p.values, ",") }
+
 func (p ToolPatterns) MarshalJSON() ([]byte, error) { return json.Marshal(p.values) }
 
 func (p *ToolPatterns) UnmarshalJSON(data []byte) error {

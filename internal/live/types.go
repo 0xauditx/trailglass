@@ -2,6 +2,8 @@
 package live
 
 import (
+	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/0xauditx/trailglass/internal/config"
@@ -22,6 +24,8 @@ type RequestFacts struct {
 	pack                 *rules.Snapshot
 	admittedMode         enforce.Mode
 	routeAllowanceID     string
+	mcpBaseRoute         string
+	mcpControl           bool
 	GraphQLRoute         bool          `json:"-"`
 	PathHash             uint64        `json:"path_hash"`
 	ToolFamily           string        `json:"tool_family"`
@@ -82,6 +86,8 @@ type ResponseFacts struct {
 	ja4                   string
 	paginationStep        string
 	excludeProfile        bool
+	mcpBaseRoute          string
+	mcpControl            bool
 	PathHash              uint64        `json:"path_hash"`
 	BytesObserved         int64         `json:"bytes_observed"`
 	RecordCount           int           `json:"record_count"`
@@ -176,10 +182,38 @@ type Options struct {
 	OnAction func(Decision)
 }
 
+// Generic fact exports retain the HTTP template. The validated tool label
+// belongs only in the budget, profile and allowance views.
+func (f RequestFacts) MarshalJSON() ([]byte, error) {
+	type wire RequestFacts
+	if f.mcpBaseRoute != "" {
+		f.RouteTemplate = f.mcpBaseRoute
+	}
+	return json.Marshal(wire(f))
+}
+
+func (f ResponseFacts) MarshalJSON() ([]byte, error) {
+	type wire ResponseFacts
+	if f.mcpBaseRoute != "" {
+		f.RouteTemplate = f.mcpBaseRoute
+	}
+	return json.Marshal(wire(f))
+}
+
 // SetRequestSignals copies the bounded inspection result used by both the edge and rules test.
 func (f *RequestFacts) SetRequestSignals(hints inspect.RequestSignals) {
+	if f.mcpBaseRoute != "" {
+		f.RouteTemplate, f.mcpBaseRoute = f.mcpBaseRoute, ""
+	}
+	if tool := hints.MCPSingleTool; tool != "" && f.RouteTemplate != "" {
+		route := strings.TrimSuffix(f.RouteTemplate, "/") + "/tool/" + tool
+		if budgetTemplate(route) {
+			f.mcpBaseRoute, f.RouteTemplate = f.RouteTemplate, route
+		}
+	}
 	f.PaginationStep, f.PageSize = hints.PaginationStep, hints.PageSize
 	f.GraphQLIntrospection, f.GraphQLAliases = hints.GraphQLIntrospection, hints.GraphQLAliases
+	f.mcpControl = hints.MCPControl
 	f.MCPDetected, f.MCPBatchSize, f.MCPTruncated = hints.MCPDetected, hints.MCPBatchSize, hints.MCPTruncated
 	f.MCPToolCalls, f.MCPEnumCalls, f.MCPResourceReads = hints.MCPToolCalls, hints.MCPEnumCalls, hints.MCPResourceReads
 	f.MCPToolNames, f.MCPToolCounts = hints.MCPToolNames, hints.MCPToolCounts
@@ -188,6 +222,7 @@ func (f *RequestFacts) SetRequestSignals(hints inspect.RequestSignals) {
 
 func (f RequestFacts) Response() ResponseFacts {
 	return ResponseFacts{
+		mcpBaseRoute: f.mcpBaseRoute, mcpControl: f.mcpControl,
 		ExemptionID: f.ExemptionID, ExemptDetectors: f.ExemptDetectors,
 		ja4: f.JA4, paginationStep: f.PaginationStep, excludeProfile: f.IsDecoyRoute || f.HoneyKeyValid || f.MarkerValid || f.GraphQLIntrospection,
 		PathHash: f.PathHash, ReservedCost: f.ReservedCost, BudgetRouteKey: f.BudgetRouteKey, BudgetWindow: f.BudgetWindow,

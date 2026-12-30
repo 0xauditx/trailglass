@@ -116,7 +116,7 @@ func driveReview(t *testing.T, pack *rules.Snapshot, mode enforce.Mode, dir stri
 		fmt.Fprint(w, rows)
 	}))
 	defer origin.Close()
-	templates := []string{"/mcp", "/api/items", "/api/pages", "/api/other", "/api/exempt"}
+	templates := []string{"/mcp", "/mcp/tool/read_catalog", "/api/items", "/api/pages", "/api/other", "/api/exempt"}
 	db := store.NewMemory(128)
 	defer db.Close()
 	cfg := config.Default()
@@ -240,7 +240,7 @@ func TestPolicyReviewDifferential(t *testing.T) {
 	var firstTool string
 	var reserved, settled bool
 	if err := history.Read(dir, "", func(history.Header) {}, func(e history.Event) error {
-		if e.Request != nil && e.Request.Route == "/mcp" && firstTool == "" {
+		if e.Request != nil && e.Request.Route == "/mcp/tool/read_catalog" && firstTool == "" {
 			if !e.Request.MCPExport || e.Request.Method != "POST" {
 				return fmt.Errorf("missing MCP export facts")
 			}
@@ -314,6 +314,9 @@ func checkLiveRegression(t *testing.T, report review.Report, base, candidate []d
 		path, _, _ := strings.Cut(step.path, "?")
 		if strings.HasPrefix(path, "/api/special/") {
 			path = "/api/special/"
+		}
+		if path == "/mcp" {
+			path = "/mcp/tool/read_catalog"
 		}
 		k := pair{path, step.client}
 		d := changes[k]

@@ -20,6 +20,7 @@ type Facts struct {
 	GraphQLAliases       int    `json:"graphql_aliases"`
 	API                  bool   `json:"api"`
 	MCPExport            bool   `json:"mcp_export,omitempty"`
+	MCPControl           bool   `json:"mcp_control,omitempty"`
 	MCPNonExport         bool   `json:"mcp_non_export,omitempty"`
 }
 
@@ -100,6 +101,11 @@ func Evaluate(windows *state.Cache[*RouteWindow], key state.Key, r Facts, l rule
 	if route && r.PageSize > l.BlockRecords {
 		denial.Include(BudgetRequestTooLarge, 0)
 		return enforce.ExfilBlock, denial
+	}
+	// Discovery and initialization must still work after a base-route
+	// export (e.g. resources/read or a batch) exhausts its budget.
+	if route && r.MCPNonExport && r.MCPControl {
+		return graphql, denial
 	}
 	w, _ := windows.Get(key)
 	if w == nil {

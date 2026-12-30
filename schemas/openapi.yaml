@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Trailglass live API
-  version: 6.12.0
+  version: 6.13.0
   description: |
     Gateway, shield, console and read-only metrics listeners are configured separately.
     The console requires both a loopback peer and a numeric loopback Host with port.
@@ -96,7 +96,9 @@ paths:
         '429':
           description: |
             Envoy and Traefik return 429 for route budget denials or challenges.
-            The shield uses the same budget JSON and headers. NGINX auth_request
+            Shield uses the same budget JSON and headers by default. Its optional
+            MCP JSON-RPC error format never applies to external authorization.
+            NGINX auth_request
             receives 403 with the same budget headers. Only interactive challenges
             can return HTML.
           headers:

@@ -234,6 +234,10 @@ func (c *Coordinator) budgetDecision(r *RequestFacts, d *Decision) {
 	if v == nil || r.WorkloadClass == "authorized_batch" || r.exempts("D10") || c.exempt(*r) {
 		return
 	}
+	// Discovery must not replace an exhausted base route's Allow action.
+	if r.mcpControl && d.BudgetScope == "" && r.pack.DetectorRules().ExfilBudget.BlockScope == "route" {
+		return
+	}
 	v.offer(budgetUpdate{key: budgetKey{r.target(), r.RouteTemplate}, hash: r.pack.Hash(),
 		decision: BudgetDecision{At: d.DecidedAt, Mode: d.Mode, Action: d.Action, WouldAction: d.WouldAction, DetectorID: d.DetectorID,
 			BudgetScope: d.BudgetScope, BudgetUnit: d.BudgetUnit, RetryAfterSeconds: d.RetryAfterSeconds, Outcome: d.Outcome}})

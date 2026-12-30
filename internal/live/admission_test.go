@@ -233,3 +233,30 @@ func TestEffectiveLimitsForNormalizedRoute(t *testing.T) {
 		t.Fatal("lost default limits")
 	}
 }
+
+func TestD11WarningWithSharedD10Budget(t *testing.T) {
+	db := store.NewMemory(16)
+	t.Cleanup(func() { db.Close() })
+	opts := Options{Mode: enforce.ModeEnforce, Rules: routeRules(t), Budgets: db, Timeout: time.Second}
+	c, peer := create(t, opts), create(t, opts)
+	r := mcpRequest(t, c, "reader", `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"read"}}`)
+	r.MCPEnumCalls = 6
+	first := c.Admit(t.Context(), r)
+	if !first.HasLease() || first.Decision.Outcome != "warning_only" || first.Decision.DetectorID != "D11" {
+		t.Fatal(first.Decision)
+	}
+	f := r.Response()
+	f.Status, f.RecordCount = 200, 250
+	c.ObserveAdmission(first, f)
+	for _, co := range []*Coordinator{c, peer} {
+		a := co.Admit(t.Context(), r)
+		if a.HasLease() || a.Decision.DetectorID != "D11" || a.Decision.Action != enforce.ActionChallenge || a.Decision.Outcome != "" {
+			t.Fatal(a.Decision)
+		}
+	}
+	r.PageSize = 251
+	a := peer.Admit(t.Context(), r)
+	if a.HasLease() || a.Decision.DetectorID != "D10" || a.Decision.Outcome != "route_limited" || a.Budget.Kind != BudgetRecords {
+		t.Fatal(a.Decision, a.Budget)
+	}
+}

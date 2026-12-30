@@ -56,6 +56,7 @@
     "actor_header": { "$ref": "#/$defs/identityHeader" },
     "workload_header": { "$ref": "#/$defs/identityHeader" },
     "graphql_paths": { "$ref": "#/$defs/paths" },
+    "mcp_error_format": { "type": "string", "enum": ["", "http", "jsonrpc"] },
     "mcp_paths": { "$ref": "#/$defs/paths" },
     "route_templates": { "$ref": "#/$defs/paths", "description": "Route templates with {id} placeholders." },
     "decoy_paths": { "$ref": "#/$defs/paths", "description": "Opt-in routes or the singleton default." },

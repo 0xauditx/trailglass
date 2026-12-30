@@ -30,7 +30,10 @@ type RequestSignals struct {
 	PageSize             int
 	GraphQLIntrospection bool
 	GraphQLAliases       int
+	MCPControl           bool `json:"-"`
 	MCPDetected          bool
+	MCPRequestID         json.RawMessage `json:"-"` // Reply only. Never copied to live facts.
+	MCPSingleTool        string          `json:"-"`
 	MCPBatchSize         int
 	MCPToolCalls         int
 	MCPResourceReads     int // Shared D11 budget for resources/read and prompts/get.

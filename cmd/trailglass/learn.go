@@ -184,6 +184,14 @@ func learnCommand(args []string) error {
 		}
 		var notes []string
 		skip := false
+		if r.Samples < *minSamples {
+			skip = true
+			notes = append(notes, fmt.Sprintf("%d/%d samples", r.Samples, *minSamples))
+		}
+		if r.MaxRecords == 0 {
+			skip = true
+			notes = append(notes, "no records")
+		}
 		quality := func(reason, flag string, allowed bool) {
 			note := "WARNING >20% " + reason
 			if allowed {
@@ -204,10 +212,6 @@ func learnCommand(args []string) error {
 		}
 		if r.CompleteResponses == 0 && r.TruncatedResponses == 0 && r.Samples > 0 {
 			notes = append(notes, "inspection quality unknown")
-		}
-		if r.Samples < *minSamples || r.MaxRecords == 0 {
-			skip = true
-			notes = append(notes, "insufficient samples or no records")
 		}
 		plans[r.RouteTemplate] = plan{skip, strings.Join(notes, ", ")}
 	}
@@ -267,6 +271,9 @@ Base rules   %s
 `, calibratedCount, len(profile.Routes)-calibratedCount, highTruncationCount, highSkippingCount, budgetRules.BlockScope, budgetRules.APIWarning, source)
 	if err := writeColumns(&summary, footer); err != nil {
 		return err
+	}
+	if calibratedCount == 0 {
+		fmt.Fprintf(&summary, "No routes calibrated. Base thresholds unchanged. Collect at least %d window samples per route with records.\n", *minSamples)
 	}
 	raw, err := json.Marshal(overrides)
 	if err != nil {

@@ -308,3 +308,58 @@ func TestSafeFlagDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestResponseMediaInference(t *testing.T) {
+	for _, tc := range []struct {
+		ext, body, override, media string
+	}{
+		{".CsV", "id\n1\n2\n", "", "text/csv"},
+		{".sse", "data: " + `{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"items":[{},{}]}}}` + "\n\n", "", "text/event-stream"},
+		{".ndjson", "{}\n{}\n", "", "application/x-ndjson"},
+		{".JSONL", "{}\n{}\n", "", "application/x-ndjson"},
+		{".txt", "[{},{}]", "", "application/json"},
+		{".csv", "[{},{}]", "application/json", "application/json"},
+		{".json", "1\n2\n", "text/csv; header=absent; name=private", "text/csv"},
+	} {
+		file := filepath.Join(t.TempDir(), "private"+tc.ext)
+		if err := os.WriteFile(file, []byte(tc.body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"--response-body", file}
+		if tc.override != "" {
+			args = append(args, "--response-content-type", tc.override)
+		}
+		if got := offlineReport(t, args...)["response"].(map[string]any)["record_count"]; got != 2.0 {
+			t.Errorf("%s: got %v records", tc.ext, got)
+		}
+		var out strings.Builder
+		if err := rulesCommand(append([]string{"test"}, args...), &out); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), "Media type") || !strings.Contains(out.String(), tc.media) ||
+			strings.Contains(out.String(), "private") || strings.Contains(out.String(), "--response-content-type") {
+			t.Errorf("%s: unexpected output %s", tc.ext, out.String())
+		}
+	}
+	for _, body := range []string{"[", "[{},", "[]"} {
+		var out strings.Builder
+		if err := rulesCommand([]string{"test", "--response-body", responseFixture(t, []byte(body))}, &out); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), "--response-content-type") != (body == "[") {
+			t.Fatal(out.String())
+		}
+	}
+}
+
+func TestOfflineMCPAdvisory(t *testing.T) {
+	dir := t.TempDir()
+	writeAPIPolicy(t, dir)
+	const list = `{"jsonrpc":"2.0","method":"tools/list"}`
+	body := "[" + strings.Repeat(list+",", 5) + list + "]"
+	got := offlineReport(t, "--rules-dir", dir, "--method", "POST", "--path", "/mcp",
+		"--header", "Content-Type: application/json", "--body", body)["d11_mcp"].(map[string]any)
+	if got["action"] != "allow" || got["reason"] != "mcp_tool_abuse" {
+		t.Fatal(got)
+	}
+}

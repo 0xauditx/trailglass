@@ -270,8 +270,9 @@ pre{max-height:54vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;pa
  </div>
 </div></header>
 <main>
+<p>Export budgets for HTTP APIs &amp; MCP — stop valid keys and runaway AI agents from draining data behind HTTP 200.</p>
 <section class="panel" id="simulator" hidden aria-labelledby="simTitle">
- <div class="row"><h2 id="simTitle">Synthetic demo · Local fixtures <small>Attack simulator</small></h2><small id="runStatus" role="status">Run a scenario in each mode to compare results.</small></div>
+ <div class="row"><h2 id="simTitle">Try a scenario <small>Sample traffic</small></h2><small id="runStatus" role="status">Run a scenario in each mode to compare results.</small></div>
  <div id="scenarios"></div>
  <div id="comparison" aria-live="polite">
   <span>Shadow: <span id="result-shadow"></span></span>
@@ -289,6 +290,7 @@ pre{max-height:54vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;pa
   </div>
   <div class="group"><span id="budgetWarning" class="badge amber" hidden></span><time id="stamp"></time></div>
  </div>
+ <p>In enforce mode, the page limit stops the request that reaches it before it goes upstream. Records count after delivery, so the record limit stops the next request. With MCP JSON-RPC errors enabled, a 429 limit can arrive as error −32029 over HTTP 200.</p>
  <div class="panel table"><table aria-labelledby="budgetTitle">
   <thead><tr><th>Route</th><th>Client</th><th>Observed / Budget</th><th>Bytes</th><th>Inspection</th><th>Status</th></tr></thead>
   <tbody id="budgets"><tr><td class="empty" colspan="6">Loading export budgets…</td></tr></tbody>
@@ -306,7 +308,7 @@ pre{max-height:54vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;pa
   <div class="metric" title="Estimated from cumulative decision latency buckets">Decision P50 / P99<strong id="latency">—</strong></div>
   <div class="metric">RPS<strong><span id="rps">—</span><svg id="spark" viewBox="0 0 100 35" aria-hidden="true"><polyline id="trend" fill="none" stroke="currentColor" stroke-width="2"/></svg></strong></div>
   <div class="metric">Exemptions<strong id="exemptions">—</strong></div>
-  <div class="metric">D10 Settle Err<strong id="settle">—</strong></div>
+  <div class="metric" title="D10 Settle Err">Budget update errors<strong id="settle">—</strong></div>
   <div class="metric">Store Circuit<strong><span id="circuitState">—</span><small id="trips"></small></strong></div>
   <div class="metric">Degraded / Dropped<strong id="drops">—</strong></div>
  </div>
@@ -325,7 +327,7 @@ pre{max-height:54vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;pa
 </section>
 <section class="panel scoped">
  <div class="bar"><h2>Active scoped blocks</h2><div class="group"><button id="receipts">Receipts</button><button class="primary" id="add" disabled>+ Add block</button></div></div>
- <p class="note">Allowlist pauses D05 and D08–D11 detection for 15 min. Existing blocks stay in force until unblocked or expired.</p>
+ <p class="note">Allowlisting pauses object and path checks, client tool checks, export budgets and MCP tool limits for 15 minutes. Existing blocks stay in force until unblocked or expired.</p>
  <div class="table"><table><thead><tr><th>Scope</th><th>Target ref</th><th>Detector / Reason</th><th>TTL</th><th>Operator actions</th></tr></thead><tbody id="blocks"></tbody></table></div>
  <div id="pages" hidden></div>
 </section>
@@ -337,7 +339,7 @@ pre{max-height:54vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;pa
 </section>
 <div class="lower">
  <section class="panel">
-  <div class="bar"><h2>Detector telemetry</h2><small>D10 inspected <span id="coverage" class="mono">—</span></small></div>
+  <div class="bar"><h2>Protection activity</h2><small>Responses inspected <span id="coverage" class="mono">—</span></small></div>
   <div id="telemetry"></div>
  </section>
  <section class="panel">
@@ -440,8 +442,8 @@ function inspect(heading,value,profile=false){
 let model,token='',busy=false,page=0,toast,lastSyncAt=0;
 const modes=['shadow','challenge','enforce'];
 const scenarios=[
- ['exfil','API Data Drain (D10)'],['graphql','GraphQL Alias Bomb'],['mcp','MCP Guard (D11)'],['decoy','Honey-Key Replay'],
- ['path_sweep','Path Sweep (D08)'],['office','Normal Office Traffic']
+ ['exfil','Export budget'],['graphql','GraphQL aliases'],['mcp','MCP tool guard'],['decoy','Decoy key reuse'],
+ ['path_sweep','Path sweep'],['office','Normal traffic']
 ];
 const runs=new Map();
 function setBusy(value){
@@ -580,9 +582,9 @@ $('copy').addEventListener('click',async()=>{
  copyTimer=setTimeout(()=>text('copyStatus',''),3500);
 });
 const chips=[
- ['D05 BOLA','D05'],['D06 Decoy','D06'],['D07 JA4_c','D07'],
- ['D08 Path Sweep','D08'],['D09 Toolchain','D09'],['D10 Exfil','D10'],
- ['D11 MCP','D11'],['D10 Records','d10_records_inspected'],['Audit Drops','audit_log_drops']
+ ['Object sweep','D05'],['Decoy','D06'],['Client mismatch','D07'],
+ ['Path sweep','D08'],['Mixed clients','D09'],['Export budget','D10'],
+ ['MCP tool guard','D11'],['Records counted','d10_records_inspected'],['Audit Drops','audit_log_drops']
 ].map(([label,key])=>{
  const chip=el('div',null,key==='audit_log_drops'?'chip error':'chip'),count=el('b','0');
  chip.append(el('span',label),count);$('telemetry').append(chip);
@@ -638,7 +640,9 @@ function openAllowance(r,hash){
 $('cancelAllowance').addEventListener('click',()=>$('allowanceDialog').close());
 $('allowanceForm').addEventListener('submit',e=>{
  e.preventDefault();
+ if(!pendingAllowance||busy)return;
  const {revision,rules_hash,client_ref,route_template}=pendingAllowance;
+ pendingAllowance=null;
  const ttl_seconds=Number($('durations').querySelector(':checked').value);
  $('allowanceDialog').close();
  command('route-allowances',{revision,rules_hash,client_ref,route_template,ttl_seconds,reason:$('allowanceReason').value},'Temporary route allowance created.');
@@ -690,6 +694,7 @@ function budgetRow(r,data){
  const prefix=r.incomplete?'≥':'';
  const unknown=r.skipped_responses>0&&r.complete_responses===0;
  if(unknown)observed.textContent='Unknown';
+ else if(r.records_observed===0&&r.complete_responses===0&&r.skipped_responses===0&&!r.pages_observed&&!r.no_recent_observations)observed.append(el('span','No response','muted'));
  else if(r.records_observed===0&&r.complete_responses>0&&r.skipped_responses===0)observed.textContent='No records identified';
  else{
   observed.append(el('b',prefix+fmt(r.records_observed)),el('span',' / '+(r.block_records>0?fmt(r.block_records):'—'),'muted'));
@@ -898,11 +903,11 @@ function graph(){
  }
 }
 const reasons={
- bola_unauthorized_sweep:'D05 / Denied sweep',honey_key_submitted:'D06 / Honey key',confirmed_policy_violation:'D03 / Policy violation',
- path_sweep_burst:'D08 / Path sweep',path_sweep_velocity:'D08 / Path velocity',multi_toolchain_burst:'D09 / Multi-toolchain',
- api_exfiltration_budget:'D10 / Exfil budget',api_exfiltration_warning:'D10 / Exfil warning',graphql_policy_block:'D10 / GraphQL policy',
- graphql_abuse:'D10 / GraphQL abuse',decoy_simulated_write:'D06 / Simulated write',
- mcp_batch_limit:'D11 / MCP batch',mcp_tool_budget:'D11 / MCP budget',mcp_tool_abuse:'D11 / MCP abuse'
+ bola_unauthorized_sweep:'Repeated access denials',bola_object_sweep:'Object sweep',honey_key_submitted:'Decoy key used',honey_api:'Decoy route',confirmed_policy_violation:'Policy violation',
+ path_sweep_burst:'Path sweep',path_sweep_velocity:'Rapid path changes',multi_toolchain_burst:'Mixed client tools',
+ api_exfiltration_budget:'Export budget exhausted',api_exfiltration_warning:'Export budget warning',graphql_policy_block:'GraphQL policy',
+ graphql_abuse:'GraphQL query limit',decoy_simulated_write:'Simulated write',
+ mcp_batch_limit:'MCP batch too large',mcp_tool_budget:'MCP tool or read blocked',mcp_tool_abuse:'MCP activity warning'
 };
 function stream(){
  if(!model)return;
@@ -920,7 +925,7 @@ function stream(){
   b.dataset.decision=d.decision_id;
   const reason=d.reason_codes?.[0];
   b.append(el('time',d.decided_at.slice(11,19)),decisionBadge(d,true),el('span',title(d.mode),'mode muted'),
-   el('span',d.target_ref||d.scope||'—','mono'),el('span',reasons[reason]||[d.detector_id,reason].filter(Boolean).join(' / ')||'—','reason muted'),el('span','›','chevron'));
+   el('span',d.target_ref||d.scope||'—','mono'),el('span',reasons[reason]||reason?.replaceAll('_',' ')||'—','reason muted'),el('span','›','chevron'));
   nodes.push(b);
  }
  box.replaceChildren(...(nodes.length?nodes:[el('div','No matching decisions','empty')]));

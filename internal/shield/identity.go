@@ -43,6 +43,7 @@ type Config struct {
 	InspectLimiter                     *inspect.Limiter
 	GraphQLPaths                       []string
 	MCPPaths                           []string
+	MCPErrorFormat                     string
 	Tenant                             string
 	NetworkKey                         []byte
 	CredentialHeaders                  []string `json:"credential_headers,omitzero"`
@@ -273,11 +274,11 @@ func (e *Edge) secureOrigin(r *http.Request) bool {
 }
 
 func (e *Edge) Facts(r *http.Request) live.RequestFacts {
-	f, _ := e.facts(r, e.active.Load())
+	f, _, _ := e.facts(r, e.active.Load())
 	return f
 }
 
-func (e *Edge) facts(r *http.Request, pack *edgeRules) (live.RequestFacts, enforce.DecoyRoute) {
+func (e *Edge) facts(r *http.Request, pack *edgeRules) (live.RequestFacts, enforce.DecoyRoute, inspect.RequestSignals) {
 	cfg := e.cfg
 	clientIP := e.ClientIP(r)
 	g := ingest.Gateway{Tenant: cfg.Tenant, Key: cfg.NetworkKey}
@@ -325,5 +326,5 @@ func (e *Edge) facts(r *http.Request, pack *edgeRules) (live.RequestFacts, enfor
 	var route enforce.DecoyRoute
 	f.IsDecoyRoute, f.IsSimulatedWrite, route = pack.decoy.Match(r.Method, clean)
 	f.PoWPassed = e.pow.Passed(r, f.Tenant, f.ScopeKey(), e.secureOrigin(r))
-	return f, route
+	return f, route, hints
 }

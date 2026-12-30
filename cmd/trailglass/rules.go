@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -71,7 +72,7 @@ func rulesCommand(args []string, out io.Writer) error {
 		f.Func("body", "inline POST body (max 64 KiB)", func(v string) error { in.body = &v; return nil })
 		f.Func("body-file", "POST body file (max 64 KiB, no stdin)", func(v string) error { in.bodyFile = &v; return nil })
 		f.StringVar(&in.response.file, "response-body", "", "local response file (max 16 MiB, no symlinks)")
-		f.StringVar(&in.response.media, "response-content-type", "application/json", "response MIME type including parameters")
+		f.StringVar(&in.response.media, "response-content-type", "", "override MIME type inferred from file extension (default JSON)")
 		f.StringVar(&in.response.encoding, "response-content-encoding", "identity", "response encoding (identity or gzip, others metered only)")
 		f.IntVar(&in.response.copies, "response-copies", 1, "copies to project in an empty window (1..10000)")
 		f.Func("header", "request header (Key: Value), repeatable", in.addHeader)
@@ -81,6 +82,18 @@ func rulesCommand(args []string, out io.Writer) error {
 		return err
 	}
 	set := explicitFlags(f)
+	if !set["response-content-type"] {
+		switch strings.ToLower(filepath.Ext(in.response.file)) {
+		case ".csv":
+			in.response.media = "text/csv"
+		case ".sse":
+			in.response.media = "text/event-stream"
+		case ".ndjson", ".jsonl":
+			in.response.media = "application/x-ndjson"
+		default:
+			in.response.media = "application/json"
+		}
+	}
 	if err := in.response.validate(set); err != nil {
 		return err
 	}
@@ -279,9 +292,10 @@ func projectD10(sum inspect.Summary, copies int, limits rules.Limits, budget rul
 	return p
 }
 
-func (p d10Projection) writeText(buf *strings.Builder, sum inspect.Summary, prefix string, l rules.Limits, budget rules.ExfilBudget) {
+func (p d10Projection) writeText(buf *strings.Builder, sum inspect.Summary, media, prefix string, l rules.Limits, budget rules.ExfilBudget) {
 	field := func(label string, v any) { fmt.Fprintf(buf, "  %-27s %v\n", label, v) }
 	fmt.Fprintln(buf, "\nResponse inspection")
+	field("Media type", media)
 	records := "Records"
 	if sum.Truncated {
 		records = "Records (observed)"
@@ -294,6 +308,9 @@ func (p d10Projection) writeText(buf *strings.Builder, sum inspect.Summary, pref
 	field("Skipped", cmp.Or(sum.SkippedReason, "none"))
 	if sum.Truncated {
 		fmt.Fprintln(buf, "  Only complete records in the inspected prefix are counted.")
+		if sum.RecordCount == 0 {
+			fmt.Fprintln(buf, "  No complete records. Check --response-content-type against the file format.")
+		}
 	}
 	if sum.SkippedReason != "" {
 		fmt.Fprintln(buf, "  Record inspection skipped. Only observed wire bytes count.")
@@ -378,23 +395,7 @@ func listRules(out io.Writer, pack *rules.Snapshot, asJSON bool) error {
 		})
 	}
 	var buf strings.Builder
-	fmt.Fprintf(&buf, "Rule pack %s\nSHA-256 %s\n%d profiles · %d behaviors · %d decoys\n\nProfiles\n", pack.Version(), pack.Hash(), len(profiles), totalBehaviors, len(decoys))
-	for _, profile := range profiles {
-		if profile.JA4C != "" {
-			fmt.Fprintf(&buf, "  %-24s JA4_c=%s  stack=%s\n", profile.ID, profile.JA4C, profile.Stack)
-			continue
-		}
-		h := profile.Header
-		if h == "" {
-			h = "User-Agent"
-		}
-		fmt.Fprintf(&buf, "  %-24s family=%s\n      %s %s %q\n", profile.ID, profile.Family, h, profile.Match, profile.Value)
-	}
-	fmt.Fprintf(&buf, "\nBehaviors\n  D08 Path sweep  %s\n", time.Duration(p.Window))
-	fmt.Fprintf(&buf, "      challenge=%d paths/%d errors  block=%d paths/%d errors\n", p.ChallengePaths, p.ChallengeErrors, p.BlockPaths, p.BlockErrors)
-	fmt.Fprintf(&buf, "      discount_429=%t  max_paths=%d\n", p.Discount429, p.MaxTrackedPathsPerScope)
-	fmt.Fprintf(&buf, "  D09 Multi-toolchain  %s\n", time.Duration(m.Window))
-	fmt.Fprintf(&buf, "      families=%d  action=%s\n      require_non_browser=%t  scanner_plus_browser=%t\n", m.MinDistinctFamilies, m.Action, m.RequireNonBrowserFamily, m.ScannerPlusBrowserChallenge)
+	fmt.Fprintf(&buf, "Rule pack %s\nSHA-256 %s\n%d profiles · %d behaviors · %d decoys\n\nBehaviors\n", pack.Version(), pack.Hash(), len(profiles), totalBehaviors, len(decoys))
 	fmt.Fprintf(&buf, "  D10 Export budget  %s\n      %s\n", time.Duration(e.Window), formatLimits(e.Limits))
 	fmt.Fprintf(&buf, "      block_scope=%s  api_warning=%s\n", e.BlockScope, e.APIWarning)
 	fmt.Fprintf(&buf, "      max_inflight=%d  graphql_aliases=%d  block_introspection=%t\n", e.MaxInflightPerScope, e.GraphQLMaxAliases, e.GraphQLBlockIntrospection)
@@ -406,6 +407,24 @@ func listRules(out io.Writer, pack *rules.Snapshot, asJSON bool) error {
 	fmt.Fprintf(&buf, "      challenge_tool_calls=%d  block_tool_calls=%d\n", g.ChallengeToolCalls, g.BlockToolCalls)
 	fmt.Fprintf(&buf, "      challenge_resource_reads=%d  block_resource_reads=%d\n", g.ChallengeResourceReads, g.BlockResourceReads)
 	fmt.Fprintf(&buf, "      challenge_enum_calls=%d  sensitive_tool_block_calls=%d\n", g.ChallengeEnumCalls, g.SensitiveToolBlockCalls)
+	fmt.Fprintf(&buf, "      sensitive_tools=%s\n", g.SensitiveTools)
+	fmt.Fprintf(&buf, "  D08 Path sweep  %s\n", time.Duration(p.Window))
+	fmt.Fprintf(&buf, "      challenge=%d paths/%d errors  block=%d paths/%d errors\n", p.ChallengePaths, p.ChallengeErrors, p.BlockPaths, p.BlockErrors)
+	fmt.Fprintf(&buf, "      discount_429=%t  max_paths=%d\n", p.Discount429, p.MaxTrackedPathsPerScope)
+	fmt.Fprintf(&buf, "  D09 Multi-toolchain  %s\n", time.Duration(m.Window))
+	fmt.Fprintf(&buf, "      families=%d  action=%s\n      require_non_browser=%t  scanner_plus_browser=%t\n", m.MinDistinctFamilies, m.Action, m.RequireNonBrowserFamily, m.ScannerPlusBrowserChallenge)
+	fmt.Fprintln(&buf, "\nProfiles")
+	for _, profile := range profiles {
+		if profile.JA4C != "" {
+			fmt.Fprintf(&buf, "  %-24s JA4_c=%s  stack=%s\n", profile.ID, profile.JA4C, profile.Stack)
+			continue
+		}
+		h := profile.Header
+		if h == "" {
+			h = "User-Agent"
+		}
+		fmt.Fprintf(&buf, "  %-24s family=%s\n      %s %s %q\n", profile.ID, profile.Family, h, profile.Match, profile.Value)
+	}
 	fmt.Fprintln(&buf, "\nDecoy routes")
 	for _, d := range decoys {
 		fmt.Fprintf(&buf, "  %-9s %s\n      %d  %s  simulated_write=%t\n", strings.Join(d.Methods, ","), d.Path, d.StatusCode, d.TemplateKind, d.SimulatedWrite)
@@ -449,12 +468,6 @@ func ruleIdentityScope(req *http.Request, cfg shield.Config) enforce.Scope {
 	return enforce.FingerprintNet
 }
 
-func ruleLimits(rawPath string, templates []string, budget rules.ExfilBudget) (rules.Limits, string) {
-	route, _ := live.NormalizePathTemplate(rawPath, templates...)
-	prefix, limits := live.EffectiveLimitsForRoute(route, budget)
-	return limits, prefix
-}
-
 func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) error {
 	targetPath, _, _ := strings.Cut(in.path, "?")
 	if in.method == "" || !strings.HasPrefix(in.path, "/") || strings.Contains(in.path, "#") || strings.Contains(targetPath, " ") || in.ja4 != "unknown" && !fingerprint.ParseJA4(in.ja4).Valid {
@@ -484,12 +497,12 @@ func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) e
 	}
 	matched, write, route := decoy.Match(req.Method, path.Clean(req.URL.Path))
 	b := pack.DetectorRules()
-	limits, prefix := ruleLimits(req.URL.Path, in.edge.Templates, b.ExfilBudget)
+	var facts live.RequestFacts
+	facts.RouteTemplate, _ = live.NormalizePathTemplate(req.URL.Path, in.edge.Templates...)
 	status := http.StatusForbidden
 	if b.ExfilBudget.BlockScope == "route" {
 		status = http.StatusTooManyRequests
 	}
-	var facts live.RequestFacts
 	var usage live.MCPUsage
 	var graphqlReason, mcpReason string
 	var graphqlAction, mcpAction enforce.Action
@@ -510,7 +523,11 @@ func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) e
 		mcpReason = usage.Reason(b.MCPGuard)
 		graphqlAction, _ = enforce.Resolve(enforce.ModeEnforce, graphqlReason, true, false)
 		mcpAction, _ = enforce.Resolve(enforce.ModeEnforce, mcpReason, true, false)
+		if facts.MCPAdvisory(mcpReason, b.ExfilBudget) {
+			mcpAction = enforce.ActionAllow
+		}
 	}
+	prefix, limits := live.EffectiveLimitsForRoute(facts.RouteTemplate, b.ExfilBudget)
 	var sum inspect.Summary
 	var projection d10Projection
 	hasResponse := in.response.file != ""
@@ -576,7 +593,9 @@ func testRules(out io.Writer, pack *rules.Snapshot, in ruleInput, asJSON bool) e
 			facts.MCPDetected, usage.BatchSize, usage.ToolCalls, usage.ResourceReads, usage.EnumCalls, usage.SensitiveCalls, usage.BlockedTool, facts.MCPTruncated, mcpAction, mcpReason)
 	}
 	if hasResponse {
-		projection.writeText(&buf, sum, prefix, limits, b.ExfilBudget)
+		// Do not echo arbitrary MIME parameters such as filenames or boundaries.
+		media, _, _ := mime.ParseMediaType(in.response.media)
+		projection.writeText(&buf, sum, media, prefix, limits, b.ExfilBudget)
 		return writeColumns(out, buf.String())
 	}
 	_, err = io.WriteString(out, buf.String())

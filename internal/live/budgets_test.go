@@ -382,3 +382,27 @@ func TestBudgetObservedPages(t *testing.T) {
 		t.Fatal("exposed page identifier", err)
 	}
 }
+
+func TestMCPBudgetCardinality(t *testing.T) {
+	const capacity = 32
+	c := create(t, Options{Rules: routeRules(t)})
+	w := worker{c: c}
+	w.initWindows(capacity, 1)
+	e := c.Rules().DetectorRules().ExfilBudget
+	v := budgetView{rows: make(map[budgetKey]*budgetWindow), policy: e}
+	now := time.Now()
+	for i := range 4096 {
+		r := mcpRequest(t, c, "test", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"unknown_`+strconv.Itoa(i)+`"}}`)
+		if !strings.HasPrefix(r.RouteTemplate, "/mcp/tool/unknown_") {
+			t.Fatal(r.RouteTemplate)
+		}
+		w.exfil(r, 1, 0, 1, now, e)
+		v.apply(budgetUpdate{key: budgetKey{r.target(), r.RouteTemplate}, sample: budgetSample{at: now, records: 1}, limits: e.Limits})
+		if w.routes.Len() > capacity || len(v.rows) > budgetCapacity {
+			t.Fatal("unbounded tool state")
+		}
+	}
+	if w.routes.Len() != capacity || len(v.rows) != budgetCapacity {
+		t.Fatal(w.routes.Len(), len(v.rows))
+	}
+}

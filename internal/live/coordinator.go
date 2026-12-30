@@ -58,7 +58,7 @@ func (a *decisionAudit) Add(d Decision) {
 			a.identityBlocks.Add(1)
 		}
 	}
-	if d.Outcome == "warning_only" {
+	if d.DetectorID == "D10" && d.Outcome == "warning_only" {
 		a.apiWarnings.Add(1)
 	}
 	if a.log != nil {

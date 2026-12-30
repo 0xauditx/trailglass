@@ -71,6 +71,11 @@ func (u MCPUsage) Reason(g rules.MCPGuard) string {
 	return ""
 }
 
+// MCPAdvisory applies only to D11 soft limits on detected MCP requests.
+func (r RequestFacts) MCPAdvisory(reason string, e rules.ExfilBudget) bool {
+	return r.MCPDetected && reason == enforce.MCPAbuseChallenge && e.APIWarning == "observe"
+}
+
 func (w *worker) mcpGuard(r RequestFacts, now time.Time, g rules.MCPGuard) string {
 	if !r.MCPDetected {
 		return ""
@@ -192,7 +197,7 @@ func (r RequestFacts) budgetFacts() budget.Facts {
 	return budget.Facts{
 		Method: r.Method, PaginationStep: r.PaginationStep, PageSize: r.PageSize, BrowserNavigation: r.BrowserNavigation,
 		Eligible: r.IsChallengeEligible, PoWPassed: r.PoWPassed, GraphQLIntrospection: r.GraphQLIntrospection, GraphQLAliases: r.GraphQLAliases,
-		MCPExport: export, MCPNonExport: r.MCPDetected && !export,
+		MCPExport: export, MCPNonExport: r.MCPDetected && !export, MCPControl: r.mcpControl,
 	}
 }
 
@@ -217,7 +222,9 @@ func (w *worker) exfil(r RequestFacts, records int, used, observed int64, now ti
 	return budget.Evaluate(w.routes, k, f, l, e, now, records, used, observed)
 }
 
-func (w *worker) behavior(r RequestFacts, now time.Time, prior string) (string, budget.Signal) {
+// The final result marks a standalone D11 warning. A simultaneous D10
+// warning must not suppress an otherwise applicable challenge.
+func (w *worker) behavior(r RequestFacts, now time.Time, prior string) (string, budget.Signal, bool) {
 	var denial budget.Signal
 	b := r.pack.DetectorRules()
 	var paths, api, mcp string
@@ -250,13 +257,14 @@ func (w *worker) behavior(r RequestFacts, now time.Time, prior string) (string, 
 	case paths == enforce.PathSweepBlock:
 		prior = paths
 	case api == enforce.ExfilBlock || api == enforce.GraphQLBlock:
-		return api, denial
+		return api, denial, false
 	case mcp == enforce.MCPBatchBlock || mcp == enforce.MCPToolBudgetBlock:
 		prior = mcp
 	case api != "" && !advisory:
 		prior = api
 	case mcp != "":
-		prior = mcp
+		onlyMCP := prior == "" && api == "" && paths == "" && !tools
+		return mcp, budget.Signal{}, onlyMCP && r.MCPAdvisory(mcp, b.ExfilBudget)
 	case paths != "":
 		prior = paths
 	case tools:
@@ -265,9 +273,9 @@ func (w *worker) behavior(r RequestFacts, now time.Time, prior string) (string, 
 		prior = api
 	}
 	if prior == enforce.ExfilChallenge {
-		return prior, denial
+		return prior, denial, false
 	}
-	return prior, budget.Signal{}
+	return prior, budget.Signal{}, false
 }
 
 // Reserve after shard admission so a timed-out decision or a locally
@@ -296,8 +304,12 @@ func (c *Coordinator) reserve(parent context.Context, r RequestFacts, a *Admissi
 		}
 		return
 	}
-	prior := budget.Decision{Action: d.Action, Would: d.WouldAction, Warning: d.Outcome == "warning_only"}
+	prior := budget.Decision{Action: d.Action, Would: d.WouldAction, Warning: d.DetectorID == "D10" && d.Outcome == "warning_only"}
 	reason, unit := f.AfterReserve(e, l, q, grant, prior, &a.Budget)
+	// A shared D10 warning has the same priority as a local one.
+	if reason == enforce.ExfilChallenge && d.DetectorID == "D11" && d.Outcome == "warning_only" {
+		reason = enforce.MCPAbuseChallenge
+	}
 	if reason != "" {
 		c.apply(d, r, reason)
 		if unit != "" {

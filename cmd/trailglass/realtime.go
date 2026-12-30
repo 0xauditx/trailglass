@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -34,18 +35,25 @@ import (
 
 func shieldOnlyFlag(name string) bool {
 	switch name {
-	case "budget-history-dir", "budget-history-max-bytes", "console-listen", "operator-token-file", "upstream",
+	case "preset", "max-records", "window", "mcp-error-format", "budget-history-dir", "budget-history-max-bytes", "console-listen", "operator-token-file", "upstream",
 		"upstream-ca-file", "upstream-tls-cert", "upstream-tls-key", "normalize-accept-encoding", "preserve-host":
 		return true
 	}
 	return false
 }
 
+const invalidMode = usageError("--mode must be one of: shadow, challenge, enforce")
+
 func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, error) {
 	f := flags(command)
 	r := config.DefaultRuntime()
 	listen := "127.0.0.1:8790"
+	var preset, window, maxRecords string
 	if command == "shield" {
+		f.StringVar(&preset, "preset", "", "api: credential identity, per-route limits and warning-only soft thresholds")
+		f.StringVar(&maxRecords, "max-records", "", "default record limit (1..1000000000), implies --preset api without --runtime-config")
+		f.StringVar(&window, "window", "", "export budget window (1s..24h)")
+		f.StringVar(&r.MCPErrorFormat, "mcp-error-format", "", "MCP denials: http (default) or jsonrpc")
 		listen = "127.0.0.1:8080"
 		f.StringVar(&r.BudgetHistoryDir, "budget-history-dir", "", "private directory for opt-in D10 history")
 		f.Int64Var(&r.BudgetHistoryMaxBytes, "budget-history-max-bytes", r.BudgetHistoryMaxBytes, "history retention in bytes (64 MiB to 1 TiB)")
@@ -118,6 +126,16 @@ func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, 
 	if err := parse(f, args); err != nil {
 		return r, "", err
 	}
+	set := explicitFlags(f)
+	if set["preset"] && preset != "api" {
+		return r, "", usageError("--preset must be api")
+	}
+	if set["preset"] && set["runtime-config"] {
+		return r, "", usageError("--preset cannot be combined with --runtime-config")
+	}
+	if set["runtime-config"] && *file == "" && set["max-records"] {
+		return r, "", usageError("--runtime-config requires a file")
+	}
 	if *file != "" {
 		data, err := readSmall(*file, 1<<20)
 		if err != nil {
@@ -136,6 +154,30 @@ func runtimeFlags(command string, args []string) (config.RuntimeConfig, string, 
 		if err = parse(f, args); err != nil {
 			return r, "", err
 		}
+	}
+	if set["mcp-error-format"] && (r.MCPErrorFormat == "" || !r.ValidMCPErrorFormat()) {
+		return r, "", invalidMCPFormat
+	}
+	if set["max-records"] {
+		n, err := strconv.Atoi(maxRecords)
+		if err != nil || n < 1 || n > 1_000_000_000 {
+			return r, "", usageError("--max-records must be an integer from 1 to 1000000000")
+		}
+		r.MaxRecords = n
+	}
+	if set["window"] {
+		var duration rules.Window
+		if duration.UnmarshalText([]byte(window)) != nil {
+			return r, "", usageError("--window must be a duration between 1s and 24h")
+		}
+		r.BudgetWindow = time.Duration(duration)
+	}
+	r.APIPreset = preset == "api" || r.MaxRecords > 0 && *file == ""
+	if r.APIPreset {
+		apiIdentityDefaults(&r, set)
+	}
+	if !enforce.Mode(r.Mode).Valid() {
+		return r, "", invalidMode
 	}
 	if !r.ValidStoreSource() || !r.ValidUpstreamTLS() || !r.ValidShutdown() || !r.ValidHistory() || command != "shield" && r.BudgetHistoryDir != "" {
 		return r, "", invalid
@@ -253,7 +295,7 @@ func edgeConfig(r config.RuntimeConfig) (shield.Config, error) {
 		DisableAcceptEncodingNormalization: !r.NormalizeAcceptEncoding,
 		Tenant:                             r.Tenant, SessionCookie: r.SessionCookie, SessionHeader: r.SessionHeader,
 		CredentialHeaders: r.CredentialHeaders, ActorHeader: r.ActorHeader, WorkloadHeader: r.WorkloadHeader, Templates: r.RouteTemplates,
-		GraphQLPaths: r.GraphQLPaths, MCPPaths: r.MCPPaths,
+		GraphQLPaths: r.GraphQLPaths, MCPPaths: r.MCPPaths, MCPErrorFormat: r.MCPErrorFormat,
 		DecoyPaths: r.DecoyPaths, Difficulty: r.PoWDifficulty, EnableSimulatedWrites: r.EnableSimulatedWrites,
 		IPResolver: remediate.NewIPResolver(65536),
 	}
@@ -279,7 +321,7 @@ func realtime(command string, args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	if (r.TLSCert == "") != (r.TLSKey == "") || r.Listen == "" || networkKey == "-" || r.TokenFile == "-" || r.EnableApply && r.RemediateConfig == "" || r.OperatorTokenFile != "" && (r.ConsoleListen == "" || r.OperatorTokenFile == "-") || !enforce.Mode(r.Mode).Valid() {
+	if (r.TLSCert == "") != (r.TLSKey == "") || r.Listen == "" || networkKey == "-" || r.TokenFile == "-" || r.EnableApply && r.RemediateConfig == "" || r.OperatorTokenFile != "" && (r.ConsoleListen == "" || r.OperatorTokenFile == "-") {
 		return invalid
 	}
 	var token []byte
@@ -298,7 +340,14 @@ func realtime(command string, args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	snap, err := rules.Load(r.RulesDir)
+	loadRules := func() (*rules.Snapshot, error) {
+		s, err := rules.Load(r.RulesDir)
+		if err != nil {
+			return nil, err
+		}
+		return s.WithBudgetDefaults(r.APIPreset, r.MaxRecords, rules.Window(r.BudgetWindow)), nil
+	}
+	snap, err := loadRules()
 	if err != nil {
 		return invalid
 	}
@@ -443,7 +492,7 @@ func realtime(command string, args []string) (err error) {
 		if audit != nil && audit.Reopen() != nil {
 			fmt.Fprintln(os.Stderr, "trailglass: audit log reopen failed")
 		}
-		next, err := rules.Load(r.RulesDir)
+		next, err := loadRules()
 		if err != nil || !publish(next) || !c.SetRules(next) {
 			fmt.Fprintln(os.Stderr, "trailglass: rule reload rejected, previous rules retained")
 		}
@@ -597,6 +646,15 @@ func formatShieldStartup(w io.Writer, release string, r config.RuntimeConfig, e 
 	if consoleAddr != "" {
 		field("Console", "http://"+consoleAddr)
 	}
+	if r.APIPreset {
+		field("Preset", "api (in memory)")
+		if r.SessionCookie == "" {
+			field("Session cookie", "disabled")
+		}
+	}
+	if r.MCPErrorFormat != "" {
+		field("MCP errors", r.MCPErrorFormat)
+	}
 	var identities []string
 	if r.SessionCookie != "" || r.SessionHeader != "" && len(r.TrustedProxies) > 0 {
 		identities = append(identities, "Session")
@@ -613,15 +671,24 @@ func formatShieldStartup(w io.Writer, release string, r config.RuntimeConfig, e 
 		fmt.Fprintln(&buf, "  For API keys or Bearer tokens, use --credential-headers default.")
 	}
 	fmt.Fprintln(&buf, "\nDefault budget")
-	field("Records", fmt.Sprintf("Challenge at %d · Block at %d", e.ChallengeRecords, e.BlockRecords))
+	soft := "Challenge"
+	if r.APIPreset {
+		soft = "Warn"
+	}
+	field("Records", fmt.Sprintf("%s at %d · Block at %d", soft, e.ChallengeRecords, e.BlockRecords))
 	bytes := "Metered, no limit"
 	if e.ChallengeBytes > 0 || e.BlockBytes > 0 {
-		bytes = fmt.Sprintf("Challenge at %d · Block at %d", e.ChallengeBytes, e.BlockBytes)
+		bytes = fmt.Sprintf("%s at %d · Block at %d", soft, e.ChallengeBytes, e.BlockBytes)
 	}
 	field("Bytes", bytes)
 	field("Window", time.Duration(e.Window).String())
-	field("Block scope", cmp.Or(e.BlockScope, "identity"))
-	field("API warning", cmp.Or(e.APIWarning, "pow"))
+	scope, warning := cmp.Or(e.BlockScope, "identity"), cmp.Or(e.APIWarning, "pow")
+	field("Block scope", scope)
+	field("API warning", warning)
+	if len(r.CredentialHeaders) == 0 && scope == "identity" && warning == "pow" {
+		fmt.Fprintln(&buf, "  For per-route API limits and warning-only soft thresholds, try")
+		fmt.Fprintln(&buf, "  trailglass init --preset api --upstream http://127.0.0.1:9000 --out ./tg-api")
+	}
 	if n := len(e.RouteOverrides); n > 0 {
 		field("Route overrides", fmt.Sprint(n))
 	}

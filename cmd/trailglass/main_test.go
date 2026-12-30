@@ -208,10 +208,38 @@ func TestRulesListColumns(t *testing.T) {
 			t.Fatal(label)
 		}
 	}
+	text := out.String()
+	if strings.Index(text, "D10 Export budget") > strings.Index(text, "D11 MCP guard") ||
+		strings.Index(text, "D11 MCP guard") > strings.Index(text, "D08 Path sweep") ||
+		strings.Index(text, "D11 MCP guard") > strings.Index(text, "Profiles") ||
+		!strings.Contains(text, "sensitive_tools=") || !strings.Contains(text, "export") || !strings.Contains(text, "token") {
+		t.Fatal(text)
+	}
 	for _, l := range []rules.Limits{{ChallengeBytes: 512, BlockBytes: 1024}, {BlockBytes: 1024}, {ChallengeBytes: 512}} {
 		text := formatLimits(l)
 		if l.ChallengeBytes > 0 && !strings.Contains(text, "challenge=512 bytes") || l.BlockBytes > 0 && !strings.Contains(text, "block=1024 bytes") {
 			t.Fatal(text)
+		}
+	}
+}
+
+func TestSetupDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"doctor"}, "--runtime-config is required (example: trailglass doctor --runtime-config ./tg-deploy/runtime.json)"},
+		{[]string{"doctor", "--target", "private", "--runtime-config", "private.json"}, "shield, authorize"},
+		{[]string{"init", "--preset", "private"}, "--preset must be api"},
+		{[]string{"init", "--preset", "api", "--out", "private"}, "--upstream is required"},
+		{[]string{"init", "--upstream", "http://private.example"}, "--out is required"},
+		{[]string{"init", "--mode", "private"}, "shadow, challenge, enforce"},
+		{[]string{"shield", "--mode", "private"}, "shadow, challenge, enforce"},
+		{[]string{"authorize", "--mode", "private"}, "shadow, challenge, enforce"},
+	} {
+		out, diag := runCLI(t, 2, tc.args...)
+		if out != "" || !strings.Contains(diag, tc.want) || strings.Contains(diag, "private") {
+			t.Errorf("unexpected setup diagnostic for %s: %q %q", tc.args[0], out, diag)
 		}
 	}
 }

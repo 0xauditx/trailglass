@@ -195,3 +195,33 @@ func TestHistoryNoFollowAndDrops(t *testing.T) {
 		t.Fatal("full queue must drop immediately")
 	}
 }
+
+func TestOneRecordShortcutHistory(t *testing.T) {
+	o := fixture(t)
+	o.Rules = o.Rules.WithBudgetDefaults(true, 1, 0)
+	w, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{"/mcp/tool/first", "/mcp/tool/second"} {
+		w.Admit(route, enforce.Target{Tenant: "test", Scope: enforce.ScopeCredential, Ref: "test"}, route, budget.Facts{Method: "POST", MCPExport: true}, false, false, o.Rules, enforce.DecisionRecord{Mode: o.Mode, Action: enforce.ActionAllow})
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	err = Read(o.Dir, "", func(h Header) {
+		if h.D10.BlockRecords != 1 || h.D10.ChallengeRecords != 1 {
+			t.Fatal("single-record budget lost")
+		}
+	}, func(e Event) error {
+		if e.Request.Route != Unmapped {
+			t.Fatal("unconfigured tool name exposed")
+		}
+		ids[e.Request.RouteID] = true
+		return nil
+	})
+	if err != nil || len(ids) != 2 {
+		t.Fatal("distinct tool windows lost", err)
+	}
+}

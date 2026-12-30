@@ -46,8 +46,11 @@ func doctorCommand(args []string) error {
 	if err := parse(f, args); err != nil {
 		return err
 	}
-	if *path == "" || (*target != "shield" && *target != "authorize") {
-		return invalid
+	if *target != "shield" && *target != "authorize" {
+		return usageError("--target must be one of: shield, authorize")
+	}
+	if *path == "" {
+		return usageError("--runtime-config is required (example: trailglass doctor --runtime-config ./tg-deploy/runtime.json)")
 	}
 	checks := preflightTarget(*path, *probe, *target)
 	ok := true

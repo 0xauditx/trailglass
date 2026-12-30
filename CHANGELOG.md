@@ -2,6 +2,22 @@
 
 This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). It highlights user-visible changes and upgrade decisions. Release dates follow the repository’s Git tags.
 
+## v6.13.0 — 2026-12-30
+
+### Added
+
+- **Per-tool MCP export budget isolation (`/mcp/tool/<tool_name>`)**: Single validated MCP `tools/call` requests now meter export budgets under `<base_route>/tool/<tool_name>` while inheriting `<base_route>` or default limits. Exhausting one tool (such as `list_customers`) no longer blocks `tools/list`, `initialize`, or peer tools (such as `get_order`) for the same credential, and temporary operator allowances can restore a single tool without widening other routes.
+- **Optional SDK-readable JSON-RPC 2.0 MCP denial responses (`--mcp-error-format jsonrpc` / `mcp_error_format`)**: When explicitly enabled on direct Shield proxy requests carrying a valid single JSON-RPC `id`, export budget exhaustion (`-32029`) and MCP tool policy blocks (`-32003`) return structured JSON-RPC 2.0 errors over HTTP `200` with `Retry-After` and structured `error.data`, allowing official MCP SDKs to surface `McpError` instead of transport exceptions. Default HTTP `429`/`403` behavior and external gateway `authorize` contracts remain unchanged.
+- **One-command zero-config Shield startup (`--max-records`, `--window`, `--preset api`, `--mcp-error-format`)**: Protect a local HTTP API or MCP server directly with `trailglass shield --upstream http://127.0.0.1:9000 --max-records 500 --mode enforce` without running `init` first. Passing `--max-records` without `--runtime-config` automatically selects in-memory API-safe defaults (`Authorization`/`X-API-Key` identity, route-scoped `429` limits, `api_warning: "observe"`).
+- **Zero-dependency SQLite MCP demo & before/after comparison (`examples/mcp/`)**: Added an in-memory SQLite MCP server (2,000 synthetic customers and 500 orders) and `examples/mcp/agent_demo.py` demonstrating a paginating agent draining all 2,000 records directly vs stopping cleanly at 500 records on `McpError -32029` while `tools/list` and `get_order` keep working.
+
+### Changed
+
+- **Extension-based media type inference in `trailglass rules test`**: When `--response-content-type` is omitted, `.csv` (`text/csv`), `.sse` (`text/event-stream`), and `.ndjson`/`.jsonl` (`application/x-ndjson`) files are inferred automatically, text output reports the effective `Media type`, and zero-record truncated results display a format diagnostic hint.
+- **Respect `api_warning: "observe"` for standalone MCP soft limits**: When `api_warning` is set to `"observe"`, standalone MCP soft-threshold hits log advisory warnings instead of issuing browser SHA-256 proof-of-work challenges to machine clients, while keeping all hard blocks (`block_tool_calls`, `sensitive_tool_block_calls`, `block_resource_reads`, `blocked_tools`, oversized batches) intact.
+- **Plain-language Live Console & sharper CLI UX**: Replaced internal detector codes (`D05`–`D11`) in primary Live Console headings, buttons, and filters with plain-language labels, rendered non-response pre-origin blocks as `No response` instead of `0 / 500` progress bars, prevented duplicate route-allowance form submissions, moved core export and MCP rules (including `sensitive_tools`) to the top of `trailglass rules list`, added actionable privacy-safe CLI error messages for missing/invalid flags across `doctor`, `init`, `shield`, and `authorize`, and added sample-count details to `trailglass learn`.
+- **10-second Quickstart**: Updated `README.md` with a one-line Docker terminal demo, one-line binary installer, copy-paste-safe PATH setup, and a note on `go install ...@latest` major-version behavior.
+
 ## v6.12.0 — 2026-12-27
 
 ### Added

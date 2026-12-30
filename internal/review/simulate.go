@@ -205,7 +205,7 @@ func (s *simulation) observe(a *admission, r *history.Request, now time.Time, v 
 	s.total.impact.Bytes += delivered.Bytes
 	route.Records += delivered.Records
 	route.Bytes += delivered.Bytes
-	if r.Exempt || r.RouteAllowanceApplied && a.policy.BlockScope == "route" || v.Records == 0 && v.Bytes == 0 && a.settled == 0 {
+	if r.Exempt || (r.RouteAllowanceApplied || r.MCPControl) && a.policy.BlockScope == "route" || v.Records == 0 && v.Bytes == 0 && a.settled == 0 {
 		return delivered
 	}
 	reason, _ := s.evaluate(a, r, now, budget.Facts{}, v.Records, v.Bytes)

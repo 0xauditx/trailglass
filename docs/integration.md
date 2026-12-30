@@ -12,6 +12,17 @@ Use **one deployment per trust domain or tenant**. Assign a unique `--tenant` at
 
 ## Configure the live service
 
+For a local API or MCP origin, start an in-memory Shield on port 8080 with one command.
+
+```sh
+trailglass shield --upstream http://127.0.0.1:9000 --max-records 500 --mode enforce
+```
+
+- `--preset api` tracks `Authorization` and `X-API-Key`, disables the default session cookie, isolates limits per route and observes API warnings. Explicit identity flags take priority. The mode defaults to `shadow`.
+- `--max-records N` sets the default hard limit (1–1,000,000,000) and a warning at half, rounded down with a minimum of one. At one record the hard limit wins. With no runtime file this flag implies `--preset api`.
+- `--window DURATION` accepts 1s through 24h. The built-in window is 60s. Use `--mcp-error-format jsonrpc` for [SDK-readable errors](#mcp-and-json-rpc-20-rules).
+- With `--runtime-config`, the three individual flags override file defaults in memory, including after rule reloads. Route-specific limits still take precedence. Omit `--preset` when loading a runtime file. To save the preset, use `init --preset api`. A bare `shield --upstream` retains its existing identity and challenge settings.
+
 Both `shield` and `authorize` accept `--runtime-config`. The [runtime example](../examples/config/trailglass.runtime.example.json) targets Shield. Explicit CLI flags override file values, including false and empty values. `--config` selects the separate engine configuration. Keep files containing credentials private.
 
 For a local origin on port 9000, this example overrides the system state path and clears the sample proxy trust list. Use a fresh state directory and keep it out of source control.
@@ -52,10 +63,10 @@ Keep tenant, key material, rules and identity extraction consistent across repli
 
 ### Route-scoped export budgets and API warnings
 
-In `d10_exfil_budget` (`rules/behaviors.json`), two optional fields tune D10 behavior for production REST and MCP clients without changing default compatibility:
+In `d10_exfil_budget` (`rules/behaviors.json`), two optional fields tune budget behavior for production REST and MCP clients without changing default compatibility:
 
 - **`block_scope`** defaults to `"identity"`. With `"route"`, a successful export can reach the budget and still return 200. The next over-budget request from the same client on that route receives 429. Other routes and clients remain unaffected. D05, D06, D08 and hard GraphQL policy violations can still block the identity.
-- **`api_warning`** defaults to `"pow"`. With `"observe"`, a non-browser API or MCP warning retains the D10 reason `api_exfiltration_warning`. Both actions are `allow`. The console reports `warning_only` and increments `d10_api_warnings`. GET requests explicitly preferring HTML can still receive a challenge. Hard limits remain in effect.
+- **`api_warning`** defaults to `"pow"`. With `"observe"`, a non-browser D10 warning retains the D10 reason `api_exfiltration_warning`. Both actions are `allow`. The console reports `warning_only` and increments `d10_api_warnings`. GET requests explicitly preferring HTML can still receive a challenge. Hard limits remain in effect.
 
 Route denials carry `X-Trailglass-Budget-Scope: route` and `X-Trailglass-Budget-Unit`. The unit determines the response and recovery guidance.
 
@@ -68,6 +79,19 @@ Route denials carry `X-Trailglass-Budget-Scope: route` and `X-Trailglass-Budget-
 For authenticated machine-to-machine APIs, pair `"block_scope": "route"` with `"api_warning": "observe"` in [behaviors.json](../rules/behaviors.json).
 
 ### MCP and JSON-RPC 2.0 rules
+
+A complete, single `tools/call` gets a budget route such as `/mcp/tool/list_customers`. With route limits, consuming that budget leaves `tools/list` and `get_order` available to the same credential. The HTTP path sent upstream stays `/mcp`. Tool labels preserve case and accept 1–64 ASCII letters, digits, dots, underscores or hyphens, subject to the normal route privacy checks. Batches, unsafe names, `resources/read` and `prompts/get` share the base route. Discovery and initialization ignore exhausted route windows. Oversized requests, independent tool-call limits and identity blocks still apply.
+
+The longest matching `route_overrides[].path_prefix` wins. Set `/mcp` for inherited limits and `/mcp/tool/list_customers` for a more specific budget. In **Export budgets**, **Allow** pauses only that client's selected route. For history review, declare known labels with `--route-templates /mcp,/mcp/tool/list_customers,/mcp/tool/get_order`. Undeclared routes retain separate private identifiers and only configured mappings are exported.
+
+By default, Shield returns HTTP 429 for exhausted route budgets and HTTP 403 for hard tool-policy blocks. On `shield` or `init`, use `--mcp-error-format jsonrpc` (runtime field `"mcp_error_format": "jsonrpc"`) to return HTTP 200 and a JSON-RPC 2.0 error with the original ID. The client must accept JSON. The ID must be a string or number of at most 128 encoded bytes. Notifications, batches, truncated envelopes, invalid IDs, SSE-only clients and external authorization retain HTTP errors. Set `http` to restore the default.
+
+| Error code | Client action |
+| --- | --- |
+| `-32029` | Check `error.data.error`, `scope` and `unit`. Wait at least `retry_after` seconds when present. Reduce oversized requests. |
+| `-32003` | Stop the blocked call and check the MCP tool policy. |
+
+Run the [local MCP demo](../examples/mcp/) to test JSON and SSE through Shield. With `api_warning: "observe"`, a D11 soft limit alone allows the request and records `mcp_tool_abuse` with `warning_only` in the console. It counts as a D11 hit. If a D10 warning also applies, the D11 challenge still takes priority. The `d10_api_warnings` counter and policy review cover D10 only. With `"pow"`, eligible clients still face a challenge. Hard D11 limits still reject the current RPC in enforce mode.
 
 Configure tool budgets and sensitive or blocked tool names in [rules/behaviors.json](../rules/behaviors.json). Test the checkout’s rules against a synthetic request before deployment.
 
@@ -202,14 +226,14 @@ Mode changes are local to a process. Repeat on each replica and reconcile any ex
 
 ## Supply chain and artifact verification
 
-The [installer](../scripts/install.sh) checks the selected Linux or macOS archive against `SHA256SUMS` before extraction. For manual verification, choose a published [release](https://github.com/0xauditx/trailglass/releases) and use an authenticated GitHub CLI in an empty directory. The Linux amd64 example below uses v6.12.0. Keep the version consistent across filenames and tags.
+The [installer](../scripts/install.sh) checks the selected Linux or macOS archive against `SHA256SUMS` before extraction. For manual verification, choose a published [release](https://github.com/0xauditx/trailglass/releases) and use an authenticated GitHub CLI in an empty directory. The Linux amd64 example below uses v6.13.0. Keep the version consistent across filenames and tags.
 
 ```sh
 set -eu
-gh release view v6.12.0 --repo 0xauditx/trailglass --json assets --jq '.assets[].name'
-archive=trailglass_6.12.0_linux_amd64.tar.gz
-sbom=trailglass_6.12.0.spdx.json
-gh release download v6.12.0 --repo 0xauditx/trailglass -p "$archive" -p "$sbom" -p SHA256SUMS
+gh release view v6.13.0 --repo 0xauditx/trailglass --json assets --jq '.assets[].name'
+archive=trailglass_6.13.0_linux_amd64.tar.gz
+sbom=trailglass_6.13.0.spdx.json
+gh release download v6.13.0 --repo 0xauditx/trailglass -p "$archive" -p "$sbom" -p SHA256SUMS
 gh attestation verify SHA256SUMS --repo 0xauditx/trailglass
 for asset in "$archive" "$sbom"; do
   expected=$(awk -v file="$asset" '$2 == file {print $1}' SHA256SUMS)
@@ -226,8 +250,8 @@ For container deployments, verify the GHCR image separately and inspect the OCI 
 
 ```sh
 set -eu
-gh attestation verify oci://ghcr.io/0xauditx/trailglass:6.12.0 --repo 0xauditx/trailglass
-helm show values oci://ghcr.io/0xauditx/charts/trailglass --version 6.12.0
+gh attestation verify oci://ghcr.io/0xauditx/trailglass:6.13.0 --repo 0xauditx/trailglass
+helm show values oci://ghcr.io/0xauditx/charts/trailglass --version 6.13.0
 ```
 
 Compare the signing workflow and source revision with the intended release. Retain its **SPDX SBOM** (software bill of materials) with the verified digests for inventory and dependency review. Stop if any required asset or attestation is missing or mismatched. The SBOM checksum is covered by the attested manifest. The archive and image attestations cover their respective artifacts only. Review the chart and rendered manifests separately.
@@ -236,12 +260,12 @@ Compare the signing workflow and source revision with the intended release. Reta
 
 ### Kubernetes with Helm
 
-Inspect the [chart](../charts/trailglass/Chart.yaml), [values](../charts/trailglass/values.yaml) and the API rollout starter [examples/helm/values-api.yaml](../examples/helm/values-api.yaml) (preconfigured with `shadow`, `credentialHeaders`, `routeTemplates`, optional `budgetHistory`, `block_scope: "route"` and `api_warning: "observe"`). Set `image.repository`, `image.tag` and `upstream` explicitly. The chart version and image tag are independent. For a digest pin, set `image.tag` to `6.12.0@sha256:<verified_digest>` and check the rendered image reference. The default two replicas run in shadow. Before switching multiple replicas to challenge or enforce, provide `keys.existingSecret` with key `keys.json` and a shared store such as `store.existingSecret` with key `store_url`. Use an existing Secret for authenticated stores.
+Inspect the [chart](../charts/trailglass/Chart.yaml), [values](../charts/trailglass/values.yaml) and the API rollout starter [examples/helm/values-api.yaml](../examples/helm/values-api.yaml) (preconfigured with `shadow`, `credentialHeaders`, `routeTemplates`, optional `budgetHistory`, `block_scope: "route"` and `api_warning: "observe"`). Set `image.repository`, `image.tag` and `upstream` explicitly. The chart version and image tag are independent. For a digest pin, set `image.tag` to `6.13.0@sha256:<verified_digest>` and check the rendered image reference. The default two replicas run in shadow. Before switching multiple replicas to challenge or enforce, provide `keys.existingSecret` with key `keys.json` and a shared store such as `store.existingSecret` with key `store_url`. Use an existing Secret for authenticated stores.
 
 For a pinned OCI chart, review the upstream and secret references in your values file, then select the intended namespace in your Kubernetes context before installing.
 
 ```sh
-helm install trailglass oci://ghcr.io/0xauditx/charts/trailglass --version 6.12.0 -f examples/helm/values-api.yaml
+helm install trailglass oci://ghcr.io/0xauditx/charts/trailglass --version 6.13.0 -f examples/helm/values-api.yaml
 ```
 
 For a source checkout, render with `helm template trailglass ./charts/trailglass -f values-production.yaml` using your reviewed values file. Deploy with `helm upgrade --install trailglass ./charts/trailglass -f values-production.yaml`. Pod state uses `emptyDir`. The init container copies supplied keys and `rules.customPacks` at startup. Roll pods after changing those inputs.

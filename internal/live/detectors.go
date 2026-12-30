@@ -1,6 +1,7 @@
 package live
 
 import (
+	"cmp"
 	"path"
 	"regexp"
 	"slices"
@@ -233,7 +234,7 @@ func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, admittedMode enf
 	if !client.exempts("D08") && w.pathSweep(client, r.PathHash, r.Status, now, cfg.PathSweep) == enforce.PathSweepBlock {
 		w.responseBlock(client, enforce.PathSweepBlock, "")
 	}
-	metered := !client.exempts("D10")
+	metered := !client.exempts("D10") && !(r.mcpControl && cfg.ExfilBudget.BlockScope == "route")
 	if metered {
 		w.c.budgetResponse(&client, &r, now, pack, &cfg.ExfilBudget)
 	}
@@ -266,7 +267,7 @@ func (w *worker) observe(r ResponseFacts, pack *rules.Snapshot, admittedMode enf
 	if r.Status == 401 || r.Status == 403 {
 		denial = evidence.ID(r.RequestID)
 	}
-	s := w.track(r.Tenant, client.ScopeKey(), r.RouteTemplate, r.ObjectID, denial, now)
+	s := w.track(r.Tenant, client.ScopeKey(), cmp.Or(r.mcpBaseRoute, r.RouteTemplate), r.ObjectID, denial, now)
 	if s != nil && len(s.objects) > w.c.opt.SweepThreshold && len(s.denials) >= w.c.opt.DenialThreshold {
 		w.responseBlock(client, enforce.DeniedSweep, "")
 	}
@@ -296,6 +297,7 @@ func (w *worker) decide(r RequestFacts, now time.Time) Admission {
 		c.apply(&d, r, enforce.HoneyRoute)
 	} else {
 		reason := ""
+		var mcpWarning bool
 		sig, ok := w.signals.Get(state.Key{Tenant: r.Tenant, ID: r.ScopeKey()})
 		if ok && (sig.reason != enforce.Progression || !r.exempts("D01")) {
 			reason = sig.reason
@@ -305,7 +307,7 @@ func (w *worker) decide(r RequestFacts, now time.Time) Admission {
 		if reason != enforce.Violation && r.WorkloadClass != "authorized_batch" && !c.exempt(r) {
 			var s *sweep
 			if !r.exempts("D05") {
-				s = w.track(r.Tenant, r.ScopeKey(), r.RouteTemplate, r.ObjectID, "", now)
+				s = w.track(r.Tenant, r.ScopeKey(), cmp.Or(r.mcpBaseRoute, r.RouteTemplate), r.ObjectID, "", now)
 			}
 			if s != nil {
 				limit := c.opt.SweepThreshold
@@ -316,7 +318,7 @@ func (w *worker) decide(r RequestFacts, now time.Time) Admission {
 					reason = enforce.Sweep
 				}
 			}
-			reason, denial = w.behavior(r, now, reason)
+			reason, denial, mcpWarning = w.behavior(r, now, reason)
 		}
 		if reason == "" && r.HeaderMismatch && !r.exempts("D07") {
 			reason = enforce.Mismatch
@@ -326,6 +328,9 @@ func (w *worker) decide(r RequestFacts, now time.Time) Admission {
 			d.EvidenceRefs = []string{r.MarkerRef}
 		}
 		c.apply(&d, r, reason)
+		if mcpWarning {
+			d.Action, d.WouldAction, d.Outcome = enforce.ActionAllow, enforce.ActionAllow, "warning_only"
+		}
 		if denial.Unit != "" {
 			d.BudgetUnit = string(denial.Unit)
 		}

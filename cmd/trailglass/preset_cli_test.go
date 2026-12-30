@@ -368,3 +368,16 @@ Base rules   --rules-dir "base"
 		t.Fatalf("unexpected defaults or truncation counts: %s", diag)
 	}
 }
+
+func TestLearnNoCalibration(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const profile = `{"routes":[{"route_template":"/small","samples":1,"max_records":1},{"route_template":"/empty","samples":5}]}`
+	if err := os.WriteFile("profile.json", []byte(profile), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, diag := runCLI(t, 0, "learn", "--from-file", "profile.json", "--min-samples", "4")
+	if !json.Valid([]byte(out)) || !strings.Contains(diag, "skipped, 1/4 samples") || !strings.Contains(diag, "skipped, no records") ||
+		!strings.Contains(diag, "No routes calibrated. Base thresholds unchanged.") || !strings.Contains(diag, "4 window samples") {
+		t.Fatal(diag)
+	}
+}

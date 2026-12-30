@@ -31,7 +31,7 @@ func (e *Edge) AuthorizeWithRules(w http.ResponseWriter, r *http.Request, challe
 // AuthorizeAdmission preserves the exact admission through response inspection.
 func (e *Edge) AuthorizeAdmission(w http.ResponseWriter, r *http.Request, challengeStatus int, external bool) (live.RequestFacts, bool, live.Admission) {
 	pack := e.active.Load()
-	f, route := e.facts(r, pack)
+	f, route, hints := e.facts(r, pack)
 	if f.PinRules(pack.snapshot) {
 		// The edge and coordinator publish separately. Only a mismatched
 		// overflow classification needs to revisit the replayable prefix.
@@ -60,6 +60,12 @@ func (e *Edge) AuthorizeAdmission(w http.ResponseWriter, r *http.Request, challe
 		w.Header().Set("X-Trailglass-Decision", d.DecisionID)
 		w.Header().Set("X-Trailglass-Action", string(d.Action))
 		w.Header().Set("X-Trailglass-Request", f.RequestID)
+	}
+	// Never let a successful transport status authorize a gateway subrequest.
+	if !external && d.Action == enforce.ActionBlock && (a.Budget.Kind != "" || d.DetectorID == "D11") &&
+		e.cfg.MCPErrorFormat == "jsonrpc" && hints.MCPDetected && len(hints.MCPRequestID) != 0 && enforce.AcceptsJSON(r) {
+		enforce.WriteMCPError(w, hints.MCPRequestID, hints.MCPSingleTool, d.DecisionID, a.Budget.Scope, string(a.Budget.Kind), int(a.Budget.RetryAfter/time.Second))
+		return f, false, a
 	}
 	if d.Action == enforce.ActionBlock && a.Budget.Kind != "" {
 		enforce.WriteBudgetExceeded(w, d.DecisionID, a.Budget.Scope, string(a.Budget.Kind), int(a.Budget.RetryAfter/time.Second))

@@ -26,9 +26,11 @@ func validRef(v string) bool {
 	return err == nil
 }
 
-func validLimits(l rules.Limits) bool {
+func validLimits(l rules.Limits, defaults bool) bool {
+	// Only the in-memory one-record shortcut has no separate warning level.
+	oneRecord := defaults && l.ChallengeRecords == 1 && l.BlockRecords == 1
 	return l.ChallengePages > 0 && l.ChallengePages < l.BlockPages && l.BlockPages <= 1_000_000 &&
-		l.ChallengeRecords > 0 && l.ChallengeRecords < l.BlockRecords && l.BlockRecords <= 1_000_000_000 &&
+		l.ChallengeRecords > 0 && (l.ChallengeRecords < l.BlockRecords || oneRecord) && l.BlockRecords <= 1_000_000_000 &&
 		(l.ChallengeBytes == 0 && l.BlockBytes == 0 || l.ChallengeBytes > 0 && l.ChallengeBytes < l.BlockBytes)
 }
 
@@ -39,12 +41,12 @@ func (h Header) valid() bool {
 		h.RouteCapacity < 1 || h.RouteCapacity > 1<<20 || h.PlanTTL < time.Millisecond || h.PlanTTL > 24*time.Hour || p.Window < time.Second || p.Window > 24*time.Hour ||
 		p.GraphQLMaxAliases < 1 || p.GraphQLMaxAliases > 4096 || p.MaxInflight < 1 || p.MaxInflight > 4096 ||
 		p.APIWarning != "pow" && p.APIWarning != "observe" || p.BlockScope != "identity" && p.BlockScope != "route" ||
-		!validLimits(p.Limits) || len(p.Overrides) > 1024 {
+		!validLimits(p.Limits, true) || len(p.Overrides) > 1024 {
 		return false
 	}
 	seen := map[string]bool{}
 	for _, o := range p.Overrides {
-		if !safeRoute(o.PathPrefix) || !validLimits(o.Limits) || seen[o.PathPrefix] {
+		if !safeRoute(o.PathPrefix) || !validLimits(o.Limits, false) || seen[o.PathPrefix] {
 			return false
 		}
 		seen[o.PathPrefix] = true

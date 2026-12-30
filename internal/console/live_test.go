@@ -191,6 +191,8 @@ func TestLiveConsole(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
+		"Export budgets for HTTP APIs &amp; MCP — stop valid keys and runaway AI agents from draining data behind HTTP 200.",
+		"['exfil','Export budget']", "['mcp','MCP tool guard']", "['path_sweep','Path sweep']", "Budget update errors",
 		"createElementNS", "Exemptions", "exemption_hits", "D10 Settle Err", "d10_settlement_errors",
 		"Store Circuit", "model.store_stats", "circuit_open", "circuit_trips", "total_latency_ns", "CLOSED", "OPEN",
 		"Exemption ID", "d.exemption_id", "P95 / Max Bytes", "p95_bytes", "max_bytes", "KiB", "MiB", "Truncated",

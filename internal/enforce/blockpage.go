@@ -3,6 +3,7 @@ package enforce
 import (
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"mime"
 	"net/http"
 	"regexp"
@@ -15,6 +16,16 @@ var decisionReference = regexp.MustCompile(`^d_[A-Za-z0-9_-]{1,64}$`)
 
 // WriteBudgetExceeded exposes only the decision reference and retry guidance.
 func WriteBudgetExceeded(w http.ResponseWriter, decisionID, scope, unit string, retryAfter int) {
+	code, retryAfter := budgetHeaders(w.Header(), scope, unit, retryAfter)
+	w.WriteHeader(http.StatusTooManyRequests)
+	json.NewEncoder(w).Encode(struct {
+		Error      string `json:"error"`
+		RetryAfter int    `json:"retry_after,omitempty"`
+		DecisionID string `json:"decision_id"`
+	}{code, max(0, retryAfter), decisionID})
+}
+
+func budgetHeaders(h http.Header, scope, unit string, retryAfter int) (string, int) {
 	code := "export_budget_exhausted"
 	switch unit {
 	case "inflight":
@@ -23,7 +34,6 @@ func WriteBudgetExceeded(w http.ResponseWriter, decisionID, scope, unit string, 
 		code = "export_request_too_large"
 		retryAfter = 0
 	}
-	h := w.Header()
 	h.Set("Content-Type", "application/json")
 	h.Set("Cache-Control", "private, no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -33,12 +43,79 @@ func WriteBudgetExceeded(w http.ResponseWriter, decisionID, scope, unit string, 
 	if retryAfter > 0 {
 		h.Set("Retry-After", strconv.Itoa(retryAfter))
 	}
-	w.WriteHeader(http.StatusTooManyRequests)
-	json.NewEncoder(w).Encode(struct {
-		Error      string `json:"error"`
-		RetryAfter int    `json:"retry_after,omitempty"`
-		DecisionID string `json:"decision_id"`
-	}{code, max(0, retryAfter), decisionID})
+	return code, retryAfter
+}
+
+// AcceptsJSON honors explicit exclusions even in the presence of a wildcard.
+func AcceptsJSON(r *http.Request) bool {
+	lines := r.Header.Values("Accept")
+	if len(lines) == 0 {
+		return true
+	}
+	best, allowed := 0, false
+	for _, line := range lines {
+		for part := range strings.SplitSeq(line, ",") {
+			media, params, err := mime.ParseMediaType(part)
+			if err != nil {
+				continue
+			}
+			var rank int
+			switch media {
+			case "application/json":
+				rank = 3
+			case "application/*":
+				rank = 2
+			case "*/*":
+				rank = 1
+			default:
+				continue
+			}
+			if rank < best {
+				continue
+			}
+			q := 1.0
+			if raw, ok := params["q"]; ok {
+				q, err = strconv.ParseFloat(raw, 64)
+			}
+			best, allowed = rank, err == nil && q > 0 && q <= 1
+		}
+	}
+	return allowed
+}
+
+// WriteMCPError receives a validated, bounded scalar ID from the inspector.
+// It is reflected only to this client and never becomes a decision field.
+func WriteMCPError(w http.ResponseWriter, id json.RawMessage, tool, decisionID, scope, unit string, retryAfter int) {
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Cache-Control", "private, no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Trailglass-Decision", decisionID)
+	code, message := -32003, "MCP tool blocked by policy or call limit"
+	data := map[string]any{"error": "mcp_tool_blocked", "decision_id": decisionID}
+	if unit != "" {
+		reason, wait := budgetHeaders(h, scope, unit, retryAfter)
+		data["error"], data["scope"], data["unit"] = reason, scope, unit
+		code, message = -32029, "Export budget exhausted"
+		switch unit {
+		case "inflight":
+			message = "Export concurrency limit reached"
+		case "request_too_large":
+			message = "Export request too large, reduce the page size"
+		}
+		if tool != "" {
+			message += " for " + tool
+		}
+		if wait > 0 {
+			data["retry_after"] = wait
+			message += fmt.Sprintf(" (retry after %ds or narrow your query)", wait)
+		}
+	}
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]any{
+		"jsonrpc": "2.0", "id": id,
+		"error": map[string]any{"code": code, "message": message, "data": data},
+	})
 }
 
 // PrefersHTML reports whether a GET explicitly prefers HTML.

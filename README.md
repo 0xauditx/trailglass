@@ -21,23 +21,54 @@ Traditional rate limiters count **requests per second** — so a leaked API key 
 
 ## Quickstart
 
-### Try the interactive simulator (no backend required)
+### Try it in 10 seconds
 
-Build from source with Go 1.24+ (zero external dependencies) — or grab a checksum-verified Linux/macOS binary via [scripts/install.sh](scripts/install.sh) or [Releases](https://github.com/0xauditx/trailglass/releases):
+Run the terminal demo with Docker. No backend or Trailglass installation needed. Its export scenario uses the default identity block (403). The API preset below limits one route (429) in enforce mode.
+
+```sh
+docker run --rm ghcr.io/0xauditx/trailglass:6.13.0 demo --live --once
+```
+
+For the **interactive console**, use the local binary. The console binds to loopback for safety, so Docker port publishing cannot reach it. [Install](scripts/install.sh) on Linux or macOS and open [127.0.0.1:8787](http://127.0.0.1:8787/).
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/0xauditx/trailglass/main/scripts/install.sh | sh
+export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
+trailglass demo --live
+```
+
+Or build the current checkout with Go 1.24+. Avoid `go install github.com/0xauditx/trailglass/cmd/trailglass@latest`, which can select v1.0.0.
 
 ```sh
 git clone https://github.com/0xauditx/trailglass.git
 cd trailglass && make build
-./build/trailglass demo --live
+export PATH="$PWD/build:$PATH"
+trailglass demo --live
 ```
 
-Open **[http://127.0.0.1:8787/](http://127.0.0.1:8787/)** and run **API Data Drain (D10)** across `Shadow`, `Challenge`, and `Enforce` modes.
+Run **Export budget** in each mode. Stop the demo with Ctrl+C.
+
+### Protect your API or MCP server in one command
+
+With your service listening on port 9000, start Shield in one command — no configuration files or `init` step needed.
+
+```sh
+trailglass shield --upstream http://127.0.0.1:9000 --max-records 500 --mode enforce
+```
+
+Point your client at **`http://127.0.0.1:8080`**, keeping the same path and API key. Shield counts records per credential and route over one minute. Ten responses of 50 records each pass. The next request gets **429** with `Retry-After` before it reaches your service. Use `--window 5m` to change the window.
+
+**Try the [two-tool MCP demo](examples/mcp/).** After `list_customers` reaches 500 records, the same key can still run `tools/list` and `get_order`. Each single tool call has its own budget route, such as `/mcp/tool/list_customers`. Add **`--mcp-error-format jsonrpc`** to let an MCP SDK read the rejection as `McpError` with `error.data.retry_after` over HTTP 200. Add `--console-listen 127.0.0.1:8787` to inspect usage and temporarily allow one tool for one client.
+
+These shortcuts change the running process only. Without a runtime file, `--max-records` selects the API preset. Stop the local proxy before starting the rollout below.
 
 <a id="production-rollout"></a>
 
-### Put it in front of your API (shadow mode first)
+<a id="put-it-in-front-of-your-api-shadow-mode-first"></a>
 
-Generate an API-safe config (`shadow` mode, `Authorization` / `X-API-Key` tracking, route-scoped `429` limits) and start proxying `:8080 → :9000`:
+### Roll out to production in shadow mode
+
+With your API running on `:9000`, start Shield on `:8080`. The API preset tracks `Authorization` / `X-API-Key` and scopes limits to each route. For a working upstream, try the [MCP JSON and SSE demo](examples/mcp/).
 
 ```sh
 trailglass init --preset api \
@@ -49,16 +80,18 @@ trailglass init --preset api \
 trailglass shield --runtime-config ./tg-deploy/runtime.json
 ```
 
-Before switching to `enforce`, calibrate thresholds with `trailglass learn` and replay captured shadow traffic with `trailglass policy review` to verify zero denial regressions ([full rollout & Kubernetes Helm guide](docs/integration.md#safe-shadow-to-enforce-rollout-and-rollback)).
+Keep Shield in `shadow` while it observes representative traffic. Use `trailglass learn` to stage candidate thresholds, stop Shield cleanly to seal the history, then run `trailglass policy review` to check for new denials before switching to `enforce`. Follow the [rollout and rollback commands](docs/integration.md#safe-shadow-to-enforce-rollout-and-rollback). For MCP history, include the tool routes you plan to review in `--route-templates`.
 
-To check how Trailglass counts any single saved JSON, CSV, or MCP SSE response without starting a server:
+### Check a saved response offline
+
+Use the generated configuration and one saved file. Trailglass infers JSON, CSV, NDJSON/JSONL and MCP SSE by extension (or set `--response-content-type` explicitly).
 
 ```sh
-trailglass rules test \
-  --path /api/customers \
-  --response-body ./response.json \
-  --response-copies 10
+trailglass rules test --runtime-config ./tg-deploy/runtime.json \
+  --path /api/customers --response-body ./response.json --response-copies 10
 ```
+
+Swap in `./response.csv` or use `--path /mcp --response-body ./response.sse`. Check **Media type** and **Truncated** before relying on a zero count.
 
 ## Live operator console
 
@@ -80,7 +113,7 @@ Inspect per-credential export budgets, truncation/skip quality, and latency in r
 | **Nginx / Traefik** ([Nginx](examples/nginx), [Traefik](examples/traefik)) | Callback | Callback | Full | Request-only or `/v1/observe` |
 
 > [!NOTE]
-> Trailglass limits **subsequent requests** after a budget is reached and cannot interrupt an already-streaming response. Keep per-object authorization and hard query caps at your origin ([operational limits](docs/limitations.md)).
+> A page limit rejects the request that reaches it before forwarding. Record and byte counts settle after delivery and affect **subsequent requests**. Keep per-object authorization and hard query caps at your origin ([operational limits](docs/limitations.md)).
 
 <a id="architecture"></a>
 

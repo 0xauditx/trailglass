@@ -6,6 +6,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -18,6 +19,11 @@ const (
 // RuntimeConfig is shared by shield and authorize. Listener defaults depend
 // on the selected command. File options contain paths, never key material.
 type RuntimeConfig struct {
+	// Shield command-line overrides are never read from or saved to runtime.json.
+	APIPreset    bool          `json:"-"`
+	MaxRecords   int           `json:"-"`
+	BudgetWindow time.Duration `json:"-"`
+
 	Tenant                  string   `json:"tenant"`
 	Mode                    string   `json:"mode"`
 	Listen                  string   `json:"listen"`
@@ -56,6 +62,7 @@ type RuntimeConfig struct {
 	ActorHeader             string   `json:"actor_header"`
 	WorkloadHeader          string   `json:"workload_header"`
 	GraphQLPaths            []string `json:"graphql_paths,omitzero"`
+	MCPErrorFormat          string   `json:"mcp_error_format,omitempty"`
 	MCPPaths                []string `json:"mcp_paths,omitzero"`
 	RouteTemplates          []string `json:"route_templates,omitzero"`
 	DecoyPaths              []string `json:"decoy_paths,omitzero"`
@@ -69,6 +76,10 @@ type RuntimeConfig struct {
 
 func DefaultRuntime() RuntimeConfig {
 	return RuntimeConfig{BudgetHistoryMaxBytes: DefaultHistoryBytes, Tenant: "local", Mode: "shadow", NormalizeAcceptEncoding: true, FailOpen: true, PoWDifficulty: 16, Adapter: "envoy", ShutdownTimeoutSeconds: 5}
+}
+
+func (r RuntimeConfig) ValidMCPErrorFormat() bool {
+	return r.MCPErrorFormat == "" || r.MCPErrorFormat == "http" || r.MCPErrorFormat == "jsonrpc"
 }
 
 func (r RuntimeConfig) ValidHistory() bool {
@@ -117,7 +128,7 @@ func LoadRuntime(r io.Reader) (RuntimeConfig, error) {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
 	if d.Decode(&cfg) != nil || len(bytes.Trim(data[d.InputOffset():], " \n\r\t")) > 0 ||
-		!cfg.ValidStoreSource() || !cfg.ValidUpstreamTLS() || !cfg.ValidShutdown() || !cfg.ValidHistory() {
+		!cfg.ValidMCPErrorFormat() || !cfg.ValidStoreSource() || !cfg.ValidUpstreamTLS() || !cfg.ValidShutdown() || !cfg.ValidHistory() {
 		return RuntimeConfig{}, ErrInvalid
 	}
 	cfg.CredentialHeaders, err = NormalizeCredentialHeaders(cfg.CredentialHeaders)

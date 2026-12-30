@@ -574,3 +574,63 @@ func TestD10StreamingByteBudget(t *testing.T) {
 		t.Fatal(d)
 	}
 }
+
+func TestD11APIWarning(t *testing.T) {
+	for _, tc := range []struct {
+		warning string
+		pack    *rules.Snapshot
+		action  enforce.Action
+		outcome string
+	}{
+		{"pow", nil, enforce.ActionChallenge, ""},
+		{"observe", routeRules(t), enforce.ActionAllow, "warning_only"},
+	} {
+		t.Run(tc.warning, func(t *testing.T) {
+			c := create(t, Options{Mode: enforce.ModeEnforce, Timeout: time.Second, Rules: tc.pack})
+			r := mcpRequest(t, c, "", `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"read_catalog"}}`)
+			r.CredentialRef = "reader"
+			for range 29 {
+				checkMCP(t, c, r, enforce.ActionAllow, "")
+			}
+			for range 30 {
+				d := c.Decide(t.Context(), r)
+				if d.Action != tc.action || d.WouldAction != tc.action || d.DetectorID != "D11" ||
+					!slices.Equal(d.ReasonCodes, []string{enforce.MCPAbuseChallenge}) || d.Outcome != tc.outcome ||
+					d.BudgetScope != "" || d.BudgetUnit != "" || d.RetryAfterSeconds != 0 || !d.ExpiresAt.IsZero() {
+					t.Fatal(d)
+				}
+			}
+			s := c.Snapshot()
+			if s.DetectorHits["D11"] != 30 || s.Counters["d10_api_warnings"] != 0 || s.Counters["would_challenge"] != 0 ||
+				s.RecentDecisions[len(s.RecentDecisions)-1].Outcome != tc.outcome ||
+				(tc.action == enforce.ActionAllow && c.MetricsSnapshot().Challenged != 0) {
+				t.Fatal(s.DetectorHits, s.Counters)
+			}
+			checkMCP(t, c, r, enforce.ActionBlock, enforce.MCPToolBudgetBlock)
+			r.CredentialRef, r.MCPToolCalls, r.MCPResourceReads = "resource", 0, 40
+			checkMCP(t, c, r, enforce.ActionBlock, enforce.MCPToolBudgetBlock)
+			r.CredentialRef, r.MCPResourceReads, r.MCPBatchSize = "batch", 0, 21
+			checkMCP(t, c, r, enforce.ActionBlock, enforce.MCPBatchBlock)
+			r.CredentialRef, r.MCPBatchSize, r.MCPOverflowBlocked = "blocked", 11, true
+			checkMCP(t, c, r, enforce.ActionBlock, enforce.MCPToolBudgetBlock)
+			r.CredentialRef, r.MCPOverflowBlocked, r.MCPOverflowSensitive = "sensitive", false, 5
+			checkMCP(t, c, r, enforce.ActionBlock, enforce.MCPToolBudgetBlock)
+		})
+	}
+}
+
+func TestD11AdvisoryPreservesOtherDecisions(t *testing.T) {
+	c := create(t, Options{Mode: enforce.ModeEnforce, Timeout: time.Second, Rules: routeRules(t)})
+	r := mcpRequest(t, c, "reader", `{"jsonrpc":"2.0","method":"tools/list"}`)
+	r.MCPEnumCalls = 6
+	r.NetworkRef, r.ToolFamily = "network", "scanner_a"
+	checkMCP(t, c, r, enforce.ActionAllow, enforce.MCPAbuseChallenge)
+	r.ToolFamily = "browser_chrome"
+	if d := c.Decide(t.Context(), r); d.DetectorID != "D11" || d.Action != enforce.ActionChallenge {
+		t.Fatal(d)
+	}
+	r.PageSize = 501
+	if d := c.Decide(t.Context(), r); d.DetectorID != "D10" || d.Action != enforce.ActionBlock || d.Outcome != "route_limited" {
+		t.Fatal(d)
+	}
+}

@@ -57,6 +57,27 @@ func (s *Snapshot) DetectorRules() Behaviors {
 	return b
 }
 
+// WithBudgetDefaults overlays validated Shield flags on a private copy.
+// Keep file validation, per-route overrides and the original snapshot intact.
+func (s Snapshot) WithBudgetDefaults(api bool, records int, window Window) *Snapshot {
+	e := &s.behaviors.ExfilBudget
+	before := *e
+	if api {
+		e.BlockScope, e.APIWarning = "route", "observe"
+	}
+	if records > 0 {
+		e.ChallengeRecords, e.BlockRecords = max(1, records/2), records
+	}
+	if window > 0 {
+		e.Window = window
+	}
+	if e.Limits != before.Limits || e.Window != before.Window || e.APIWarning != before.APIWarning || e.BlockScope != before.BlockScope {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%s/%s/%s/%d/%d/%d", s.hash, e.BlockScope, e.APIWarning, e.Window, e.ChallengeRecords, e.BlockRecords)))
+		s.hash = hex.EncodeToString(sum[:])
+	}
+	return &s
+}
+
 // Decoys excludes simulated writes unless the caller explicitly opts in.
 func (s *Snapshot) Decoys(includeSimulatedWrites bool) []Decoy {
 	var out []Decoy

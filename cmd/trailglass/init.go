@@ -108,6 +108,17 @@ func validRouteTemplates(templates []string) bool {
 	return true
 }
 
+func apiIdentityDefaults(r *config.RuntimeConfig, set map[string]bool) {
+	if !set["credential-headers"] {
+		r.CredentialHeaders = []string{"Authorization", "X-API-Key"}
+	}
+	if !set["session-cookie"] {
+		r.SessionCookie = ""
+	}
+}
+
+const invalidMCPFormat = usageError("--mcp-error-format must be http or jsonrpc")
+
 func initCommand(args []string) error {
 	f := flags("init")
 	r := config.DefaultRuntime()
@@ -142,29 +153,34 @@ func initCommand(args []string) error {
 	})
 	templates := f.String("route-templates", "", "comma-separated route templates with optional {id} placeholders")
 	graphql := f.String("graphql-paths", "", "comma-separated exact GraphQL paths")
+	f.StringVar(&r.MCPErrorFormat, "mcp-error-format", "", "MCP denials: http (default) or jsonrpc")
 	mcp := f.String("mcp-paths", "", "comma-separated exact MCP paths")
 	trusted := f.String("trusted-proxies", "", "comma-separated trusted gateway CIDRs")
 	f.BoolVar(&r.EnableSimulatedWrites, "enable-simulated-writes", false, "isolate simulated writes")
 	if err := parse(f, args); err != nil {
 		return err
 	}
+	set := explicitFlags(f)
+	if set["mcp-error-format"] && (r.MCPErrorFormat == "" || !r.ValidMCPErrorFormat()) {
+		return invalidMCPFormat
+	}
 	switch *preset {
 	case "":
 	case "api":
-		set := explicitFlags(f)
-		if !set["mode"] {
-			r.Mode = "shadow"
-		}
-		if !set["credential-headers"] {
-			r.CredentialHeaders = []string{"Authorization", "X-API-Key"}
-		}
-		if !set["session-cookie"] {
-			r.SessionCookie = ""
-		}
+		apiIdentityDefaults(&r, set)
 	default:
-		return invalid
+		return usageError("--preset must be api")
 	}
-	if *out == "" || r.Upstream == "" || r.Listen == "" || !validRuntime(r) || !r.ValidStoreSource() || !r.ValidHistory() {
+	if !enforce.Mode(r.Mode).Valid() {
+		return invalidMode
+	}
+	if r.Upstream == "" {
+		return usageError("--upstream is required (example: --upstream http://127.0.0.1:9000)")
+	}
+	if *out == "" {
+		return usageError("--out is required (example: --out ./tg-deploy)")
+	}
+	if r.Listen == "" || !validRuntime(r) || !r.ValidStoreSource() || !r.ValidHistory() {
 		return invalid
 	}
 	if addr := r.MetricsListen; addr != "" && (!validListener(addr) || addr == r.Listen || addr == r.ConsoleListen) {
