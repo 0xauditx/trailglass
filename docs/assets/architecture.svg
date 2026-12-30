@@ -1,48 +1,104 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 464" width="1200" height="464" role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif">
-  <title id="title">How Trailglass enforces a route budget</title>
-  <desc id="desc">Page 10 returns 50 more customers, settling at 500 / 500. Shield refuses page 11 with 429 Too Many Requests · Retry-After · 0 origin hits. The same API key can still read orders.</desc>
-  <rect width="1200" height="464" fill="#FAFAF9"/>
-  <g font-size="24" font-weight="700" fill="#18181B">
-    <text x="48" y="42">Client <tspan font-size="19" font-weight="400" fill="#52525B">· API key A</tspan></text>
-    <text x="600" y="42" text-anchor="middle" fill="#087F68">Trailglass Shield</text>
-    <text x="1152" y="42" text-anchor="end">Origin API</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" width="1200" height="440" role="img" aria-labelledby="t-arch-l d-arch-l">
+  <title id="t-arch-l">Trailglass Architecture</title>
+  <desc id="d-arch-l">AI agents and API clients connect through Trailglass, which meters streamed response records per credential, route, and MCP tool before enforcing budgets without modifying upstream servers.</desc>
+  <defs>
+    <linearGradient id="bg-l" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#F1F5F9"/>
+    </linearGradient>
+    <linearGradient id="center-l" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F0FDFA"/>
+    </linearGradient>
+    <marker id="arrow-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#64748B"/>
+    </marker>
+    <marker id="arrow-teal-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#0D9488"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="440" rx="16" fill="url(#bg-l)" stroke="#E2E8F0" stroke-width="1.5"/>
+
+  <!-- Column headers -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="1.4" fill="#64748B">
+    <text x="44" y="42">CALLERS</text>
+    <text x="600" y="42" text-anchor="middle" fill="#0F766E">TRAILGLASS INLINE PROXY · GO 0 DEPS · ~54 µs P50</text>
+    <text x="1156" y="42" text-anchor="end">UPSTREAMS (ZERO CODE CHANGES)</text>
   </g>
-  <path d="M48 60H1152M48 411H1152M60 60V393M600 60V393M1140 60V165M1140 326V393" stroke="#E4E4E7" stroke-width="2"/>
-  <path d="M1140 165V326" stroke="#E4E4E7" stroke-width="2" stroke-dasharray="6 7"/>
 
-  <g font-size="20" text-anchor="middle" fill="#18181B">
-    <text x="330" y="92" font-family="Menlo, Consolas, monospace">GET /api/customers?page=10</text>
-    <text x="870" y="92">Reserve 50 records and forward the request</text>
-    <path d="M60 106H590l-10-6v12l10-6M600 106H1130l-10-6v12l10-6" stroke="#18181B" stroke-width="2"/>
-    <circle cx="60" cy="106" r="5"/>
-    <circle cx="600" cy="106" r="5"/>
-    <g fill="#087F68">
-      <text x="870" y="143">200 OK · 50 records</text>
-      <text x="330" y="143">Stream the response and count records</text>
-      <path d="M1140 157H610l10-6v12l-10-6M600 157H70l10-6v12l-10-6" stroke="#087F68" stroke-width="2"/>
-      <circle cx="1140" cy="157" r="5"/>
-      <circle cx="600" cy="157" r="5"/>
-    </g>
-    <rect x="348" y="176" width="504" height="44" rx="5" fill="#FFFFFF" stroke="#E4E4E7"/>
-    <text x="600" y="205" font-weight="700">500 / 500 records settled <tspan fill="#92400E">· Budget reached</tspan></text>
+  <!-- Left column: Callers -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+    <rect x="40" y="72" width="236" height="124" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+    <text x="60" y="106" font-size="17" font-weight="700" fill="#0F172A">AI Agents &amp; MCP</text>
+    <text x="60" y="130" font-size="13.5" fill="#475569">Claude · Cursor · Custom SDK</text>
+    <rect x="60" y="148" width="196" height="28" rx="6" fill="#F1F5F9"/>
+    <text x="72" y="166" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#334155">POST /mcp · tools/call</text>
 
-    <text x="330" y="251" font-family="Menlo, Consolas, monospace">GET /api/customers?page=11</text>
-    <path d="M60 265H590l-10-6v12l10-6" stroke="#18181B" stroke-width="2"/>
-    <circle cx="60" cy="265" r="5"/>
-    <g fill="#B42318">
-      <text x="330" y="301" font-weight="700">429 Too Many Requests · Retry-After</text>
-      <path d="M600 315H70l10-6v12l-10-6" stroke="#B42318" stroke-width="2"/>
-      <circle cx="600" cy="315" r="5"/>
-      <text x="870" y="274" font-weight="700">0 origin hits</text>
-    </g>
-    <text x="870" y="303" font-family="Menlo, Consolas, monospace" font-size="18" fill="#52525B">block_scope: route</text>
-
-    <text x="330" y="355" font-family="Menlo, Consolas, monospace">GET /api/orders</text>
-    <text x="870" y="355" font-weight="700" fill="#087F68">200 OK · same API key</text>
-    <path d="M60 369H590l-10-6v12l10-6M600 369H1130l-10-6v12l10-6" stroke="#18181B" stroke-width="2"/>
-    <circle cx="60" cy="369" r="5"/>
-    <circle cx="600" cy="369" r="5"/>
-    <path d="M1140 393H610l10-6v12l-10-6M600 393H70l10-6v12l-10-6" stroke="#087F68" fill="#087F68" stroke-width="2"/>
+    <rect x="40" y="220" width="236" height="124" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+    <text x="60" y="254" font-size="17" font-weight="700" fill="#0F172A">API Clients &amp; Keys</text>
+    <text x="60" y="278" font-size="13.5" fill="#475569">Valid credentials · Slow loops</text>
+    <rect x="60" y="296" width="196" height="28" rx="6" fill="#F1F5F9"/>
+    <text x="72" y="314" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#334155">GET /api/customers?page=N</text>
   </g>
-  <text x="600" y="445" text-anchor="middle" font-size="19" fill="#52525B">Route mode limits one credential on one route. Identity mode returns 403 across routes for that credential.</text>
+
+  <!-- Center box: Trailglass -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+    <rect x="336" y="64" width="528" height="290" rx="16" fill="url(#center-l)" stroke="#0D9488" stroke-width="2"/>
+
+    <!-- Top row inside center -->
+    <rect x="358" y="86" width="234" height="114" rx="10" fill="#FFFFFF" stroke="#CCFBF1" stroke-width="1.5"/>
+    <text x="374" y="114" font-size="15" font-weight="700" fill="#0F172A">Stream Record Counter</text>
+    <text x="374" y="138" font-size="12.5" fill="#475569">JSON · GraphQL · CSV · NDJSON</text>
+    <text x="374" y="158" font-size="12.5" fill="#475569">MCP JSON &amp; SSE (deduplicated)</text>
+    <text x="374" y="182" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#0D9488">Bounded 64 KiB prefix scan</text>
+
+    <rect x="608" y="86" width="234" height="114" rx="10" fill="#FFFFFF" stroke="#CCFBF1" stroke-width="1.5"/>
+    <text x="624" y="114" font-size="15" font-weight="700" fill="#0F172A">Per-Tool &amp; Route Budgets</text>
+    <text x="624" y="138" font-size="12.5" fill="#475569">Isolated per (API key, route)</text>
+    <text x="624" y="158" font-size="12.5" fill="#475569">Auto-scoped per MCP tool name</text>
+    <text x="624" y="182" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#0D9488">/mcp/tool/list_customers</text>
+
+    <!-- Bottom row inside center -->
+    <rect x="358" y="218" width="234" height="114" rx="10" fill="#FFFFFF" stroke="#CCFBF1" stroke-width="1.5"/>
+    <text x="374" y="246" font-size="15" font-weight="700" fill="#0F172A">Clean Refusals</text>
+    <text x="374" y="270" font-size="12.5" fill="#475569">HTTP 429 + Retry-After</text>
+    <text x="374" y="290" font-size="12.5" fill="#475569">Optional JSON-RPC McpError</text>
+    <text x="374" y="314" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#B45309">code -32029 · 0 origin hits</text>
+
+    <rect x="608" y="218" width="234" height="114" rx="10" fill="#FFFFFF" stroke="#CCFBF1" stroke-width="1.5"/>
+    <text x="624" y="246" font-size="15" font-weight="700" fill="#0F172A">Safe Rollout &amp; Control</text>
+    <text x="624" y="270" font-size="12.5" fill="#475569">Shadow → Learn → Policy review</text>
+    <text x="624" y="290" font-size="12.5" fill="#475569">1-click temp Allow per tool</text>
+    <text x="624" y="314" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#0D9488">Memory · File · Redis / Valkey</text>
+  </g>
+
+  <!-- Right column: Upstreams -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+    <rect x="924" y="72" width="236" height="124" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+    <text x="944" y="104" font-size="17" font-weight="700" fill="#0F172A">MCP Servers</text>
+    <rect x="944" y="118" width="196" height="28" rx="6" fill="#FEF2F2" stroke="#FECACA"/>
+    <text x="954" y="136" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#B91C1C">list_customers · 500/500</text>
+    <rect x="944" y="154" width="196" height="28" rx="6" fill="#ECFDF5" stroke="#A7F3D0"/>
+    <text x="954" y="172" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#047857">get_order &amp; list · 200 OK</text>
+
+    <rect x="924" y="220" width="236" height="124" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+    <text x="944" y="252" font-size="17" font-weight="700" fill="#0F172A">HTTP &amp; GraphQL APIs</text>
+    <rect x="944" y="266" width="196" height="28" rx="6" fill="#FEF2F2" stroke="#FECACA"/>
+    <text x="954" y="284" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#B91C1C">/api/customers · 429</text>
+    <rect x="944" y="302" width="196" height="28" rx="6" fill="#ECFDF5" stroke="#A7F3D0"/>
+    <text x="954" y="320" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#047857">/api/orders · 200 OK</text>
+  </g>
+
+  <!-- Connectors -->
+  <g fill="none" stroke-width="2">
+    <path d="M276 134 H328" stroke="#64748B" marker-end="url(#arrow-l)"/>
+    <path d="M276 282 H328" stroke="#64748B" marker-end="url(#arrow-l)"/>
+    <path d="M864 134 H916" stroke="#0D9488" marker-end="url(#arrow-teal-l)"/>
+    <path d="M864 282 H916" stroke="#0D9488" marker-end="url(#arrow-teal-l)"/>
+  </g>
+
+  <!-- Bottom strip -->
+  <line x1="40" y1="384" x2="1160" y2="384" stroke="#E2E8F0" stroke-width="1.5"/>
+  <text x="600" y="414" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" letter-spacing="2" fill="#475569">STREAMING RECORD METERING  ·  ISOLATED BY KEY &amp; TOOL  ·  ZERO ORIGIN CHANGES</text>
 </svg>
